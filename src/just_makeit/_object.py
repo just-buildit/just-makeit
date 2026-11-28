@@ -18,6 +18,7 @@ from . import _textio
 
 import ast as _ast
 import copy
+import posixpath
 import re
 import sys
 from contextlib import contextmanager
@@ -3776,16 +3777,22 @@ def _regenerate_module_now(
     extra_link_libs_block = (
         "\n    ".join(extra_libs) + "\n    " if extra_libs else ""
     )
-    # Collect varargs binding .c files from all objects in this module.
-    # These compile into the Python DSO (not the OBJECT lib) because they use
-    # Python.h.  Paths are relative to the module CMakeLists location.
+    # Collect varargs binding .c files from every class this module
+    # registers: its objects AND its views, a view's own and one over
+    # another module's object (gh-1951: a view's file was never listed, so
+    # its function was undefined at import). These compile into the Python
+    # DSO (not the OBJECT lib) because they use Python.h.  Paths are
+    # relative to the module CMakeLists location; a view shares its
+    # parent's files, listed once.
     _varargs_srcs: list[str] = []
-    for _obj, _ctx_ in zip(object_names, comp_ctxs):
+    for _ctx_ in comp_ctxs:
+        _obj = _ctx_["component"]
         for _bf in _ctx_.get("varargs_binding_files", []):
-            if _obj == collocated:
-                _varargs_srcs.append(_bf)
-            else:
-                _varargs_srcs.append(f"../{_obj}/{_bf}")
+            _rel = posixpath.relpath(
+                INC.src_rel(_obj, _bf, cfg), INC.src_dir(cname, cfg)
+            )
+            if _rel not in _varargs_srcs:
+                _varargs_srcs.append(_rel)
     extra_ext_sources = "".join(f" {f}" for f in _varargs_srcs)
 
     cmake_ctx = {

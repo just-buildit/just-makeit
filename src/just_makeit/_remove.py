@@ -1128,16 +1128,57 @@ def _remove_method(
     print(f"  update  {root / C.FILENAME}")
 
     _regenerate_object_bindings(root, cfg, obj, pkg, _before)
-    print()
-    print(
-        f"Done!  Method '{name}' removed."
-        + (
-            f"\n  note: {sym}() remains in {obj}_core.c — delete it by hand."
-            + _bench_still_calls(root, obj, sym)
-            if binds
-            else ""
+    # gh-1951: a varargs method's function is in its own file, not _core.c.
+    varargs = truthy(entry.get("varargs"))
+    home = C.varargs_core_c(obj, name) if varargs else f"{obj}_core.c"
+    if varargs and not C.component_module(cfg, obj):
+        _unlist_varargs_source(root, cfg, obj, home)
+    # gh-1951: two methods may share one `fn`; deleting it then breaks the
+    # other, so say who still calls it instead.
+    others = [
+        m["name"]
+        for m in cfg[obj].get("methods", [])
+        if C.method_c_symbol(csym, m) == sym
+    ]
+    if others:
+        note = (
+            f"\n  note: {sym}() is in {home} and '{others[0]}' still calls "
+            "it — keep its definition"
+            + (", in a source the build lists." if varargs else ".")
         )
+    else:
+        note = (
+            f"\n  note: {sym}() remains in {home} — delete it by hand."
+            + _bench_still_calls(root, obj, sym)
+        )
+    print()
+    print(f"Done!  Method '{name}' removed." + (note if binds else ""))
+
+
+def _unlist_varargs_source(
+    root: Path, cfg: dict, obj: str, source: str
+) -> None:
+    """Take a removed varargs method's *source* off a standalone object's
+    ``Python3_add_library``, the reverse of `_method._splice_varargs_source`.
+
+    gh-1951. The removal left it listed, so deleting the file as the note
+    says failed the configure. A module's CMakeLists is regenerated whole.
+    """
+    cmake = INC.src_path(root, obj, cfg) / "CMakeLists.txt"
+    if not cmake.is_file() or not C.may_write_module_file(
+        cfg, None, root, cmake
+    ):
+        return
+    text = cmake.read_text(encoding="utf-8")
+    new = re.sub(
+        r"(Python3_add_library\([^)]*?)\s+" + re.escape(source) + r"(?=[\s)])",
+        r"\1",
+        text,
+        count=1,
     )
+    if new != text:
+        _textio.write_text(cmake, new)
+        print(f"  update  {cmake}")
 
 
 def _bench_still_calls(root: Path, obj: str, sym: str) -> str:

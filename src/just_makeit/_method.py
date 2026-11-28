@@ -1338,20 +1338,45 @@ def _tree_has_symbol(root: Path, component: str, cfg: dict, sym: str) -> bool:
     return False
 
 
+def tree_defines(root: Path, component: str, sym: str) -> bool:
+    """Whether *component*'s C already DEFINES *sym* (a body, not a
+    prototype).
+
+    gh-1951. Asked of a method naming its own C function (``fn``): the
+    author's existing code, or a sibling method sharing it, is what the
+    binding calls, so jm writes no second definition. The same question,
+    through the same readers, that `apply` asks before it splices a
+    missing body: ``_core.c``, every other ``.c`` the component owns, and
+    ``_core.h``.
+    """
+    from ._apply import _defines, component_core_sources
+
+    core_c = INC.src_path(root, component) / f"{component}_core.c"
+    texts = component_core_sources(root, component)
+    if core_c.is_file():
+        texts.append(core_c.read_text(encoding="utf-8"))
+    return any(_defines(t, sym) for t in texts)
+
+
 def _drop_definition(stub: str, sym: str) -> str:
     """*stub* without its definition of *sym*, and the comment above it.
 
-    gh-2680. A variable-output stub opens with the capacity function's
-    definition -- a comment, ``size_t``, ``<sym>(...)``, a braced body and a
-    blank line (`_methods_c_stub_variable`) -- which this removes whole.
+    gh-2680. A stub's definition is a comment, a return type, ``<sym>(...)``,
+    a braced body and a blank line, which this removes whole; a
+    variable-output stub holds two (`_methods_c_stub_variable`).
 
     >>> s = ("/* c */\\nsize_t\\nf_cap(s *x)\\n{\\n    return 0;\\n}\\n\\n"
     ...      "int\\nf(void)")
     >>> _drop_definition(s, "f_cap")
     'int\\nf(void)'
+    >>> _drop_definition("/* a */\\nint\\ng(void)\\n{\\n}\\n", "g")
+    ''
     """
+    # One comment at most: a `.*?` between `/*` and `*/` would reach back
+    # over an earlier definition to that one's comment.
     pat = re.compile(
-        rf"(?:^/\*.*?\*/\n)?^size_t\n{re.escape(sym)}\(.*?^\}}\n\n?",
+        rf"(?:^/\*(?:[^*]|\*(?!/))*\*/\n)?^[^\n]+\n{re.escape(sym)}\("
+        rf".*?^\}}\n?\n?",
         re.M | re.S,
     )
     out, n = pat.subn("", stub, count=1)
@@ -1432,9 +1457,20 @@ def _write_varargs_core_c(
     component: str,
     method_name: str,
     *,
+    c_fn: str,
     csym: str,
+    defined: bool = False,
 ) -> None:
     """Write the sacred *args/**kwargs binding file for a varargs method.
+
+    *c_fn* is the function the binding calls (`_config.method_c_symbol`:
+    the method's ``fn``, else ``<csym>_<name>``), and so the one this file
+    defines (gh-1951: it defined ``<csym>_<name>`` whatever ``fn`` said,
+    and nothing defined ``fn``). *defined* says the component already has
+    a definition of it (`tree_defines`), so the file gets none: it is
+    still written, since the build lists it. An existing file is the
+    author's and is never rewritten -- a view overriding a parent's
+    varargs method shares the parent's file -- only appended to.
 
     This file is compiled into the Python extension DSO (not the pure-C
     OBJECT library) so that it can use Python.h.  The user implements the
@@ -1444,6 +1480,27 @@ def _write_varargs_core_c(
       typedef struct { PyObject_HEAD; <comp>_state_t *handle; } CompObj;
       <comp>_state_t *state = ((CompObj *)self)->handle;
     """
+    definition = (
+        f"/* <<IMPLEMENT: {method_name}(*args, **kwargs)\n"
+        f" * Parse args/kwargs and return a PyObject *.\n"
+        f" * Return NULL on error (exception must be set).\n"
+        f" */\n"
+        f"PyObject *\n"
+        f"{c_fn}"
+        f"(PyObject *self, PyObject *args, PyObject *kwargs)\n"
+        f"{{\n"
+        f"    (void)self; (void)args; (void)kwargs;\n"
+        f"    Py_RETURN_NONE;\n"
+        f"}}\n"
+    )
+    if path.exists():
+        if defined:
+            print(f"  skip    {c_fn}() — already defined")
+            return
+        old = path.read_text(encoding="utf-8")
+        _textio.write_text(path, old + "\n" + definition)
+        print(f"  update  {path}")
+        return
     text = (
         f"/*\n"
         f" * {C.varargs_core_c(component, method_name)}"
@@ -1458,19 +1515,9 @@ def _write_varargs_core_c(
         f"#define PY_SSIZE_T_CLEAN\n"
         f"#include <Python.h>\n"
         f'#include "{INC.core_include(component, path)}"\n'
-        f"\n"
-        f"/* <<IMPLEMENT: {method_name}(*args, **kwargs)\n"
-        f" * Parse args/kwargs and return a PyObject *.\n"
-        f" * Return NULL on error (exception must be set).\n"
-        f" */\n"
-        f"PyObject *\n"
-        f"{csym}_{method_name}"
-        f"(PyObject *self, PyObject *args, PyObject *kwargs)\n"
-        f"{{\n"
-        f"    (void)self; (void)args; (void)kwargs;\n"
-        f"    Py_RETURN_NONE;\n"
-        f"}}\n"
     )
+    if not defined:
+        text += "\n" + definition
     path.parent.mkdir(parents=True, exist_ok=True)
     _textio.write_text(path, text)
     print(f"  create  {path}")
@@ -2917,6 +2964,17 @@ def run(
         elif _warn:
             _report.warn(_warn)
 
+    # gh-1951: an authored `fn` the component already defines -- existing C
+    # being adopted, or one function two methods share -- is called, never
+    # defined again. Asked after the withdrawal above, which removes a
+    # built-in's body so that this method's can take its name, and before
+    # this command writes any C of its own.
+    _fn_defined = bool(fn) and tree_defines(root, object_name, _c_fn)
+    # Its derived capacity function likewise; a named one is `_mo_provided`.
+    _mo_defined = _mo_provided or (
+        bool(fn) and tree_defines(root, object_name, _mo_fn)
+    )
+
     # 1. Write C stub: either append to _core.c or write sacred binding file
     # gh-1321: ...or into the HEADER, for a header-only component, which has
     # no `_core.c` at all. Read from the manifest rather than probing for the
@@ -2940,7 +2998,14 @@ def run(
         binding_c = INC.src_path(root, object_name, cfg) / C.varargs_core_c(
             object_name, method_name
         )
-        _write_varargs_core_c(binding_c, object_name, method_name, csym=csym)
+        _write_varargs_core_c(
+            binding_c,
+            object_name,
+            method_name,
+            c_fn=_c_fn,
+            csym=csym,
+            defined=_fn_defined,
+        )
     else:
         if result_fields and single:
             # gh-244: return one record by value (no results[] buffer).
@@ -2992,7 +3057,7 @@ def run(
             # gh-2680: an authored capacity function the tree already
             # defines is the author's, like an authored `fn`: jm calls it
             # and writes no second definition of it.
-            if _mo_provided:
+            if _mo_defined:
                 stub = _drop_definition(stub, _mo_fn)
         else:
             stub = _methods_c_stub_fixed(
@@ -3013,10 +3078,15 @@ def run(
                 csym=csym,
                 error_sentinel=error_sentinel,
             )
-        if why or status_out:
+        if _fn_defined:
+            # gh-1951: the kernel is there already; what is left of the
+            # stub is a capacity function nothing defines yet, or nothing.
+            print(f"  skip    {_c_fn}() — already defined")
+            stub = _drop_definition(stub, _c_fn) if variable_output else ""
+        elif why or status_out:
             # gh-2574: the definition takes what the prototype declares.
             stub = why_stub(stub, _c_fn, why=why, status_out=status_out)
-        if impl_body is not None:
+        if impl_body is not None and not _fn_defined:
             from . import _impl as I
 
             body = impl_body
@@ -3053,7 +3123,9 @@ def run(
         # place that knows where a body goes; the prototype is suppressed
         # below, because a non-static declaration ahead of the `static inline`
         # definition does not compile.
-        if _hdr_only:
+        if not stub.strip():
+            pass
+        elif _hdr_only:
             if _c_fn and _provided_by:
                 print(f"  skip    {_c_fn}() — {_provided_by}")
             else:
@@ -3525,9 +3597,9 @@ def run(
             f"Done!  Hand-write {method_name}()'s signature/docstring "
             f"in the .pyi placeholder — jm emits no C-side code for it."
         )
-    elif varargs:
+    elif varargs and not _fn_defined:
         print(
-            f"Done!  Implement {csym}_{method_name}()"
+            f"Done!  Implement {_c_fn}()"
             f" in {C.varargs_core_c(object_name, method_name)}"
         )
     else:
@@ -3538,7 +3610,13 @@ def run(
         # header-only component that is the HEADER -- `core_c` does not exist,
         # and pointing at it sent the author somewhere that cannot work.
         _where = f"{object_name}_core.h" if _hdr_only else core_c.name
-        print(f"Done!  Implement {_c_fn}() in {_where}")
+        if _fn_defined:
+            print(
+                f"Done!  {method_name}() calls {_c_fn}(), which is already "
+                "defined."
+            )
+        else:
+            print(f"Done!  Implement {_c_fn}() in {_where}")
         if consumed_fn:
             # gh-2204: jm calls it and declares nothing, like `status_fn`.
             print(
