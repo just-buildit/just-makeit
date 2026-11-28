@@ -90,6 +90,8 @@ _NOT_PER_PROCESS = {
         "zeroed by `_report.reset`, which its one reader (`apply`) calls "
         "before it counts"
     ),
+    ("_object", "_DOC_ROOT_OVERRIDE"): SCOPED,
+    ("_object", "_FRAGMENT_ROOT_OVERRIDE"): SCOPED,
     ("_config", "_SCRATCH_WRITES"): SCOPED,
     ("_config", "_REPLAY_GRAPH"): SCOPED,
     ("_config", "_DEFERRED"): SCOPED,
@@ -132,17 +134,8 @@ def _decorator_name(node: ast.expr) -> str:
     return ""
 
 
-def _scan(tree: ast.Module) -> "dict[str, ast.AST]":
-    """Every process memo in one module: name -> what makes it one.
-
-    A module-level name is a memo when a function mutates it in place (a
-    `_MUTATORS` call, or a subscript store or delete) without having a
-    local of that name, or declares it ``global``; a function is one when
-    a `_CACHES` decorator keeps its results; and a module whose function
-    stores into ``globals()`` is one, under the name ``globals()``.
-    Mutation in module-level code is construction, not memory, and is not
-    counted.
-    """
+def _module_bindings(tree: ast.Module) -> "dict[str, ast.AST]":
+    """Every name a module binds at its top level, to its statement."""
     bound: "dict[str, ast.AST]" = {}
     for node in tree.body:
         targets = []
@@ -153,12 +146,148 @@ def _scan(tree: ast.Module) -> "dict[str, ast.AST]":
         for t in targets:
             if isinstance(t, ast.Name):
                 bound[t.id] = node
-    found: "dict[str, ast.AST]" = {}
+    return bound
+
+
+def _class_bindings(tree: ast.Module) -> "dict[str, ast.AST]":
+    """Every class-body binding, as ``Class.name`` -> its statement.
+
+    A value-less annotation (``x: int``) binds nothing: a dataclass field
+    is per instance, and an instance is not the process.
+    """
+    bound: "dict[str, ast.AST]" = {}
+    for cls in ast.walk(tree):
+        if not isinstance(cls, ast.ClassDef):
+            continue
+        for node in cls.body:
+            if isinstance(node, ast.Assign):
+                targets = node.targets
+            elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                targets = [node.target]
+            else:
+                continue
+            for t in targets:
+                if isinstance(t, ast.Name):
+                    bound[f"{cls.name}.{t.id}"] = node
+    return bound
+
+
+def _resolve(module: str, level: int, name: "str | None") -> str:
+    """The dotted module an import in *module* names, below the package.
+
+    ``from . import x`` in ``_context._parse`` is ``_context``; a
+    ``from just_makeit._keys import x`` is ``_keys``. A package is its
+    ``__init__`` in `_modules`, so the dotted name of one ends there.
+    """
+    if level:
+        here = module.split(".")[:-1]
+        base = here[: len(here) - (level - 1)]
+    else:
+        base = []
+        if name is not None:
+            parts = name.split(".")
+            if parts[0] != "just_makeit":
+                return ""
+            name = ".".join(parts[1:]) or None
+    return ".".join([*base, *(name.split(".") if name else [])])
+
+
+def _imports(tree: ast.Module, module: str) -> "dict[str, tuple[str, str]]":
+    """Each local alias an import binds, anywhere in *tree* (a lazy import
+    inside a function counts), as ``alias -> (module, name)``.
+
+    ``name`` is ``""`` when the alias is the module itself and the
+    imported name otherwise. Whether *module* is one of the package's is
+    for the caller to ask: ``from . import x`` may name either.
+    """
+    out: "dict[str, tuple[str, str]]" = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                target = _resolve(module, 0, a.name)
+                if target and a.asname:
+                    out[a.asname] = (target, "")
+        elif isinstance(node, ast.ImportFrom):
+            target = _resolve(module, node.level, node.module)
+            if (
+                node.level == 0
+                and not target
+                and node.module != ("just_makeit")
+            ):
+                continue
+            for a in node.names:
+                out[a.asname or a.name] = (target, a.name)
+    return out
+
+
+def _mutated(node: ast.AST) -> "ast.expr | None":
+    """The expression whose contents *node* changes in place, or None.
+
+    A `_MUTATORS` call on it, a subscript store or delete into it, or an
+    attribute rebound on it (``f.cache = {}``, ``mod.NAME = v``).
+    """
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in _MUTATORS
+    ):
+        return node.func.value
+    if isinstance(node, ast.Subscript) and isinstance(
+        node.ctx, (ast.Store, ast.Del)
+    ):
+        return node.value
+    if isinstance(node, ast.Attribute) and isinstance(
+        node.ctx, (ast.Store, ast.Del)
+    ):
+        return node
+    return None
+
+
+#: What a method's first parameter and a module's own class name stand for
+#: when the class attribute is reached through them.
+_SELF_NAMES = frozenset({"cls", "self"})
+
+
+def _scan(
+    tree: ast.Module, module: str = "", modules: "frozenset[str]" = frozenset()
+) -> "dict[tuple[str, str], ast.AST]":
+    """Every process memo one module makes: ``(module, name)`` -> what.
+
+    A module-level name is a memo when a function mutates it in place (a
+    `_MUTATORS` call, or a subscript store or delete) without having a
+    local of that name, or declares it ``global``; a function is one when
+    a `_CACHES` decorator keeps its results; and a module whose function
+    stores into ``globals()`` is one, under the name ``globals()``.
+    Mutation in module-level code is construction, not memory, and is not
+    counted.
+
+    Three more shapes keep the same memory under another spelling, and
+    are found (gh-2826):
+
+    - a class attribute a method changes through ``cls``, ``self`` or the
+      class's own name, as ``Class.name``;
+    - an attribute of a module-level function (``f._cache = {}``,
+      ``f._cache[k] = v``), as ``f.attr``;
+    - another module's name changed through an alias -- ``_keys._SEEN.add``
+      after ``from . import _keys``, or ``S.add`` after ``from ._keys import
+      _SEEN as S`` -- which is that module's memo, so it is reported under
+      ITS name (``module`` of the key is the owner, found only when
+      *modules* names it).
+    """
+    bound = _module_bindings(tree)
+    classes = _class_bindings(tree)
+    imports = _imports(tree, module)
+    funcs = {
+        n.name
+        for n in tree.body
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    found: "dict[tuple[str, str], ast.AST]" = {}
     for fn in ast.walk(tree):
         if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         if any(_decorator_name(d) in _CACHES for d in fn.decorator_list):
-            found[fn.name] = fn
+            found[(module, fn.name)] = fn
         declared = set()
         local = {
             a.arg
@@ -176,33 +305,155 @@ def _scan(tree: ast.Module) -> "dict[str, ast.AST]":
             ):
                 local.add(node.id)
         for node in ast.walk(fn):
-            name = None
-            if (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr in _MUTATORS
-                and isinstance(node.func.value, ast.Name)
-            ):
-                name = node.func.value.id
-            elif (
-                isinstance(node, ast.Subscript)
-                and isinstance(node.ctx, (ast.Store, ast.Del))
-                and isinstance(node.value, ast.Name)
-            ):
-                name = node.value.id
+            target = _mutated(node)
+            if target is None:
+                continue
+            rebind = isinstance(node, ast.Attribute)
             if (
                 isinstance(node, ast.Subscript)
-                and isinstance(node.ctx, (ast.Store, ast.Del))
                 and isinstance(node.value, ast.Call)
                 and isinstance(node.value.func, ast.Name)
                 and node.value.func.id == "globals"
             ):
-                found["globals()"] = node
-            if name in bound and (name in declared or name not in local):
-                found[name] = bound[name]
+                found[(module, "globals()")] = node
+            name = None
+            if isinstance(target, ast.Name) and not rebind:
+                name = target.id
+                if name in bound and (name in declared or name not in local):
+                    found[(module, name)] = bound[name]
+                elif name in imports and name not in local:
+                    owner, attr = imports[name]
+                    if owner in modules and attr:
+                        found[(owner, attr)] = node
+            elif isinstance(target, ast.Attribute):
+                holder, attr = target.value, target.attr
+                if not isinstance(holder, ast.Name):
+                    continue
+                for cls in _classes_named(classes, holder.id, attr):
+                    # `self.x = v` makes an instance attribute; only a
+                    # call or a store INTO `self.x` changes the class's.
+                    if rebind and holder.id == "self":
+                        continue
+                    found[(module, cls)] = classes[cls]
+                if holder.id in funcs and holder.id not in local:
+                    found[(module, f"{holder.id}.{attr}")] = node
+                if holder.id in imports and holder.id not in local:
+                    owner, sub = imports[holder.id]
+                    if sub:
+                        owner = f"{owner}.{sub}" if owner else sub
+                    if owner in modules:
+                        found[(owner, attr)] = node
         for name in declared & bound.keys():
-            found[name] = bound[name]
+            found[(module, name)] = bound[name]
     return found
+
+
+def _closure_state(tree: ast.Module) -> "dict[str, dict[str, ast.AST]]":
+    """Each module-level function's closure-held state: ``{function:
+    {local: the nested function that changes it}}``.
+
+    A nested function changes a local of the function around it when it
+    declares it ``nonlocal``, calls a `_MUTATORS` method on it or stores
+    or deletes a subscript of it, having no local of that name. Such a
+    local lives as long as the nested function does: one call of the
+    outer, unless the outer ran at import and handed the nested one back
+    (`_closure_memos` asks that).
+    """
+    out: "dict[str, dict[str, ast.AST]]" = {}
+    for outer in tree.body:
+        if not isinstance(outer, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        owned = {
+            n.id
+            for n in ast.walk(outer)
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+        }
+        for inner in ast.walk(outer):
+            if inner is outer or not isinstance(
+                inner, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+            ):
+                continue
+            own = {
+                n.id
+                for n in ast.walk(inner)
+                if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+            }
+            own.update(
+                a.arg
+                for a in (
+                    *inner.args.posonlyargs,
+                    *inner.args.args,
+                    *inner.args.kwonlyargs,
+                )
+            )
+            for node in ast.walk(inner):
+                if isinstance(node, ast.Nonlocal):
+                    names = set(node.names)
+                else:
+                    target = _mutated(node)
+                    names = (
+                        {target.id}
+                        if isinstance(target, ast.Name)
+                        and not isinstance(node, ast.Attribute)
+                        and target.id not in own
+                        else set()
+                    )
+                for name in names & owned:
+                    out.setdefault(outer.name, {})[name] = inner
+    return out
+
+
+def _import_time_calls(
+    tree: ast.Module, module: str, modules: "frozenset[str]"
+) -> "set[tuple[str, str]]":
+    """What the module calls, or decorates with, while it is imported, as
+    ``(module, function)``: the statements outside any function body (a
+    function's decorators and defaults still run), resolved through the
+    module's own names and its imports."""
+    imports = _imports(tree, module)
+    pending = list(tree.body)
+    seen: "set[tuple[str, str]]" = set()
+
+    def resolve(func: ast.expr) -> None:
+        if isinstance(func, ast.Call):
+            func = func.func
+        if isinstance(func, ast.Name):
+            if func.id in imports:
+                owner, attr = imports[func.id]
+                seen.add((owner, attr))
+            else:
+                seen.add((module, func.id))
+        elif isinstance(func, ast.Attribute) and isinstance(
+            func.value, ast.Name
+        ):
+            if func.value.id in imports:
+                owner, sub = imports[func.value.id]
+                owner = f"{owner}.{sub}" if owner and sub else owner or sub
+                seen.add((owner, func.attr))
+
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for d in node.decorator_list:
+                resolve(d)
+            pending.extend(node.args.defaults)
+            continue
+        if isinstance(node, ast.Call):
+            resolve(node.func)
+        pending.extend(ast.iter_child_nodes(node))
+    return {(o, f) for o, f in seen if o in modules}
+
+
+def _classes_named(
+    classes: "dict[str, ast.AST]", holder: str, attr: str
+) -> "list[str]":
+    """The class attributes ``holder.attr`` can name: ``cls.attr`` and
+    ``self.attr`` stand for any class that binds ``attr``, ``Class.attr``
+    for that class alone."""
+    if holder in _SELF_NAMES:
+        return [k for k in classes if k.endswith(f".{attr}")]
+    key = f"{holder}.{attr}"
+    return [key] if key in classes else []
 
 
 def _declared(node: ast.AST) -> bool:
@@ -218,13 +469,52 @@ def _declared(node: ast.AST) -> bool:
     )
 
 
-def _memos() -> "dict[tuple[str, str], ast.AST]":
+def _memos_of(
+    trees: "dict[str, ast.Module]",
+) -> "dict[tuple[str, str], ast.AST]":
+    """Every process memo of the modules *trees* (dotted name -> parsed)."""
+    names = frozenset(
+        n
+        for m in trees
+        for n in (m, m.removesuffix(".__init__").removesuffix("__init__"))
+        if n
+    )
     out = {}
-    for module, path in _modules():
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for name, node in _scan(tree).items():
-            out[(module, name)] = node
+    foreign = {}
+    for module, tree in trees.items():
+        for key, node in _scan(tree, module, names).items():
+            (out if key[0] == module else foreign)[key] = node
+    for (owner, name), node in foreign.items():
+        # Another module's name changed through an alias is THAT module's
+        # memo: the statement that binds it is what says whether declared.
+        home = trees.get(owner) or trees.get(f"{owner}.__init__")
+        bound = _module_bindings(home) if home is not None else {}
+        out.setdefault((owner, name), bound.get(name, node))
+    # A closure's state outlives a call when the function that made the
+    # closure ran at import: the decorator, or the factory a module-level
+    # name was assigned from. Then it is process memory like any other,
+    # named ``function.local`` in the module that defines the function.
+    ran = {
+        call
+        for module, tree in trees.items()
+        for call in _import_time_calls(tree, module, names)
+    }
+    for module, tree in trees.items():
+        for func, held in _closure_state(tree).items():
+            home = module.removesuffix(".__init__").removesuffix("__init__")
+            if (module, func) in ran or (home, func) in ran:
+                for local, node in held.items():
+                    out[(module, f"{func}.{local}")] = node
     return out
+
+
+def _memos() -> "dict[tuple[str, str], ast.AST]":
+    return _memos_of(
+        {
+            module: ast.parse(path.read_text(encoding="utf-8"))
+            for module, path in _modules()
+        }
+    )
 
 
 _MEMOS = _memos()
@@ -256,7 +546,76 @@ def test_the_scan_finds_each_shape():
         "def g(v):\n    globals()['LAZY'] = v\n"
         "@functools.lru_cache(maxsize=None)\ndef e():\n    return 1\n"
     )
-    assert sorted(_scan(tree)) == ["COUNT", "SAID", "TABLE", "e", "globals()"]
+    found = sorted(name for _, name in _scan(tree, "m", frozenset({"m"})))
+    assert found == ["COUNT", "SAID", "TABLE", "e", "globals()"]
+
+
+#: Synthetic modules for the shapes a module-level name does not cover
+#: (gh-2826): module name -> source. `owner` holds the state; `user` reaches
+#: it through each spelling of an alias; `shapes` keeps its own memory as a
+#: class attribute, a function attribute and a closure.
+_OTHER_SHAPES = {
+    "owner": (
+        "SEEN = set()\nALIASED = set()\nFLAG = None\nUNTOUCHED = set()\n"
+        "def make():\n    held = []\n    def note(x):\n"
+        "        held.append(x)\n    return note\n"
+    ),
+    "user": (
+        "from . import owner\nfrom .owner import ALIASED as S\n"
+        "def a(x):\n    owner.SEEN.add(x)\n"
+        "def b(x):\n    S.add(x)\n"
+        "def c():\n    owner.FLAG = 1\n"
+        "def d():\n    from . import owner as o\n    o.SEEN.clear()\n"
+        "note = owner.make()\n"
+    ),
+    "shapes": (
+        "import functools\n"
+        "class K:\n    _by_cls = set()\n    _by_self = []\n"
+        "    _by_name = {}\n    _rebound = None\n    names: list\n"
+        "    def __init__(self):\n        self.items = []\n"
+        "        self.names = []\n"
+        "    @classmethod\n    def a(cls, x):\n        cls._by_cls.add(x)\n"
+        "    def b(self, x):\n        self._by_self.append(x)\n"
+        "        self.items.append(x)\n        self.names.append(x)\n"
+        "    def c(self, x):\n        K._by_name[x] = 1\n"
+        "    @classmethod\n    def d(cls):\n        cls._rebound = 1\n"
+        "def f(x):\n    return x\n"
+        "def g(k):\n    f.cache = {}\n    f.table[k] = 1\n"
+        "def other():\n    def inner():\n        pass\n"
+        "    inner.cache = {}\n"
+        "def memoize(fn):\n    cache = {}\n    count = 0\n"
+        "    def inner(x):\n        nonlocal count\n"
+        "        count += 1\n        cache[x] = fn(x)\n"
+        "    return inner\n"
+        "@memoize\ndef h(x):\n    return x\n"
+        "def per_call():\n    out = []\n    def add(x):\n"
+        "        out.append(x)\n    return add\n"
+        "per_call_result = None\n"
+    ),
+}
+
+
+def test_the_scan_finds_the_other_shapes():
+    """A class attribute, a function attribute, another module's name
+    reached through each spelling of an alias, and a closure that ran at
+    import are each found (gh-2826); an instance attribute, a closure
+    nobody ran at import and a name nothing changes are not."""
+    trees = {m: ast.parse(src) for m, src in _OTHER_SHAPES.items()}
+    found = sorted(_memos_of(trees))
+    assert found == [
+        ("owner", "ALIASED"),
+        ("owner", "FLAG"),
+        ("owner", "SEEN"),
+        ("owner", "make.held"),
+        ("shapes", "K._by_cls"),
+        ("shapes", "K._by_name"),
+        ("shapes", "K._by_self"),
+        ("shapes", "K._rebound"),
+        ("shapes", "f.cache"),
+        ("shapes", "f.table"),
+        ("shapes", "memoize.cache"),
+        ("shapes", "memoize.count"),
+    ]
 
 
 def test_every_process_memo_is_declared_or_explained():
@@ -330,6 +689,9 @@ _SCOPED_RUNS = (
     ("new", (("new", "p"),), 0, ""),
     ("mutating", (("new", "p"), ("object", "g")), 0, ""),
     ("apply", (("new", "p"), ("object", "g"), ("apply",)), 0, ""),
+    # `status` replays through `_apply.run` with its own override of the
+    # fragment root, set by `status` itself from ANOTHER module.
+    ("status", (("new", "p"), ("object", "g"), ("status",)), 0, ""),
     # `apply` refused part-way through its replay: `deferred_save` and
     # `deferred_module_regen` put their memo back in an `except` branch
     # that only a refusal reaches.
