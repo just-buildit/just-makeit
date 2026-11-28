@@ -2991,7 +2991,6 @@ def make_state_ctx(
     Component: str,
     state_vars: list[tuple[str, str, str]],
     array_args: list[tuple[str, str]] = (),
-    roles: dict[str, str] | None = None,
     no_state: bool = False,
     init_params: list[tuple] = (),
     init_post_parse_impl: str = "",
@@ -3024,12 +3023,6 @@ def make_state_ctx(
     [("h", "float32")].  Each becomes a required positional constructor
     argument: const <ctype> *name, size_t name_len.  Array args appear
     before scalar args in both the kwlist and the create() signature.
-
-    roles is a dict mapping state-var name to "state" (default) or
-    "config".  Config fields are preserved on reset() — they represent
-    construction-time parameters (e.g. filter coefficients, sample rate)
-    that should survive a soft-reset of runtime state (e.g. phase
-    accumulator, filter history).
 
     create_fn overrides the C constructor the generated ``tp_init`` calls.
     Default None ⇒ ``<component>_create`` (today's behaviour, byte-identical
@@ -3243,8 +3236,6 @@ def make_state_ctx(
         )
         return _apply_no_reset(_with_why_local(base, create_why), no_reset)
 
-    if roles is None:
-        roles = {}
     for name, ct, dflt in state_vars:
         # gh-1514: one answer for the CLI flag and the manifest entry.
         why = T.state_type_error(name, ct)
@@ -3385,29 +3376,18 @@ def make_state_ctx(
         )
     create_assignments = "\n".join(create_assign_lines)
 
-    reset_assign_lines = []
-    restores = False
-    for n, _, dflt in scalar_vars:
-        if roles.get(n, "state") == "config":
-            reset_assign_lines.append(
-                f"    /* {n}: config field — preserved on reset */"
-            )
-        else:
-            reset_assign_lines.append(f"    state->{n} = {dflt};")
-            restores = True
-    for name, _, size in array_info:
-        if roles.get(name, "state") == "config":
-            reset_assign_lines.append(
-                f"    /* {name}[]: config field — preserved on reset */"
-            )
-        else:
-            reset_assign_lines.append(
-                f"    memset(state->{name}, 0, sizeof(state->{name}));"
-            )
-            restores = True
-    # gh-1857: with nothing to restore (every field `config`, or none at
-    # all) the body never reads `state`, and says so rather than warn.
-    if not restores:
+    # gh-1938: reset() restores EVERY declared field. A field it should
+    # keep is the author's to say, through `reset_impl` (gh-1882) -- an
+    # unreachable `roles` "config" path that skipped one here is gone.
+    reset_assign_lines = [
+        f"    state->{n} = {dflt};" for n, _, dflt in scalar_vars
+    ] + [
+        f"    memset(state->{name}, 0, sizeof(state->{name}));"
+        for name, _, _ in array_info
+    ]
+    # gh-1857: with nothing to restore (no field at all) the body never
+    # reads `state`, and says so rather than warn.
+    if not reset_assign_lines:
         reset_assign_lines.append("    (void)state;")
     reset_assignments = "\n".join(reset_assign_lines)
 
