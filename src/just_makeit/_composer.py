@@ -5254,18 +5254,14 @@ def members(
             if isinstance(names, list)
             else {}
         )
-        for n in names if isinstance(names, list) else []:
-            if not isinstance(n, str):
+        for name in names if isinstance(names, list) else []:
+            if not isinstance(name, str):
                 continue
-            what = f"delegated method '{n}'"
-            fn(stname, what, f"{stname}_gen_{n}", n)
-            if _outbuf.has_max_out(declared.get(n) or {}):
-                fn(
-                    stname,
-                    what,
-                    f"{stname}_gen_{n}_max_out",
-                    f"{n}_max_out",
-                )
+            what = f"delegated method '{name}'"
+            fn(stname, what, f"{stname}_gen_{name}", name)
+            if _outbuf.has_max_out(declared.get(name) or {}):
+                wrapper = f"{stname}_gen_{name}_max_out"
+                fn(stname, what, wrapper, f"{name}_max_out")
 
     # The segment type.
     fn(gname, "the generated tp_init", f"{gname}_init", None)
