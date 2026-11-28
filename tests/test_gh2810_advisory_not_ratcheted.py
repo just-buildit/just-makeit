@@ -24,8 +24,14 @@ from just_makeit import _status
 
 
 @pytest.fixture
-def root(tmp_path: Path) -> Path:
-    """A project whose benchmark records nothing, so SILENT prints."""
+def root(tmp_path: Path, monkeypatch) -> Path:
+    """A project whose benchmark records nothing, so SILENT prints.
+
+    ruff is stubbed out: this file is about the ``status`` rows of
+    ``findings``, and `make test`'s environment has no ruff (the ruff rows
+    are gh-1443's own tests, run where it is).
+    """
+    monkeypatch.setattr(G, "_ruff", lambda *a: "")
     assert run_cli("new", "p", "--no-c-prefix", cwd=tmp_path).returncode == 0
     proj = tmp_path / "p"
     r = run_cli(
