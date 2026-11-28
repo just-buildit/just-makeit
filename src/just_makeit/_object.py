@@ -1810,6 +1810,30 @@ def _restore_c_function_bodies(
     return new_source
 
 
+def replace_functions(text: str, bodies: "dict[str, str]") -> str:
+    r"""Replace each named function in *text* with its body in *bodies*.
+
+    The in-place peer of :func:`_restore_c_function_bodies`, for a writer
+    whose base is the author's file rather than a fresh render (gh-2918):
+    nothing is skipped by suffix, and each function is found by name in
+    *text* and replaced exactly once, so a body that appears twice is never
+    spliced by a guess. A name *text* does not define is left alone.
+
+    >>> src = "static int\nf(void)\n{\n    return 1;\n}\n"
+    >>> new = "static int\nf(void)\n{\n    return 2;\n}"
+    >>> replace_functions(src, {"f": new}) == new + "\n"
+    True
+    """
+    have = _extract_c_function_bodies(text)
+    for name, body in bodies.items():
+        old = have.get(name)
+        if old is None or old == body:
+            continue
+        assert text.count(old) == 1, name
+        text = text.replace(old, body, 1)
+    return text
+
+
 def _view_frag_id(view: dict) -> str:
     """Fragment id for a view's per-type section file (gh-504).
 
@@ -3065,6 +3089,10 @@ def reconcile_struct_fields(text: str, reference: str, Component: str):
 _FIELD_USE_RE = re.compile(r"self\s*->\s*(\w+)\b")
 
 
+#: A C comment, block or line (gh-2918's dealloc comparison).
+_C_COMMENT_RE = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
+
+
 def reconcile_dealloc(text: str, reference: str, ComponentW: str):
     r"""*text*'s ``tp_dealloc`` releasing exactly *reference*'s jm fields.
 
@@ -3117,6 +3145,20 @@ def reconcile_dealloc(text: str, reference: str, ComponentW: str):
             for n in _FIELD_USE_RE.findall(_code_mask(line))
         )
 
+    def bare(body: str) -> str:
+        # The dealloc with jm's lines and every comment taken out, and no
+        # whitespace: what is left is what the author could have written.
+        code = "".join(ln for ln in body.splitlines(True) if not jm(ln))
+        return re.sub(r"\s+", "", _C_COMMENT_RE.sub("", code))
+
+    # gh-2918: one that is jm's render but for its jm lines -- the author
+    # wrote nothing in it -- is re-rendered whole, as a verb always did,
+    # so the render's own order and comments come with them (gh-2187's
+    # parking note). One the author edited keeps every line of theirs.
+    if bare(on_disk) == bare(rendered):
+        if on_disk == rendered:
+            return text, False
+        return text.replace(on_disk, rendered, 1), True
     lines = on_disk.splitlines(True)
     want = [ln for ln in rendered.splitlines(True) if jm(ln)]
     if [ln.strip() for ln in lines if jm(ln)] == [ln.strip() for ln in want]:
@@ -3243,6 +3285,144 @@ def kept(path: Path) -> None:
     print(f"  keep    {path}  ([project] status_allow)")
 
 
+def bound_members(
+    root: Path, cfg: dict, module: str, pkg: str
+) -> "dict[str, frozenset[str]]":
+    """The member names each of *module*'s fragments binds under *cfg*, by
+    fragment id: the ``PyMethodDef`` / ``PyGetSetDef`` rows of its fresh
+    render.
+
+    A verb that takes members out of the manifest without naming each --
+    `jm remove state` drops the field's accessors -- asks this before and
+    after its edit, and what a fragment bound and no longer does is what
+    it dropped (`dropped_members`, gh-2918). By fragment, because two
+    objects may each bind ``get_gain``.
+    """
+    from . import _docsync as D
+
+    out: "dict[str, frozenset[str]]" = {}
+    for ctx in build_component_ctxs(root, cfg, module, pkg):
+        text = R.render_module_ext_fragment(ctx)
+        mask = D._code_mask(text)
+        out[ctx.get("frag_id", ctx["component"])] = frozenset(
+            n
+            for array_re in (D._METHODS_RE, D._GETSET_RE)
+            for n in D._array_names(text, mask, array_re)
+        )
+    return out
+
+
+def dropped_members(
+    before: "dict[str, frozenset[str]]", after: "dict[str, frozenset[str]]"
+) -> "frozenset[str]":
+    """The names some fragment bound *before* and binds no longer *after*.
+
+    >>> dropped_members({"a": frozenset({"get_g", "x"}),
+    ...                  "b": frozenset({"get_g"})},
+    ...                 {"a": frozenset({"x"}), "b": frozenset({"get_g"})})
+    frozenset({'get_g'})
+    """
+    return frozenset(
+        n
+        for fid, names in before.items()
+        for n in names - after.get(fid, frozenset())
+    )
+
+
+def _fragment_in_place(
+    cfg: dict,
+    ctx: dict,
+    rel: str,
+    existing: str,
+    reference: str,
+    fb: str,
+    drop_members: "frozenset[str]",
+    released_conditions: "frozenset[str]",
+) -> str:
+    """A member verb's update of a kept fragment, made in place (gh-2918).
+
+    `_docsync.reconcile_fragment` -- the reconcile `jm apply` runs -- does
+    the work, over the fragment on disk. A verb differs from `apply` in
+    three things only, each done first and each anchored to one function or
+    row:
+
+    - a member this command removed (*drop_members*) loses its rows and
+      the wrappers only they reach (`_docsync.drop_bindings`), where
+      `apply` would take them for the author's;
+    - a constructor whose keyword arguments the manifest moved is replaced
+      whole from *reference*, and named (gh-2827): the verb that moved them
+      is jm's, so the old kwlist under any body would bind the wrong
+      variables;
+    - a view's signature override reuses a wrapper name the fragment
+      already holds, so that body is jm's glue for the old signature and
+      is taken from *reference* (gh-1012).
+
+    Parameters
+    ----------
+    cfg : dict
+        The project manifest.
+    ctx : dict
+        The fragment's component context.
+    rel : str
+        The fragment's project-relative path, for the messages.
+    existing : str
+        The fragment on disk.
+    reference : str
+        A fresh render of the fragment.
+    fb : str
+        The fragment rendered from the fallback context.
+    drop_members : frozenset of str
+        The members this command removed from the manifest.
+    released_conditions : frozenset of str
+        The warning conditions this command released (gh-2827).
+
+    Returns
+    -------
+    str
+        The updated fragment.
+    """
+    from . import _docsync
+
+    text = _docsync.drop_bindings(existing, reference, drop_members)
+    ref_funcs = _extract_c_function_bodies(reference)
+    forced: "dict[str, str]" = {}
+    _kw = _docsync.init_kwargs_drift(text, reference)[3]
+    if _kw:
+        _init = f"{ctx['ComponentW']}_init"
+        if _init in ref_funcs:
+            forced[_init] = ref_funcs[_init]
+            print(
+                f"  update  {rel}: constructor re-rendered whole, its "
+                f"keyword arguments changed [{_kw}]; any edit made inside "
+                "it was replaced"
+            )
+        # The class docstring's Parameters and Examples document those
+        # arguments, so a block that is jm's but for them moves with them.
+        text, _doc = _docsync.refresh_constructor_doc(text, reference)
+        if _doc:
+            print(f"  update  {rel}: class docstring's Parameters/Examples")
+    if ctx.get("frag_id") and ctx["frag_id"] != ctx["component"]:
+        for v in C.views(cfg, ctx["component"]):
+            if v.get("class_name", "").lower() != ctx["frag_id"]:
+                continue
+            for m in C.view_signature_override_members(
+                cfg, ctx["component"], v
+            ):
+                if m in ref_funcs:
+                    forced[m] = ref_funcs[m]
+    if forced:
+        text = replace_functions(text, forced)
+    return _docsync.reconcile_fragment(
+        cfg,
+        ctx,
+        rel,
+        text,
+        reference,
+        fb,
+        released_conditions=released_conditions,
+    )
+
+
 def _regenerate_module_now(
     root: Path,
     cfg: dict,
@@ -3326,6 +3506,7 @@ def _regenerate_module_now(
         if first_frag not in raw:
             monolith_bodies = _extract_c_function_bodies(raw)
 
+    _fallback: "dict[str, dict] | None" = None
     for ctx in comp_ctxs:
         # gh-504: a view fragment is keyed on its frag_id (lowercased
         # class_name), not the shared parent component, so it doesn't overwrite
@@ -3362,6 +3543,35 @@ def _regenerate_module_now(
         else:
             preserved = monolith_bodies
         frag = R.render_module_ext_fragment(ctx)
+        # gh-2918: a kept fragment is the author's file, so a verb updates it
+        # in place -- through `jm apply`'s own reconcile -- rather than
+        # re-rendering it and carrying back what it can name. The render
+        # path restored bodies by name and transplanted hand-added bindings,
+        # so whatever else the author wrote there (a static helper, a
+        # comment, a #define, a typedef) was dropped by every member verb.
+        if (
+            existing_frag is not None
+            and ctx.get("fragment_kind") != C.FRAGMENT_GENERATED
+        ):
+            if _fallback is None:
+                _fallback = {
+                    c.get("frag_id", c["component"]): c
+                    for c in build_component_ctxs(
+                        root, cfg, module, pkg, force_fallback=True
+                    )
+                }
+            frag = _fragment_in_place(
+                cfg,
+                ctx,
+                frag_path.relative_to(root).as_posix(),
+                existing_frag,
+                frag,
+                R.render_module_ext_fragment(_fallback[comp]),
+                drop_members,
+                released_conditions,
+            )
+            _put(frag_path, frag, "update")
+            continue
         if preserved:
             # gh-541 / gh-2055 / gh-2187: functions that are jm's glue for
             # the OLD manifest, not the author's -- see jm_owned_functions.
@@ -3398,41 +3608,6 @@ def _regenerate_module_now(
             frag = _docsync.transplant_hand_written(
                 existing_frag, frag, drop_members
             )
-            # gh-2827: `_init` is always regenerated above, so a verb wrote
-            # away whatever the author edited in the constructor. An owned
-            # fragment is jm's whole and stays that. A kept one's
-            # constructor gets what `apply` gives it
-            # (`reconcile_constructor`), except that a verb which finds the
-            # kwlist changed -- the manifest moved under the constructor --
-            # keeps the render, saying so.
-            if ctx.get("fragment_kind") != C.FRAGMENT_GENERATED:
-                _rel_frag = frag_path.relative_to(root).as_posix()
-                _kw = _docsync.init_kwargs_drift(existing_frag, frag)[3]
-                if _kw:
-                    print(
-                        f"  update  {_rel_frag}: constructor re-rendered "
-                        f"whole, its keyword arguments changed [{_kw}]; "
-                        "any edit made inside it was replaced"
-                    )
-                else:
-                    _kept = _docsync.reconcile_constructor(
-                        _rel_frag,
-                        existing_frag,
-                        frag,
-                        released_conditions=released_conditions,
-                    )
-                    _ex_init = _docsync._init_body(_kept)
-                    _new_init = _docsync._init_body(frag)
-                    if _ex_init and _new_init and _ex_init != _new_init:
-                        # Exactly one `_init` is in the render; splice by
-                        # position, never by a substring that could recur.
-                        assert frag.count(_new_init) == 1, _new_init
-                        _at = frag.index(_new_init)
-                        frag = (
-                            frag[:_at]
-                            + _ex_init
-                            + frag[_at + len(_new_init) :]
-                        )
         _put(frag_path, frag, "update" if frag_path.exists() else "create")
 
     extra_files = _module_extra_files(root, cname, comp_ctxs, cfg)

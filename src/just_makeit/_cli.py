@@ -444,7 +444,10 @@ Commands:
   add [OPTIONS]                 Add state to an object, then rebuild it from
                                 the manifest. State is structural, so this
                                 discards the sacred _core.c (keep your body in
-                                impl/create_impl, or git stash, first).
+                                impl/create_impl, or git stash, first). A
+                                module object's binding fragment is kept and
+                                updated in place: its constructor is
+                                re-rendered, the rest of it stays yours.
     --state name:type[:default] Add a state variable.
     --param name:type[:default] Add a constructor parameter.
     --object name               Object to modify (default: the only object).
