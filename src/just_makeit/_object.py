@@ -3391,7 +3391,7 @@ def _regenerate_module_now(
                     str(frag_path.relative_to(root).as_posix()),
                     existing_frag,
                     frag,
-                    rerender_on_kwlist=True,
+                    by_verb=True,
                 )
                 _ex_init = _docsync._init_body(_kept)
                 _new_init = _docsync._init_body(frag)
