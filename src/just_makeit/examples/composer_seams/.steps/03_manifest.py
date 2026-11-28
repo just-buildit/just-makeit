@@ -13,7 +13,6 @@ COMPOSER = """
 [module.playlist]
 kind = "composer"
 backing = "playlist"
-composes = ["clip"]
 # `clip_core` is the generator's OBJECT lib; `backing_core` is the c_deps one.
 # CMake will not pull either through transitively, so both are named here.
 depends_on = [{ name = "clip", link = true }]

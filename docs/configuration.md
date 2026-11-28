@@ -1838,6 +1838,10 @@ prefix = "sync"          # -> sync_kind, sync_len
 | `group`  | `[[<obj>.init_groups]]` | Which group to instantiate.                                                                                                                                                                                                                                                                                                                                         |
 | `prefix` | `[[<obj>.init_groups]]` | Prepended as `<prefix>_<field>`. Omit it to use the bare field names.                                                                                                                                                                                                                                                                                               |
 
+A row whose `group` names no `[[group]]`, or has no `group`, is refused when
+the manifest is read, listing the declared groups (gh-1914). Every command
+refuses it; it was once skipped in silence.
+
 **This is not jm learning structs**, and the expansion is *exactly* the
 hand-written list. The C prototype, the kwlist, the `.pyi` and the docstrings
 are byte-identical to writing the params out yourself — which is the point: it

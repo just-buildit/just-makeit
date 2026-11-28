@@ -2061,6 +2061,88 @@ def _has_ranged(cfg: dict, module: str) -> bool:
     )
 
 
+def reference_errors(cfg: dict, module: str) -> "list[str]":
+    """Every name in a composer's tables that refers to nothing (gh-1914).
+
+    * a ``ranged`` row on ``source`` / ``segment`` whose ``name`` is not one
+      of that table's ``fields``: `_annotate_ranged` tags the fields it
+      finds, so the row did nothing;
+    * ``[module.X.oo] discriminant`` naming no source field (or alias of
+      one): each factory passed a keyword the source type does not take;
+    * a factory name its discriminant cannot take: not one of the field's
+      ``[[enum]]`` values, or a field that reads no ``str`` at all. Each
+      such factory raised on every call. A field whose ``str`` the
+      project's own function reads (an owned pointer, ``coerce_str_fn``)
+      is left to that function.
+
+    Called from `_config.reference_errors`, which `load` runs. An enum the
+    discriminant names but nobody declares is that function's to report.
+
+    >>> cfg = {"module": {"m": {"kind": "composer",
+    ...     "source": {"fields": [{"name": "f", "enum": "e"}],
+    ...                "ranged": [{"name": "g", "flag": "R"}]}}},
+    ...     "enum": [{"name": "e", "values": ["a"]}]}
+    >>> print(reference_errors(cfg, "m")[0])
+    [module.m.source] ranged: 'g' is not one of its fields. Fields: f.
+    >>> cfg["module"]["m"]["source"]["ranged"] = []
+    >>> cfg["module"]["m"]["oo"] = {"discriminant": "f", "factories": ["b"]}
+    >>> print(reference_errors(cfg, "m")[0])
+    ... # doctest: +NORMALIZE_WHITESPACE
+    [module.m.oo] factory 'b' is not a value of [[enum]] 'e', which the
+    discriminant 'f' takes. Values: a.
+    """
+    errors: "list[str]" = []
+    source = C.composer_source(cfg, module)
+    for key, table in (
+        ("source", source),
+        ("segment", C.composer_segment(cfg, module)),
+    ):
+        names = [str(f.get("name")) for f in table.get("fields") or []]
+        for row in table.get("ranged") or []:
+            if row.get("name") not in names:
+                errors.append(
+                    f"[module.{module}.{key}] ranged: '{row.get('name')}' is "
+                    f"not one of its fields. Fields: "
+                    f"{', '.join(names) or '(none)'}."
+                )
+    oo = C.composer_oo(cfg, module)
+    disc = oo.get("discriminant")
+    if not disc:
+        return errors
+    by_name = {
+        name: f
+        for f in source.get("fields") or []
+        for name in [f.get("name"), *(f.get("aliases") or [])]
+    }
+    field = by_name.get(disc) if isinstance(disc, str) else None
+    if field is None:
+        errors.append(
+            f'[module.{module}.oo] `discriminant = "{disc}"` names no source '
+            f"field. Fields: {', '.join(map(str, by_name)) or '(none)'}."
+        )
+        return errors
+    factories = [f for f in oo.get("factories") or [] if isinstance(f, str)]
+    enum = field.get("enum")
+    if enum:
+        values = C.enums(cfg).get(enum)
+        errors += [
+            f"[module.{module}.oo] factory '{fac}' is not a value of "
+            f"[[enum]] '{enum}', which the discriminant '{disc}' takes. "
+            f"Values: {', '.join(values)}."
+            for fac in factories
+            if values is not None and fac not in values
+        ]
+    elif factories and not (
+        _field_is_owned_ptr(field) or coerce_str_fn(field)
+    ):
+        errors.append(
+            f"[module.{module}.oo] factories set the discriminant '{disc}' "
+            "to their own name, and that source field has no `enum`, so it "
+            "takes no name. Give it an `enum`, or drop factories."
+        )
+    return errors
+
+
 # Shared scalar-or-(lo, hi) splitter for ranged composer fields. It returns
 # the bound OBJECTS, never their values: each converts at the call site by
 # its field's own type row (`_range_parse_c`). -1 is an error; 0 a scalar,

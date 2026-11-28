@@ -56,7 +56,6 @@ def _cfg(settings=(_SETTING,), enum=True):
                 "kind": "composer",
                 "backing": "wfm_compose",
                 "header": "wfm/wfm.h",
-                "composes": ["seg"],
                 "segment": {
                     "struct": "wfm_seg_t",
                     "type_name": "Segment",

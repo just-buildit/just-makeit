@@ -437,6 +437,10 @@ class TestRefusals:
         m = _module()
         m["segment"]["check_fn"] = "win_check"
         cfg.setdefault("module", {})["win"] = m
+        # gh-1914: the enum its fields name, so check_fn is what refuses.
+        cfg.setdefault("enum", []).append(
+            {"name": "mode", "values": ["a", "b"]}
+        )
         C.save(proj, cfg)
         with pytest.raises(Refusal, match=r"found at \[module.win.segment\]"):
             C.load(proj)

@@ -62,6 +62,7 @@ from just_makeit import _keys  # noqa: E402
 from just_makeit import _status  # noqa: E402
 from just_makeit._new import run as new_run  # noqa: E402
 from just_makeit._object import run as object_run  # noqa: E402
+from just_makeit._report import Refusal  # noqa: E402
 
 GROUP_TOML = """
 [[group]]
@@ -220,12 +221,10 @@ class TestTheExpansion:
             "sync_len",
         ]
 
-    def test_an_unknown_group_is_left_alone(self, tmp_path):
-        """A typo must not be a traceback out of every command at once.
+    def test_an_unknown_group_is_refused(self, tmp_path):
+        """gh-1914. It was skipped, and every command exited 0.
 
-        `_keys` reports an unrecognised declaration in the voice the author
-        already knows; raising here would replace that with a stack trace
-        from `jm status`, `jm apply` and `jm script` alike.
+        A `Refusal`, so the CLI prints one `error:` line, not a traceback.
         """
         root = _project(
             tmp_path,
@@ -233,7 +232,8 @@ class TestTheExpansion:
             '\n[[frame.init_groups]]\ngroup = "nope"\nprefix = "x"\n',
             group=True,
         )
-        assert C.load(root)["frame"].get("init_params", []) == []
+        with pytest.raises(Refusal, match='`group = "nope"` names no'):
+            C.load(root)
 
 
 class TestItIsExactlyTheHandWrittenList:

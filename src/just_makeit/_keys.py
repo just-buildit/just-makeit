@@ -790,7 +790,6 @@ CAPSULE_MODULE_KEYS = _SHARED_MODULE_KEYS | {
 COMPOSER_MODULE_KEYS = (_SHARED_MODULE_KEYS - {"methods"}) | {
     "extra_methods",
     "composer",
-    "composes",
     "sample_type",
     "source",
     "segment",
@@ -1103,7 +1102,7 @@ COMPOSER_SEGMENT_KEYS = frozenset(
 )
 COMPOSER_TIMELINE_KEYS = frozenset({"type_name", "loop"})
 COMPOSER_OO_KEYS = frozenset(
-    {"factories", "emit", "discriminant", "composer_type_name"}
+    {"factories", "discriminant", "composer_type_name"}
 )
 #: `[module.X.composer]` -- composer-level ergonomics. Deliberately NOT the
 #: module's own key set; the table shares its name with the kind, which is
@@ -1223,6 +1222,16 @@ MODULE_KEYS_BY_KIND: dict[str, frozenset] = {
 #: confusions where jm can name the thing the author actually wanted; a key
 #: that is merely misplaced gets the generic message instead.
 HINTS: dict[tuple[str, str], str] = {
+    # gh-1914: two keys jm accepted for a composer and no generator read.
+    ("composer module", "composes"): (
+        "jm does not read it, so it has no effect: the generator a source "
+        "composes is `[module.X.source] object` (or `generates.generator`). "
+        "Delete the line"
+    ),
+    ("[module.X.oo]", "emit"): (
+        "jm does not read it, so it has no effect: a composer's types are "
+        "always built in the extension. Delete the line"
+    ),
     # gh-1432: found reaching for a way to give a header-only component a
     # dependency. The object-level key is the one that works, and it is also
     # the one that makes jm generate the `process_global` rendezvous -- so a
