@@ -1231,6 +1231,10 @@ def reference_errors(cfg: dict) -> "list[str]":
     ``exclude_methods``, ``releases``, an ``object`` init param) are not
     repeated here.
 
+    A value jm passes through to C is not checked, since the compiler names a
+    typo in it: a function's ``max_results_param`` may be a param or any C
+    constant expression.
+
     Checked:
 
     * ``[[<obj>.init_groups]] group`` against ``[[group]]``;
@@ -1242,7 +1246,6 @@ def reference_errors(cfg: dict) -> "list[str]":
       grows an ``enum`` key later is covered without being listed;
     * any ``enum`` key inside a capsule module, declared or not: a capsule
       binding reads none, so the row crossed as its C ``type``;
-    * a module function's ``max_results_param`` against its own params;
     * a composer's ``ranged`` names, discriminant and factories
       (:func:`_composer.reference_errors`).
 
@@ -1325,15 +1328,6 @@ def reference_errors(cfg: dict) -> "list[str]":
         kind = module_kind(cfg, mod)
         if kind:
             _enum_refs(cfg["module"][mod], f"module.{mod}", kind != "capsule")
-        for fn in cfg["module"][mod].get("functions") or []:
-            cap = fn.get("max_results_param")
-            names = [str(p.get("name")) for p in fn.get("params") or []]
-            if cap and cap not in names:
-                errors.append(
-                    f"[module.{mod}] function '{fn.get('name', '?')}': "
-                    f'`max_results_param = "{cap}"` names none of its '
-                    f"params. Params: {', '.join(names) or '(none)'}."
-                )
         if is_composer_module(cfg, mod):
             from ._composer import reference_errors as composer_refs
 
