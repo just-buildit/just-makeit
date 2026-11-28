@@ -1359,6 +1359,19 @@ def _drop_definition(stub: str, sym: str) -> str:
     return out
 
 
+def _rerender_replay_bench(bench_c: Path, text: str) -> None:
+    """Re-render the C benchmark in `apply`'s replay tree (gh-137, gh-1987).
+
+    Only the replay calls this (``from_apply``): its tree is scratch, so the
+    bench there is jm's own scaffold, and re-rendering it is how a bench
+    `apply` materialises times the methods the manifest declares. The
+    author's bench is never written by a verb.
+    """
+    if bench_c.exists():
+        _textio.write_text(bench_c, text)
+        print(f"  update  {bench_c}")
+
+
 def _append_to_core_c(
     path: Path, stub: str, c_fn: str = "", provided_by: str = ""
 ) -> None:
@@ -3456,10 +3469,11 @@ def run(
         # for gh-137's reason: its tree is scratch, so the bench there is
         # jm's own scaffold, and re-rendering it is how a bench `apply`
         # materialises times the methods the manifest declares.
-        bench_c = INC.native_path(root, "bench", object_name, cfg)
-        if from_apply and bench_c.exists():
-            _textio.write_text(bench_c, r(bench_c_tmpl))
-            print(f"  update  {bench_c}")
+        if from_apply:
+            _rerender_replay_bench(
+                INC.native_path(root, "bench", object_name, cfg),
+                r(bench_c_tmpl),
+            )
         pyi_path = root / "src" / pkg / f"{object_name}.pyi"
         if pyi_path.exists() and not C.may_write_module_file(
             cfg, None, root, pyi_path

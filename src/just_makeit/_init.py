@@ -266,6 +266,25 @@ def _make_component_ctx(component: str, owner: "INC.Owner") -> dict[str, str]:
     }
 
 
+def _write_held(
+    cfg: dict, root: Path, path: Path, content: str, verb: str = "create"
+) -> None:
+    """:func:`_write` *path* where the one write guard allows (gh-2906).
+
+    For the shared files a component's scaffold rewrites rather than
+    creates -- the package's ``tests/__init__.py``, a make-backend
+    ``Makefile`` -- so a file `[project] status_allow` names is kept, with a
+    ``keep`` line when the render differs.
+    """
+    if not C.may_write_module_file(cfg, None, root, path):
+        if path.read_text(encoding="utf-8") != content:
+            from ._object import kept
+
+            kept(path)
+        return
+    _write(path, content, verb)
+
+
 def _write(path: Path, content: str, verb: str = "create") -> None:
     """Write one generated file, refusing to write an unfilled slot.
 
@@ -2056,14 +2075,10 @@ def run(
             )
 
     _write(root / "src" / pkg / f"{comp}.pyi", R.render_component_pyi(ctx))
-    # gh-2906: rewritten only where the one write guard allows.
-    tests_init = root / "src" / pkg / C.PY_TESTS_DIR / "__init__.py"
-    if C.may_write_module_file(cfg, None, root, tests_init):
-        _write(tests_init, R.TESTS_INIT_PY)
-    elif tests_init.read_text(encoding="utf-8") != R.TESTS_INIT_PY:
-        from ._object import kept
-
-        kept(tests_init)
+    _write_held(
+        cfg, root, root / "src" / pkg / C.PY_TESTS_DIR / "__init__.py",
+        R.TESTS_INIT_PY,
+    )  # fmt: skip
     # gh-1489: born owned -- `apply` keeps it in step with the constructor
     # until the author deletes the token and takes it over.
     _write(
@@ -2125,14 +2140,7 @@ def run(
         )
         rules = R.render(R.MAKEFILE_SIMPLE_COMPONENT, ctx)
         mf = mf.replace("# ── Fixed targets", rules + "# ── Fixed targets")
-        # gh-2906: a Makefile `status_allow` names is the author's.
-        if C.may_write_module_file(cfg, None, root, mf_path):
-            _textio.write_text(mf_path, mf)
-            print(f"  update  {mf_path}")
-        else:
-            from ._object import kept
-
-            kept(mf_path)
+        _write_held(cfg, root, mf_path, mf, "update")
 
     # just-makeit.toml
     C.add_component(
