@@ -97,7 +97,7 @@ _REPRESENTATIVE: dict[str, object] = {
     "source": {"object": "src", "struct": "src_t"},
     "segment": {"flat_sources": True},
     "timeline": {"type_name": "Timeline"},
-    "oo": {"factories": ["mk"]},
+    "oo": {"factories": ["mk"], "discriminant": "mode"},
     "json": {"enabled": True},
     "cli": {"enabled": True},
     "serializers": [{"name": "s", "fn": "c_s"}],
