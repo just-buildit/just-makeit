@@ -700,7 +700,40 @@ def str_kwarg_lines(
     >>> " ".join(["alpha beta", "gamma"]) == "alpha beta gamma"
     True
     """
-    line = f'{indent}{key}="{text}",'
+    return _str_lines(indent, f"{key}=", text, ",", width)
+
+
+def str_assign_lines(
+    indent: str, name: str, text: str, width: int = STUB_TARGET_WIDTH
+) -> str:
+    """A ``name = "text"`` statement at *indent*, held to *width*.
+
+    The statement form of :func:`str_kwarg_lines`, in the same layout and
+    for the same reason (gh-2563: a generated test's skip reason, whose
+    fixed prose alone is past 79 columns). A caller that needs the text in
+    a longer expression -- ``reason + ": " + str(exc)`` -- assigns it first,
+    so the expression stays short whatever the text.
+
+    >>> str_assign_lines("    ", "why", "alpha beta")
+    '    why = "alpha beta"'
+    >>> print(str_assign_lines("", "why", "alpha beta gamma", 22))
+    why = " ".join(
+        [
+            "alpha beta",
+            "gamma",
+        ]
+    )
+    """
+    return _str_lines(indent, f"{name} = ", text, "", width)
+
+
+def _str_lines(
+    indent: str, head: str, text: str, tail: str, width: int
+) -> str:
+    """``<head>"text"<tail>`` at *indent*: one line while it fits, else the
+    words grouped greedily into a ``" ".join([...])`` list with a magic
+    trailing comma -- the layout `str_kwarg_lines` explains."""
+    line = f'{indent}{head}"{text}"{tail}'
     if len(line) <= width:
         return line
     room = width - len(indent) - 8 - 3
@@ -711,7 +744,10 @@ def str_kwarg_lines(
         else:
             groups.append(word)
     rows = "".join(f'{indent}        "{g}",\n' for g in groups)
-    return f'{indent}{key}=" ".join(\n{indent}    [\n{rows}{indent}    ]\n{indent}),'
+    return (
+        f'{indent}{head}" ".join(\n{indent}    [\n{rows}{indent}    ]\n'
+        f"{indent}){tail}"
+    )
 
 
 def flatten_prose(text: str) -> str:

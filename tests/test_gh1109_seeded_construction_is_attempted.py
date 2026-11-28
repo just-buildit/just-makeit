@@ -110,8 +110,11 @@ class TestRenderedProbe:
     ) -> None:
         """A bare "seed valid arguments" note cannot tell an author whether
         their constructor rejected the seed or something else went wrong."""
-        assert 'cls._jm_skip = "required constructor' in rendered
-        assert '" + str(exc)' in rendered
+        # gh-2563: the reason is assigned first, in the layout that fits
+        # the column target, and the skip carries it and the message.
+        assert "reason = " in rendered
+        assert '"required constructor parameter(s) capacity' in rendered
+        assert 'cls._jm_skip = reason + ": " + str(exc)' in rendered
 
 
 @pytest.mark.skipif(_NO_TOOLCHAIN, reason="no cmake / C compiler")
