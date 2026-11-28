@@ -974,6 +974,14 @@ def run(
     if _clash:
         print("error: " + "\n".join(_clash), file=sys.stderr)
         sys.exit(1)
+    from ._builtins import member_name_errors
+
+    _twice = member_name_errors(
+        cfg, object_name, add_property=(prop_entry, view or None)
+    )
+    if _twice:
+        print("error: " + "\n".join(_twice), file=sys.stderr)
+        sys.exit(1)
     if view_entry is not None:
         C.add_view_property(cfg, object_name, view, prop_entry)
     else:

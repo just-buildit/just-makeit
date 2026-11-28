@@ -46,6 +46,8 @@ __all__ = [
     "absorbable_members",
     "builtin_method_names",
     "builtin_owned_members",
+    "class_builtin_members",
+    "member_name_errors",
     "is_builtin_symbol",
     "overridden_builtin_slots",
     "param_name_clash",
@@ -370,7 +372,9 @@ def absorbable_members(cfg, component: str) -> "frozenset[str]":
     return frozenset(names)
 
 
-def builtin_owned_members(root, cfg, component: str) -> "frozenset[str]":
+def builtin_owned_members(
+    root, cfg, component: str, methods: "list[dict] | None" = None
+) -> "frozenset[str]":
     """Declared methods whose C symbol a built-in kept (gh-994).
 
     The glue counterpart of :func:`overridden_builtin_slots`, and the reason
@@ -390,7 +394,9 @@ def builtin_owned_members(root, cfg, component: str) -> "frozenset[str]":
     from . import _config as C
     from ._method import already_provides
 
-    declared = C.methods(cfg, component)
+    # A view passes its own surface (gh-1951): it may name a built-in its
+    # parent does not.
+    declared = C.methods(cfg, component) if methods is None else methods
     if not declared:
         return frozenset()
     builtins = builtin_method_names(
@@ -412,6 +418,147 @@ def builtin_owned_members(root, cfg, component: str) -> "frozenset[str]":
         if already_provides(root, component, c_fn, builtins):
             owned.add(name)
     return frozenset(owned)
+
+
+def class_builtin_members(cfg, component: str) -> "frozenset[str]":
+    """The built-ins *component*'s generated class really has.
+
+    `absorbable_members`, less the ``step`` a blockwise object (``T[]`` in
+    and out) does not render.
+
+    Examples
+    --------
+    >>> cfg = {"o": {"arg_type": "float[]", "return_type": "float[]"}}
+    >>> sorted(class_builtin_members(cfg, "o"))
+    ['destroy', 'reset', 'steps']
+    """
+    from . import _config as C
+
+    members = absorbable_members(cfg, component)
+    if C.arg_type(cfg, component).endswith("[]") and C.return_type(
+        cfg, component
+    ).endswith("[]"):
+        members = members - {"step"}
+    return members
+
+
+def member_name_errors(
+    cfg,
+    component: str,
+    *,
+    add_method: "tuple[dict, str | None] | None" = None,
+    add_property: "tuple[dict, str | None] | None" = None,
+) -> "list[str]":
+    """Each member of *component*'s classes that would be declared twice.
+
+    gh-1951. A class has one namespace. These entries put a second member
+    under a name one already holds, which ``jm method`` / ``property``
+    reported as a ``ValueError`` traceback from the stub writer, or, when
+    the two happened to be adjacent, not at all:
+
+    - a method with its own ``fn`` named after a built-in the class keeps
+      (every one but ``reset``, whose wrapper that method replaces);
+    - a view's method named after something `reserved_python_members`
+      lists, which an object's is already refused for;
+    - a property named after a built-in, a reserved member or a method.
+
+    A method naming a built-in with no ``fn`` describes it (gh-994) and is
+    not an error. *add_method* / *add_property* is the ``(entry, view class
+    or None)`` a verb is about to write, as `_csym.member_clashes` takes.
+
+    Examples
+    --------
+    >>> cfg = {"project": {"name": "p"},
+    ...        "o": {"properties": [{"name": "reset"}]}}
+    >>> print(member_name_errors(cfg, "o")[0])
+    o: property 'reset' is already a built-in method. Rename it.
+    >>> member_name_errors({"project": {"name": "p"}, "o": {}}, "o",
+    ...                    add_method=({"name": "destroy"}, None))
+    []
+    """
+    from . import _config as C
+    from . import _csym as CSYM
+
+    stem = CSYM.stem(cfg, component)
+    builtins = class_builtin_members(cfg, component)
+    reserved = {
+        name: holder
+        for name, (holder, _) in reserved_python_members(
+            cfg, component
+        ).items()
+        if holder != "a declared property"
+    }
+    parents = C.methods(cfg, component)
+    surfaces: "list[tuple[str | None, list, list, list, list]]" = [
+        (None, parents, C.properties(cfg, component), [], [])
+    ]
+    for v in C.views(cfg, component):
+        own = C.resolved_view_methods(cfg, component, v)
+        props = C.view_properties(v)
+        gone_m = C.view_exclude_methods(v) | {m.get("name") for m in own}
+        gone_p = C.view_exclude_properties(v) | {p.get("name") for p in props}
+        surfaces.append(
+            (
+                v.get("class_name"),
+                own,
+                props,
+                [m for m in parents if m.get("name") not in gone_m],
+                [
+                    p
+                    for p in C.properties(cfg, component)
+                    if p.get("name") not in gone_p
+                ],
+            )
+        )
+    out: "list[str]" = []
+    for view, methods, props, inherited_m, inherited_p in surfaces:
+        where = component if view is None else f"{component}'s view {view}"
+        new_m = [add_method[0]] if add_method and add_method[1] == view else []
+        new_p = (
+            [add_property[0]]
+            if add_property and add_property[1] == view
+            else []
+        )
+        methods = [*methods, *new_m]
+        props = [*props, *new_p]
+        prop_names = {p.get("name") for p in [*props, *inherited_p]}
+        method_names = {m.get("name") for m in [*methods, *inherited_m]}
+        for m in methods:
+            name, fn = m.get("name"), m.get("fn")
+            # A view's override of a method its parent declares replaces
+            # that member, built-in or not.
+            if view is not None and name in {p.get("name") for p in parents}:
+                continue
+            if fn and fn != f"{stem}_{name}" and name in builtins - {"reset"}:
+                out.append(
+                    f"{where}: method '{name}' names its own C function"
+                    f" '{fn}', but the class keeps its built-in {name}(), so"
+                    " it would have two. Drop fn or rename the method."
+                )
+            elif view is not None and name in reserved:
+                out.append(
+                    f"{where}: method '{name}' is already provided by"
+                    f" {reserved[name]}. Rename it."
+                )
+            elif view is not None and name in prop_names:
+                out.append(
+                    f"{where}: method '{name}' is already a property."
+                    " Rename one of them."
+                )
+        for p in props:
+            name = p.get("name")
+            if name in builtins:
+                holder = "a built-in method"
+            elif name in reserved and name != "create":
+                holder = reserved[name]
+            elif name in method_names:
+                holder = "a method"
+            else:
+                continue
+            out.append(
+                f"{where}: property '{name}' is already {holder}. Rename it."
+            )
+    return out
 
 
 def reserved_python_members(cfg, component: str) -> "dict[str, str]":

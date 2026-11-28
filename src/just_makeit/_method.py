@@ -42,6 +42,7 @@ from ._builtins import (
     builtin_method_names,
     is_builtin_symbol,
     require_param_names,
+    member_name_errors,
     reserved_python_members,
     withdraw_overridden_builtin,
 )
@@ -2763,6 +2764,14 @@ def run(
     if _clash:
         print("error: " + "\n".join(_clash), file=sys.stderr)
         sys.exit(1)
+    _twice = member_name_errors(
+        cfg,
+        object_name,
+        add_method=({"name": method_name, "fn": fn}, view or None),
+    )
+    if _twice:
+        print("error: " + "\n".join(_twice), file=sys.stderr)
+        sys.exit(1)
 
     # gh-1268: one extension module publishes one type object per public
     # name, so two records cannot claim one `record_name` with different
@@ -3494,6 +3503,11 @@ def run(
         C.add_method(cfg, object_name, method_entry)
     C.save(root, cfg)
     print(f"  update  {cfg_path}")
+
+    # gh-1951: the wrapper a module fragment holds under this name is the
+    # built-in's, withdrawn above with its body, so it is not preserved.
+    if _withdrew_builtin:
+        cfg.setdefault(object_name, {})["_replaced_builtin"] = method_name
 
     # 3. Regenerate ext.c (with updated method wrappers)
     # gh-1319: bound on BOTH paths. Assigned in one branch and read after the
