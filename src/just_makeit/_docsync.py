@@ -2868,7 +2868,7 @@ def _is_rendered_warn(stmt: tuple, conditions: "frozenset[tuple]") -> bool:
 
 
 def init_diagnostics_drift(
-    existing: str, reference: str
+    existing: str, reference: str, *, any_condition: bool = False
 ) -> "tuple[str, bool]":
     """``(detail, jm_owned)`` for the constructor's diagnostics (gh-2555).
 
@@ -2887,7 +2887,10 @@ def init_diagnostics_drift(
     diagnostic block in it is one jm renders (`_is_rendered_fail`,
     `_is_rendered_warn`): a failure block for whichever manifest wrote
     it, a warning under a condition the current manifest renders. Then
-    `apply` re-renders it (`reconcile_init_diagnostics`).
+    `apply` re-renders it (`reconcile_init_diagnostics`). *any_condition*
+    is a member verb's: it has just written the manifest, so a warning it
+    removed or retuned is its own doing, and a kept warning block is jm's
+    under whatever condition it reads (`apply` cannot tell, gh-2848).
     Otherwise something in it -- a statement the author added inside a
     failure block, a kwlist `init_kwargs_drift` reports -- is not jm's to
     overwrite, and the drift is reported instead.
@@ -2937,7 +2940,12 @@ def init_diagnostics_drift(
         e.rest == r.rest
         and all(map(_is_rendered_fail, e.fail))
         and all(
-            _is_rendered_warn(w, frozenset(map(_warn_condition, r.warns)))
+            _is_rendered_warn(
+                w,
+                frozenset({_warn_condition(w)})
+                if any_condition
+                else frozenset(map(_warn_condition, r.warns)),
+            )
             for w in e.warns
         )
     )
@@ -2973,7 +2981,7 @@ INIT_DIAGNOSTICS_FIX = (
 
 
 def reconcile_init_diagnostics(
-    existing: str, reference: str
+    existing: str, reference: str, *, any_condition: bool = False
 ) -> "tuple[str, str, bool]":
     """*existing* with a stale constructor re-rendered (gh-2555).
 
@@ -2983,7 +2991,9 @@ def reconcile_init_diagnostics(
     True. Otherwise *text* is *existing* unchanged and a non-empty *detail*
     is drift the caller reports.
     """
-    detail, jm_owned = init_diagnostics_drift(existing, reference)
+    detail, jm_owned = init_diagnostics_drift(
+        existing, reference, any_condition=any_condition
+    )
     if not jm_owned:
         return existing, detail, False
     ex, ref = _init_body(existing), _init_body(reference)
@@ -2995,7 +3005,7 @@ def reconcile_constructor(
     existing: str,
     reference: str,
     *,
-    rerender_on_kwlist: bool = False,
+    by_verb: bool = False,
 ) -> str:
     """*existing* with its kept constructor reconciled to *reference*.
 
@@ -3006,7 +3016,7 @@ def reconcile_constructor(
 
     1. A keyword-argument drift (`init_kwargs_drift`) is reported, gating
        (`warn_init_kwargs_drift`), and the constructor kept -- unless
-       *rerender_on_kwlist*, which a verb sets: it changed the manifest
+       *by_verb*, which a verb sets: it changed the manifest
        that wrote the kwlist (`jm add --init-param`), so the constructor is
        re-rendered whole, and says so, naming the edits it replaced.
     2. Then the diagnostics (`reconcile_init_diagnostics`): re-rendered when
@@ -3019,7 +3029,7 @@ def reconcile_constructor(
     detail = init_kwargs_drift(existing, reference)[3]
     ex, ref = _init_body(existing), _init_body(reference)
     if detail:
-        if rerender_on_kwlist and ex and ref:
+        if by_verb and ex and ref:
             print(
                 f"  update  {rel}: constructor re-rendered whole, its "
                 f"keyword arguments changed [{detail}]; any edit made "
@@ -3027,7 +3037,9 @@ def reconcile_constructor(
             )
             return existing.replace(ex, ref, 1)
         warn_init_kwargs_drift(rel, existing, reference)
-    updated, diag, rerendered = reconcile_init_diagnostics(existing, reference)
+    updated, diag, rerendered = reconcile_init_diagnostics(
+        existing, reference, any_condition=by_verb
+    )
     if rerendered:
         print(f"  update  {rel}: constructor ({diag})")
     elif diag:
