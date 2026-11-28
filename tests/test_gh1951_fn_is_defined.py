@@ -124,7 +124,7 @@ def test_existing_c_is_adopted_and_only_the_missing_part_stubbed(
         )
     _ok(
         "method", "fir", "run", *SHAPES["variable"], "--fn", "mine",
-        "--impl", f"{core}::mine", cwd=proj,
+        cwd=proj,
     )  # fmt: skip
     assert _definitions(proj, "fir", "mine") == 1
     # The capacity function was not there, so it is still stubbed.
@@ -257,3 +257,239 @@ def test_every_fn_shape_builds_and_imports(tmp_path: Path) -> None:
     ):
         r = subprocess.run(cmd, cwd=proj, capture_output=True, text=True)
         assert r.returncode == 0, r.stdout + r.stderr
+
+
+# -- apply asks the author's tree -------------------------------------------
+
+_HAND_VARARGS = """#define PY_SSIZE_T_CLEAN
+#include <Python.h>
+PyObject *
+hand_fn(PyObject *self, PyObject *args, PyObject *kwargs)
+{
+    (void)self; (void)args; (void)kwargs;
+    Py_RETURN_NONE;
+}
+"""
+
+_HAND_KERNEL = """#include "rq/fir/fir_core.h"
+float
+hand_fn(rq_fir_state_t *state)
+{
+    (void)state;
+    return 1.0f;
+}
+"""
+
+
+@pytest.mark.parametrize(
+    "flags, lost, source",
+    [
+        (["--varargs"], "fir_run_core.c", _HAND_VARARGS),
+        (["--return-type", "float"], "fir_core.c", _HAND_KERNEL),
+    ],
+    ids=["varargs", "kernel"],
+)
+def test_apply_writes_no_second_definition_beside_the_authors(
+    tmp_path: Path, flags: "list[str]", lost: str, source: str
+) -> None:
+    """`apply` materializes a missing file from a scratch replay, which
+    holds none of the author's sources."""
+    proj = _new(tmp_path)
+    _ok("object", "fir", cwd=proj)
+    _ok("method", "fir", "run", *flags, "--fn", "hand_fn", cwd=proj)
+    src = proj / "native/src/fir"
+    (src / "mine.c").write_text(source, encoding="utf-8")
+    (src / lost).unlink()
+    _ok("apply", cwd=proj)
+    assert (src / lost).is_file()
+    assert _definitions(proj, "fir", "hand_fn") == 0
+
+
+def test_apply_still_stubs_what_only_the_glue_mentions(
+    tmp_path: Path,
+) -> None:
+    """A call in an ``if`` condition is not a definition: a missing
+    ``_core.c`` still gets the stub."""
+    from just_makeit._apply import _defines
+
+    assert not _defines("void g(void) { if (k(h) != 0) { return; } }", "k")
+    assert not _defines("while (k()) {\n}\n", "k")
+    assert _defines("int\nk(int (*cb)(void),\n  int n)\n{\n}\n", "k")
+    assert _defines("void k(void) __attribute__((hot)) {}", "k")
+    proj = _new(tmp_path)
+    _ok("object", "fir", cwd=proj)
+    _ok("method", "fir", "run", "--fn", "my_k", cwd=proj)
+    src = proj / "native/src/fir"
+    (src / "mine.c").write_text(
+        "void\ng(void)\n{\n    if (my_k(0) != 0) {\n    }\n}\n",
+        encoding="utf-8",
+    )
+    (src / "fir_core.c").unlink()
+    _ok("apply", cwd=proj)
+    assert _definitions(proj, "fir", "my_k") == 1
+
+
+# -- --impl is used, or refused ---------------------------------------------
+
+_REF = """PyObject *
+ref(PyObject *self, PyObject *args, PyObject *kwargs)
+{
+    return PyLong_FromLong(42);
+}
+
+PyObject *
+none(PyObject *self)
+{
+    Py_RETURN_NONE;
+}
+
+void
+quiet(void)
+{
+    (void)self;
+}
+"""
+
+
+@pytest.mark.parametrize("ref", ["ref", "quiet", "none"])
+def test_a_varargs_method_takes_the_lifted_body(
+    tmp_path: Path, ref: str
+) -> None:
+    proj = _new(tmp_path)
+    _ok("object", "fir", cwd=proj)
+    (proj / "ref.c").write_text(_REF, encoding="utf-8")
+    _ok("method", "fir", "run", "--varargs", "--impl", f"ref.c::{ref}",
+        cwd=proj)  # fmt: skip
+    text = _read(proj, "native/src/fir/fir_run_core.c")
+    assert "<<IMPLEMENT" not in text, text
+    if ref == "ref":
+        assert "return PyLong_FromLong(42);\n}" in text, text
+        assert "Py_RETURN_NONE" not in text, text
+    elif ref == "quiet":
+        assert "(void)self;\n    Py_RETURN_NONE;\n}" in text, text
+    else:
+        # A body ending in the macro returns already.
+        assert text.count("Py_RETURN_NONE") == 1, text
+
+
+@pytest.mark.parametrize(
+    "flags, why",
+    [
+        (["--manual-stub"], "a manual_stub method"),
+        (["--fn", "rq_fir_run_there"], "is already defined"),
+    ],
+    ids=["manual-stub", "defined"],
+)
+def test_an_impl_with_nowhere_to_go_is_refused(
+    tmp_path: Path, flags: "list[str]", why: str
+) -> None:
+    proj = _new(tmp_path)
+    _ok("object", "fir", cwd=proj)
+    (proj / "ref.c").write_text(_REF, encoding="utf-8")
+    with (proj / "native/src/fir/fir_core.c").open(
+        "a", encoding="utf-8", newline="\n"
+    ) as f:
+        f.write("\nvoid\nrq_fir_run_there(void)\n{\n}\n")
+    r = run_cli(
+        "method", "fir", "run", *flags, "--impl", "ref.c::ref", cwd=proj
+    )
+    assert r.returncode == 1, r.stdout
+    assert "--impl has nowhere to put its body" in r.stderr, r.stderr
+    assert why in r.stderr, r.stderr
+    assert 'name = "run"' not in _read(proj, "just-makeit.toml")
+
+
+def test_an_impl_on_a_builtin_symbol_or_doc_override_is_refused(
+    tmp_path: Path,
+) -> None:
+    proj = _new(tmp_path)
+    (proj / "ref.c").write_text(_REF, encoding="utf-8")
+    _ok("module", "m", cwd=proj)
+    _ok("object", "eng", "--module", "m", cwd=proj)
+    # An edited `reset` body is the author's, which jm cannot withdraw.
+    _ok("object", "fir", cwd=proj)
+    core = proj / "native/src/fir/fir_core.c"
+    text = core.read_text(encoding="utf-8")
+    edited, n = re.subn(
+        r"(rq_fir_reset\([^)]*\)\s*\{)", r"\1\n    state->gain = 7;", text
+    )
+    assert n == 1, text
+    core.write_text(edited, encoding="utf-8")
+    r = run_cli(
+        "method", "fir", "reset", "--return-type", "void",
+        "--impl", "ref.c::ref", cwd=proj,
+    )  # fmt: skip
+    assert r.returncode == 1 and "nowhere to put" in r.stderr, r.stderr
+    assert core.read_text(encoding="utf-8") == edited
+    _ok("method", "eng", "run", "--module", "m", cwd=proj)
+    _ok(
+        "view", "eng", "EngV", "--module", "m",
+        "--create-fn", "rq_eng_create_v", "--init-param", "n:size_t:1",
+        cwd=proj,
+    )  # fmt: skip
+    r = run_cli(
+        "method", "eng", "run", "--module", "m", "--view", "EngV",
+        "--doc", "D.", "--impl", "ref.c::ref", cwd=proj,
+    )  # fmt: skip
+    assert r.returncode == 1 and "doc-only override" in r.stderr, r.stderr
+
+
+def test_apply_refuses_an_impl_nothing_would_read(tmp_path: Path) -> None:
+    proj = _new(tmp_path)
+    _ok("object", "fir", cwd=proj)
+    _ok("method", "fir", "run", "--manual-stub", cwd=proj)
+    manifest = proj / "objects/fir.toml"
+    text = _read(proj, "objects/fir.toml")
+    assert "manual_stub = true\n" in text, text
+    manifest.write_text(
+        text.replace(
+            "manual_stub = true\n", 'manual_stub = true\nimpl = "x;"\n'
+        ),
+        encoding="utf-8",
+    )
+    r = run_cli("apply", cwd=proj)
+    assert r.returncode != 0, r.stdout
+    assert "`impl` is unused" in r.stdout + r.stderr
+
+
+# -- header-only ------------------------------------------------------------
+
+
+def test_remove_names_the_header_of_a_header_only_component(
+    tmp_path: Path,
+) -> None:
+    proj = _new(tmp_path)
+    _ok("module", "m", cwd=proj)
+    _ok("object", "eng", "--module", "m", "--header-only", cwd=proj)
+    _ok("method", "eng", "run", "--module", "m", cwd=proj)
+    _ok("property", "eng", "level", "--module", "m", "--type", "float",
+        cwd=proj)  # fmt: skip
+    _ok(
+        "view", "eng", "EngV", "--module", "m",
+        "--create-fn", "rq_eng_create_v", "--init-param", "n:size_t:1",
+        cwd=proj,
+    )  # fmt: skip
+    for args in (
+        ["view", "EngV"],
+        ["property", "level"],
+        ["method", "run"],
+    ):
+        out = _ok("remove", *args, "--object", "eng", "--force", cwd=proj)
+        assert "in eng_core.h" in out, out
+        assert "_core.c" not in out.split("Done!")[1], out
+
+
+@pytest.mark.parametrize(
+    "name", ["reset", "steps", "destroy", "get_gain", "set_gain"]
+)
+def test_a_method_named_after_a_builtin_is_defined_once_when_prefixed(
+    tmp_path: Path, name: str
+) -> None:
+    """gh-994's protection, under the ``c_prefix`` `jm new` writes: it was
+    asked of the component's name, so every one of these was appended a
+    second time."""
+    proj = _new(tmp_path)
+    assert 'c_prefix = "rq"' in _read(proj, "just-makeit.toml")
+    _ok("object", "fir", cwd=proj)
+    _ok("method", "fir", name, cwd=proj)
+    assert _definitions(proj, "fir", f"rq_fir_{name}") == 1

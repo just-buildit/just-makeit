@@ -1383,6 +1383,7 @@ def _replay(cfg: dict, temp_root: Path, project_root: Path) -> None:
             error_message=m.get("error_message", ""),
             doc=m.get("doc", ""),
             from_apply=True,
+            author_root=project_root,  # gh-1951
             view=view,
             codec=m.get("codec", ""),
             sink_fn=m.get("sink_fn", ""),
@@ -4306,13 +4307,23 @@ def _defines(source: str, name: str) -> bool:
     """
     from ._docsync import _code_mask
 
-    return bool(
-        re.search(
-            rf"\b{re.escape(name)}\s*\([^;{{}}]*\)\s*\{{",
-            _code_mask(source),
-            re.S,
-        )
-    )
+    mask = _code_mask(source)
+    for m in re.finditer(rf"\b{re.escape(name)}\s*\(", mask):
+        # The brace must follow THIS argument list. gh-1951: a regex that
+        # let any `)` precede it read the call in `if (name(x)) {` as a
+        # definition.
+        depth = 1
+        at = m.end()
+        while depth and at < len(mask):
+            depth += {"(": 1, ")": -1}.get(mask[at], 0)
+            at += 1
+        if _BODY_OPENS.match(mask, at):
+            return True
+    return False
+
+
+#: What may stand between a definition's argument list and its body.
+_BODY_OPENS = re.compile(r"\s*(?:__\w+\s*\(\(.*?\)\)\s*)?\{", re.S)
 
 
 def component_core_sources(root: Path, comp: str) -> "list[str]":
