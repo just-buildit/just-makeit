@@ -1607,7 +1607,14 @@ def _obj_stub(cfg: dict, obj: str, pkg: str = "", module: str = "") -> str:
     state_vars = C.state_vars(cfg, obj)
     arg_type = C.arg_type(cfg, obj)
     return_type = C.return_type(cfg, obj)
-    obj_methods = C.resolved_methods(cfg, obj)  # gh-2889
+    # gh-994/gh-1951: a method a built-in keeps adds no member, as in the
+    # binding (`make_methods_ctx`) and the standalone stub.
+    _owned = cfg.get(obj, {}).get("_builtin_owned", frozenset())
+    obj_methods = [
+        m
+        for m in C.resolved_methods(cfg, obj)  # gh-2889
+        if m["name"] not in _owned
+    ]
     obj_props = C.properties(cfg, obj)
     # gh-1997: the methods the author wrote in the object's `_extra.c`.
     _extra_rows = C.extra_methods(cfg, obj)
@@ -1924,6 +1931,8 @@ def _obj_stub(cfg: dict, obj: str, pkg: str = "", module: str = "") -> str:
         )
 
     # step() / steps()
+    # gh-1951: a declared `steps` replaces the built-in's stub.
+    _user_has_steps = any(m["name"] == "steps" for m in obj_methods)
     # gh-1724 (gh-1819): the array input and the caller's `out=` buffer are
     # spelled by the one helper, as on the standalone face; only the return
     # keeps the ndarray it is.
@@ -1943,18 +1952,19 @@ def _obj_stub(cfg: dict, obj: str, pkg: str = "", module: str = "") -> str:
             f"        out: {_out_buf} | None = None,",
         ]
         params += [f"        {n}: {_py(ct)} = ..." for n, ct in ctrl]
-        lines += [
-            "",
-            "    def steps(",
-            *params,
-            f"    ) -> NDArray[{_np(return_type)}]:",
-        ]
-        lines += _builtin_doc(
-            f"{csym}_steps",
-            [("x", _x_arr)],
-            f"NDArray[{_np(return_type)}]",
-            "Apply the blockwise transform to the input array.",
-        )
+        if not _user_has_steps:
+            lines += [
+                "",
+                "    def steps(",
+                *params,
+                f"    ) -> NDArray[{_np(return_type)}]:",
+            ]
+            lines += _builtin_doc(
+                f"{csym}_steps",
+                [("x", _x_arr)],
+                f"NDArray[{_np(return_type)}]",
+                "Apply the blockwise transform to the input array.",
+            )
     elif arg_type.endswith("[]"):
         lines += [
             "",
@@ -1984,38 +1994,40 @@ def _obj_stub(cfg: dict, obj: str, pkg: str = "", module: str = "") -> str:
             ),
         )
         if return_type != "void":
-            lines += [
-                "",
-                f"    def steps(self, x: {_x_arr},"
-                f" out: {_out_buf} | None = None"
-                f"{_ctrl_kw})"
-                f" -> NDArray[{_np(return_type)}]:",
-            ]
-            lines += _builtin_doc(
-                f"{csym}_steps",
-                [("x", _x_arr)],
-                f"NDArray[{_np(return_type)}]",
-                # gh-867: the standalone face's exact wording. Two
-                # spellings of one canned summary is the same drift one
-                # layer down.
-                "Process a samples array. Returns ndarray, or fills out= if "
-                "supplied.",
-            )
+            if not _user_has_steps:
+                lines += [
+                    "",
+                    f"    def steps(self, x: {_x_arr},"
+                    f" out: {_out_buf} | None = None"
+                    f"{_ctrl_kw})"
+                    f" -> NDArray[{_np(return_type)}]:",
+                ]
+                lines += _builtin_doc(
+                    f"{csym}_steps",
+                    [("x", _x_arr)],
+                    f"NDArray[{_np(return_type)}]",
+                    # gh-867: the standalone face's exact wording. Two
+                    # spellings of one canned summary is the same drift one
+                    # layer down.
+                    "Process a samples array. Returns ndarray, or fills out= if "
+                    "supplied.",
+                )
         else:
-            lines += [
-                "",
-                f"    def steps(self, x: {_x_arr}{_ctrl_kw}) -> None:",
-            ]
-            lines += _builtin_doc(
-                f"{csym}_steps",
-                [("x", _x_arr)],
-                "None",
-                # gh-881: the standalone face's wording. These canned
-                # summaries drifted per shape; the standalone is the
-                # reference face, and for the void-return shapes it is also
-                # the accurate one.
-                "Process a block of input samples.",
-            )
+            if not _user_has_steps:
+                lines += [
+                    "",
+                    f"    def steps(self, x: {_x_arr}{_ctrl_kw}) -> None:",
+                ]
+                lines += _builtin_doc(
+                    f"{csym}_steps",
+                    [("x", _x_arr)],
+                    "None",
+                    # gh-881: the standalone face's wording. These canned
+                    # summaries drifted per shape; the standalone is the
+                    # reference face, and for the void-return shapes it is also
+                    # the accurate one.
+                    "Process a block of input samples.",
+                )
     else:
         lines += [
             "",
@@ -2033,33 +2045,35 @@ def _obj_stub(cfg: dict, obj: str, pkg: str = "", module: str = "") -> str:
             ),
         )
         if return_type != "void":
-            lines += [
-                "",
-                # gh-527 fixed this default on the standalone face only:
-                # without it `obj.steps()` type-checks against one stub
-                # and fails against the other, for the same object.
-                f"    def steps(self, n: int = 1{_ctrl_kw})"
-                f" -> NDArray[{_np(return_type)}]:",
-            ]
-            lines += _builtin_doc(
-                f"{csym}_steps",
-                [("n", "int")],
-                f"NDArray[{_np(return_type)}]",
-                "Generate n output samples.",
-                param_fallback="Number of samples to generate.",
-            )
+            if not _user_has_steps:
+                lines += [
+                    "",
+                    # gh-527 fixed this default on the standalone face only:
+                    # without it `obj.steps()` type-checks against one stub
+                    # and fails against the other, for the same object.
+                    f"    def steps(self, n: int = 1{_ctrl_kw})"
+                    f" -> NDArray[{_np(return_type)}]:",
+                ]
+                lines += _builtin_doc(
+                    f"{csym}_steps",
+                    [("n", "int")],
+                    f"NDArray[{_np(return_type)}]",
+                    "Generate n output samples.",
+                    param_fallback="Number of samples to generate.",
+                )
         else:
-            lines += [
-                "",
-                f"    def steps(self, n: int = 1{_ctrl_kw}) -> None:",
-            ]
-            lines += _builtin_doc(
-                f"{csym}_steps",
-                [("n", "int")],
-                "None",
-                "Run n iterations.",  # gh-881: standalone wording
-                param_fallback="Number of iterations to run.",
-            )
+            if not _user_has_steps:
+                lines += [
+                    "",
+                    f"    def steps(self, n: int = 1{_ctrl_kw}) -> None:",
+                ]
+                lines += _builtin_doc(
+                    f"{csym}_steps",
+                    [("n", "int")],
+                    "None",
+                    "Run n iterations.",  # gh-881: standalone wording
+                    param_fallback="Number of iterations to run.",
+                )
 
     # extra methods
     for m in obj_methods:
@@ -3508,6 +3522,10 @@ def view_overlay(cfg: dict, obj: str, view: dict) -> "tuple[str, dict]":
         overlay["create_why"] = True
     overlay.pop("streamable", None)
     overlay.pop("async_stream", None)
+    # gh-1951: and the built-ins its binding kept, from the same place.
+    overlay["_builtin_owned"] = overlay.get("_view_owned", {}).get(
+        view["class_name"], frozenset()
+    )
     # gh-2406: and the C stem. The binding renders a view under its PARENT's
     # stem (gh-1591): it calls `<parent>_set_rate`, not a function named for
     # the synthetic id, which no header declares. A stub that derived its

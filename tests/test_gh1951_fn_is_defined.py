@@ -506,3 +506,199 @@ def test_a_tree_holding_its_fn_is_still_clean(tmp_path: Path) -> None:
     fn = "rq_fir_run"
     _ok("method", "fir", "run", *SHAPES["why"], "--fn", fn, cwd=proj)
     _ok("status", "--check", cwd=proj)
+
+
+# -- one member, once, on every class ---------------------------------------
+
+
+def _pyi_defs(proj: Path, cls: str, name: str) -> int:
+    """How many members *name* class *cls* declares in module m's stub."""
+    text = _read(proj, "src/rq/m/m.pyi")
+    body = re.split(r"^class ", text, flags=re.M)
+    (mine,) = [b for b in body if b.startswith(f"{cls}:")]
+    return len(re.findall(rf"^    def {name}\(", mine, re.M))
+
+
+def _module(tmp: Path) -> Path:
+    proj = _new(tmp)
+    _ok("module", "m", cwd=proj)
+    _ok("object", "eng", "--module", "m", cwd=proj)
+    _ok(
+        "view", "eng", "EngV", "--module", "m",
+        "--create-fn", "rq_eng_create_v", "--init-param", "n:size_t:1",
+        cwd=proj,
+    )  # fmt: skip
+    return proj
+
+
+#: A method named after a built-in, on a module object.
+ABSORBED = ["reset", "step", "steps", "destroy", "get_gain", "set_gain"]
+
+
+@pytest.mark.parametrize("name", ABSORBED)
+def test_a_module_object_takes_a_builtin_name_as_a_standalone_does(
+    tmp_path: Path, name: str
+) -> None:
+    """The module stub emitted the built-in's member and the method's: a
+    traceback when anything sat between them, two members when not."""
+    proj = _module(tmp_path)
+    _ok("method", "eng", "other", "--module", "m", cwd=proj)
+    _ok("method", "eng", name, "--module", "m", cwd=proj)
+    assert _pyi_defs(proj, "Eng", name) == 1
+    _ok("status", "--check", cwd=proj)
+
+
+def test_a_declared_steps_listed_first_is_one_stub_member(
+    tmp_path: Path,
+) -> None:
+    proj = _module(tmp_path)
+    _ok(
+        "method", "eng", "steps", "--module", "m", "--arg-type", "float[]",
+        "--variable-output", cwd=proj,
+    )  # fmt: skip
+    assert _pyi_defs(proj, "Eng", "steps") == 1
+
+
+def _ext_rows(proj: Path, frag: str, name: str) -> int:
+    text = _read(proj, f"native/src/m/m_ext_{frag}.c")
+    return len(re.findall(rf'^\s*\{{"{name}",', text, re.M))
+
+
+@pytest.mark.parametrize("name", ["destroy", "get_gain", "step"])
+def test_a_views_method_named_after_a_builtin_binds_once(
+    tmp_path: Path, name: str
+) -> None:
+    """A view naming one its parent does not got a second row."""
+    proj = _module(tmp_path)
+    flags = [] if name == "destroy" else ["--return-type", "int"]
+    _ok("method", "eng", name, "--module", "m", "--view", "EngV", *flags,
+        cwd=proj)  # fmt: skip
+    assert _ext_rows(proj, "engv", name) == 1
+    assert _pyi_defs(proj, "EngV", name) <= 1
+
+
+def test_a_views_own_function_replaces_what_the_parent_replaced(
+    tmp_path: Path,
+) -> None:
+    proj = _module(tmp_path)
+    steps = ["--arg-type", "float[]", "--variable-output"]
+    _ok("method", "eng", "steps", "--module", "m", *steps, cwd=proj)
+    view = ["--module", "m", "--view", "EngV"]
+    _ok("method", "eng", "steps", *view, *steps, "--fn", "my_steps", cwd=proj)
+    assert _ext_rows(proj, "engv", "steps") == 1
+    assert _pyi_defs(proj, "EngV", "steps") == 1
+    _ok("method", "eng", "reset", *view, "--return-type", "void",
+        "--fn", "my_reset", cwd=proj)  # fmt: skip
+    assert "my_reset(self->handle)" in _read(proj, "native/src/m/m_ext_engv.c")
+    assert _ext_rows(proj, "engv", "reset") == 1
+
+
+def _method(*args: str) -> "list[str]":
+    return ["method", "eng", args[0], "--module", "m", *args[1:]]
+
+
+def _property(*args: str) -> "list[str]":
+    return ["property", "eng", args[0], "--module", "m", "--type", "float",
+            *args[1:]]  # fmt: skip
+
+
+#: Every verb that would put a second member under one name.
+TWICE = {
+    **{
+        f"method-fn-{n}": _method(n, "--fn", "zz")
+        for n in ABSORBED
+        if n != "reset"
+    },
+    **{
+        f"view-method-fn-{n}": _method(n, "--view", "EngV", "--fn", "zz")
+        for n in ("step", "destroy")
+    },
+    **{
+        f"view-method-{n}": _method(n, "--view", "EngV")
+        for n in ("create", "__enter__", "__exit__")
+    },
+    "view-method-property": _method("level", "--view", "EngV"),
+    **{
+        f"property-{n}": _property(n)
+        for n in [*ABSORBED, "__enter__", "__exit__", "run"]
+    },
+    **{
+        f"view-property-{n}": _property(n, "--view", "EngV")
+        for n in ("destroy", "run")
+    },
+}
+
+
+@pytest.fixture(scope="module")
+def declared(tmp_path_factory) -> Path:
+    proj = _module(tmp_path_factory.mktemp("gh1951tw"))
+    _ok("method", "eng", "run", "--module", "m", cwd=proj)
+    _ok("property", "eng", "level", "--module", "m", "--type", "float",
+        cwd=proj)  # fmt: skip
+    return proj
+
+
+@pytest.mark.parametrize("case", sorted(TWICE))
+def test_a_second_member_under_one_name_is_refused(
+    declared: Path, case: str
+) -> None:
+    before = _read(declared, "objects/eng.toml")
+    r = run_cli(*TWICE[case], cwd=declared)
+    assert r.returncode == 1, r.stdout
+    assert "Traceback" not in r.stderr, r.stderr
+    assert re.search(r"already|would have two", r.stderr), r.stderr
+    assert _read(declared, "objects/eng.toml") == before
+
+
+def test_apply_refuses_the_same_in_a_manifest(tmp_path: Path) -> None:
+    proj = _module(tmp_path)
+    _ok("method", "eng", "destroy", "--module", "m", cwd=proj)
+    manifest = proj / "objects/eng.toml"
+    text = _read(proj, "objects/eng.toml")
+    old = 'name = "destroy"\n'
+    assert old in text, text
+    manifest.write_text(
+        text.replace(old, old + 'fn = "zz"\n'), encoding="utf-8"
+    )
+    r = run_cli("apply", cwd=proj)
+    assert r.returncode != 0, r.stdout
+    assert "would have two" in r.stderr, r.stderr
+    assert "Traceback" not in r.stderr
+
+
+def test_the_absorbed_members_build_and_import(tmp_path: Path) -> None:
+    if not shutil.which("cmake"):
+        pytest.skip("cmake not found")
+    proj = _module(tmp_path)
+    steps = ["--arg-type", "float[]", "--variable-output"]
+    view = ["--module", "m", "--view", "EngV"]
+    _ok("method", "eng", "steps", "--module", "m", *steps, cwd=proj)
+    for name in ("step", "destroy", "get_gain", "set_gain"):
+        _ok("method", "eng", name, "--module", "m", cwd=proj)
+    _ok("method", "eng", "steps", *view, *steps, "--fn", "my_steps", cwd=proj)
+    _ok("method", "eng", "reset", *view, "--return-type", "void",
+        "--fn", "my_reset", cwd=proj)  # fmt: skip
+    for cmd in (
+        ["cmake", "-S", ".", "-B", "build", PYTHON3_ARG],
+        # Not the C benchmark: it is the author's, and still times the
+        # built-in `steps` this object replaced (gh-1987).
+        ["cmake", "--build", "build", "--target", "m"],
+        [
+            sys.executable,
+            "-c",
+            "import sys; sys.path[:0]=['src']; from rq.m import Eng, EngV",
+        ],
+    ):
+        r = subprocess.run(cmd, cwd=proj, capture_output=True, text=True)
+        assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_a_blockwise_object_has_no_step_to_collide_with(
+    tmp_path: Path,
+) -> None:
+    proj = _new(tmp_path)
+    _ok(
+        "object", "blk", "--arg-type", "float[]", "--return-type", "float[]",
+        cwd=proj,
+    )  # fmt: skip
+    _ok("property", "blk", "step", "--type", "float", cwd=proj)

@@ -2128,10 +2128,21 @@ def _make_view_ctx(
         for p in C.properties(cfg, obj)
         if p["name"] not in excluded and p["name"] not in own_prop_names
     ] + own_props
+    # gh-1951: over the view's surface, which may name a built-in its parent
+    # does not; the view's stub reads the same answer.
+    _view_owned = builtin_owned_members(root, cfg, obj, merged_methods)
+    cfg.setdefault(obj, {}).setdefault("_view_owned", {})[
+        view["class_name"]
+    ] = _view_owned
     # gh-994: read before make_methods_ctx blanks the slots it compares
     # against, applied after — the same order _glue.component_ctx uses.
+    # gh-1951: a built-in the parent's method replaced stays replaced when
+    # the view overrides that method with its own C function.
     _override_slots = overridden_builtin_slots(
-        ctx["component"], merged_methods, ctx
+        ctx["component"],
+        [m for m in C.methods(cfg, obj) if m["name"] not in excluded_methods]
+        + own_methods,
+        ctx,
     )
     ctx.update(
         Ctx.make_methods_ctx(
@@ -2145,7 +2156,7 @@ def _make_view_ctx(
             serializable=C.is_serializable(cfg, obj),
             doc_blocks=doc_blocks,
             codecs=C.codecs(cfg),
-            builtin_members=builtin_owned_members(root, cfg, obj),
+            builtin_members=_view_owned,
             enums=C.enums(cfg),  # gh-1021
             records=C.record_scope(cfg, obj),  # gh-1405, gh-2889
             properties=C.properties(cfg, obj),  # gh-1426
@@ -2377,6 +2388,9 @@ def build_component_ctxs(
             {} if force_fallback else _load_doc_blocks(root, obj, cfg)
         )
         cfg.setdefault(obj, {})["_doc_blocks"] = _doc_blocks
+        # gh-1951: which declared methods a built-in keeps, stashed the same
+        # way, so the .pyi emits what the binding does.
+        cfg[obj]["_builtin_owned"] = builtin_owned_members(root, cfg, obj)
         state_vars = C.state_vars(cfg, obj)
         arg_type_ = C.arg_type(cfg, obj)
         return_type_ = C.return_type(cfg, obj)
@@ -3646,6 +3660,11 @@ def _regenerate_module_now(
             _force = jm_owned_functions(
                 cfg, ctx, frag, kept=preserved, into=frag
             )
+            # gh-1951: and the wrapper of a built-in this command's method
+            # replaced, still the built-in's call in the preserved body.
+            _replaced = cfg.get(ctx["component"], {}).get("_replaced_builtin")
+            if _replaced:
+                _force += (f"{ctx['Component']}_{_replaced}",)
             # gh-1012: same reasoning one feature over — a view's signature
             # override reuses a wrapper name the fragment already has, and
             # that existing body is jm's own glue for the OLD signature. The
