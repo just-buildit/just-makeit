@@ -379,3 +379,33 @@ def test_create_why_reaches_the_constructor(tmp_path) -> None:
     init = _docsync._init_body(_frag(proj, "acc").read_text("utf-8"))
     assert "const char *_why = NULL;" in init, init
     assert re.search(r"p_acc_create\(\w+, &_why\)", init), init
+
+
+def test_a_handle_modules_create_error_follows_the_manifest(tmp_path) -> None:
+    """gh-2827: a ``kind = "handle"`` module's `_ext.c` is generated glue,
+    so `apply` re-materializes it and a ``create_error`` /
+    ``create_error_message`` edit in the manifest reaches the binding.
+    Nothing built it before; the trigger is gh-2555's, on a handle."""
+    _ok("new", "p", cwd=tmp_path)
+    proj = tmp_path / "p"
+    manifest = proj / "just-makeit.toml"
+    manifest.write_text(
+        manifest.read_text("utf-8")
+        + '\n[module.rdr]\nkind = "handle"\nbacking = "rdr"\n'
+        'create_fn = "rdr_open"\ncreate_error = "ValueError"\n'
+        'create_error_message = "old rdr"\n'
+        '\n[[module.rdr.create_args]]\nname = "path"\ntype = "path"\n',
+        "utf-8",
+    )
+    _ok("apply", cwd=proj)
+    ext = proj / "native" / "src" / "rdr" / "rdr_ext.c"
+    assert "PyExc_ValueError" in ext.read_text("utf-8")
+    text = manifest.read_text("utf-8")
+    manifest.write_text(
+        text.replace("ValueError", "KeyError").replace("old rdr", "new rdr"),
+        "utf-8",
+    )
+    _ok("apply", cwd=proj)
+    after = ext.read_text("utf-8")
+    assert "PyExc_KeyError" in after and "new rdr" in after, after
+    assert "PyExc_ValueError" not in after and "old rdr" not in after, after
