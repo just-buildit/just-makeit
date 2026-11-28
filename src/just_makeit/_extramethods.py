@@ -458,11 +458,20 @@ def manifest_errors(root: Path, cfg: dict) -> "list[str]":
         rows = _composer.extra_methods(cfg, mod)
         hook = f"{C.module_paths(mod).cname}_ext_extra.c"
         signature_of = {}
+        types = _composer._type_names(cfg, mod)
         for row in rows:
             label = (
                 f"[[module.{mod}.extra_methods]]"
                 f" {str(row.get('name') or '?')!r}"
             )
+            # gh-2908: a row lands on the type it names; any other name
+            # would be declared and bound nowhere.
+            if row.get("type") and row["type"] not in types:
+                errors.append(
+                    f"{label}: type = {row['type']!r} is not one of the"
+                    f" module's types ({', '.join(types)})."
+                )
+                continue
             shape = _shape_error(label, row, hook)
             if shape:
                 errors.append(shape)
