@@ -2600,7 +2600,7 @@ def deferred_module_regen() -> "Iterator[None]":
         _DEFERRED_REGEN = prev
         raise
     pending, _DEFERRED_REGEN = _DEFERRED_REGEN, prev
-    for root, module, pkg, drop in (pending or {}).values():
+    for root, module, pkg, drop, released in (pending or {}).values():
         # Re-read rather than replay a stored cfg. Each command does its
         # own `C.load(root)`, so a captured cfg is a *snapshot* of the
         # manifest partway through the replay — and rendering the last
@@ -2608,7 +2608,7 @@ def deferred_module_regen() -> "Iterator[None]":
         # whose `[codec.X]` is declared by a later step is present in that
         # snapshot while its codec is not, which the immediate path never
         # saw because it rendered before the method existed at all.
-        _regenerate_module_now(root, C.load(root), module, pkg, drop)
+        _regenerate_module_now(root, C.load(root), module, pkg, drop, released)
 
 
 def _regenerate_module(
@@ -2617,6 +2617,7 @@ def _regenerate_module(
     module: str,
     pkg: str,
     drop_members: "frozenset[str]" = frozenset(),
+    released_conditions: "frozenset[str]" = frozenset(),
 ) -> None:
     """Regenerate a module's generated files, or defer under a replay.
 
@@ -2624,6 +2625,10 @@ def _regenerate_module(
     manifest. gh-770 carries a binding the fresh render lacks, on the
     assumption it is hand-written — and a member `jm remove` deleted looks
     exactly like one. Naming it here is what separates the two.
+
+    *released_conditions* are the warning conditions `jm remove warning` has
+    just dropped (gh-2827): the constructor's warning block under one is jm's
+    to drop, where under any other condition it may be the author's.
     """
     if _DEFERRED_REGEN is not None:
         # Keyed by (root, module) so repeated calls collapse; the value is
@@ -2632,9 +2637,20 @@ def _regenerate_module(
         # before the single flush, and losing any of them resurrects it.
         _prev = _DEFERRED_REGEN.get((str(root), module))
         _drop = (_prev[3] | drop_members) if _prev else drop_members
-        _DEFERRED_REGEN[(str(root), module)] = (root, module, pkg, _drop)
+        _rel = (
+            (_prev[4] | released_conditions) if _prev else released_conditions
+        )
+        _DEFERRED_REGEN[(str(root), module)] = (
+            root,
+            module,
+            pkg,
+            _drop,
+            _rel,
+        )
     else:
-        _regenerate_module_now(root, cfg, module, pkg, drop_members)
+        _regenerate_module_now(
+            root, cfg, module, pkg, drop_members, released_conditions
+        )
     # gh-2516: a view in another module shares this module's object's
     # surface, so its module's binding, stub and link line change with it.
     # Empty unless a view names a module, so nothing else is re-rendered.
@@ -2642,7 +2658,8 @@ def _regenerate_module(
     for host in C.view_host_modules(cfg, module):
         if _DEFERRED_REGEN is not None:
             _DEFERRED_REGEN.setdefault(
-                (str(root), host), (root, host, pkg, frozenset())
+                (str(root), host),
+                (root, host, pkg, frozenset(), frozenset()),
             )
         else:
             _regenerate_module_now(root, cfg, host, pkg)
@@ -3232,6 +3249,7 @@ def _regenerate_module_now(
     module: str,
     pkg: str,
     drop_members: "frozenset[str]" = frozenset(),
+    released_conditions: "frozenset[str]" = frozenset(),
 ) -> None:
     """Regenerate module_ext.c, module CMakeLists, and subpackage __init__."""
 
@@ -3382,21 +3400,39 @@ def _regenerate_module_now(
             )
             # gh-2827: `_init` is always regenerated above, so a verb wrote
             # away whatever the author edited in the constructor. An owned
-            # fragment is jm's whole and stays that; a kept one's
+            # fragment is jm's whole and stays that. A kept one's
             # constructor gets what `apply` gives it
-            # (`reconcile_constructor`), except that a verb which changed
-            # the kwlist re-renders it whole, saying so.
+            # (`reconcile_constructor`), except that a verb which finds the
+            # kwlist changed -- the manifest moved under the constructor --
+            # keeps the render, saying so.
             if ctx.get("fragment_kind") != C.FRAGMENT_GENERATED:
-                _kept = _docsync.reconcile_constructor(
-                    str(frag_path.relative_to(root).as_posix()),
-                    existing_frag,
-                    frag,
-                    by_verb=True,
-                )
-                _ex_init = _docsync._init_body(_kept)
-                _new_init = _docsync._init_body(frag)
-                if _ex_init and _new_init and _ex_init != _new_init:
-                    frag = frag.replace(_new_init, _ex_init, 1)
+                _rel_frag = frag_path.relative_to(root).as_posix()
+                _kw = _docsync.init_kwargs_drift(existing_frag, frag)[3]
+                if _kw:
+                    print(
+                        f"  update  {_rel_frag}: constructor re-rendered "
+                        f"whole, its keyword arguments changed [{_kw}]; "
+                        "any edit made inside it was replaced"
+                    )
+                else:
+                    _kept = _docsync.reconcile_constructor(
+                        _rel_frag,
+                        existing_frag,
+                        frag,
+                        released_conditions=released_conditions,
+                    )
+                    _ex_init = _docsync._init_body(_kept)
+                    _new_init = _docsync._init_body(frag)
+                    if _ex_init and _new_init and _ex_init != _new_init:
+                        # Exactly one `_init` is in the render; splice by
+                        # position, never by a substring that could recur.
+                        assert frag.count(_new_init) == 1, _new_init
+                        _at = frag.index(_new_init)
+                        frag = (
+                            frag[:_at]
+                            + _ex_init
+                            + frag[_at + len(_new_init) :]
+                        )
         _put(frag_path, frag, "update" if frag_path.exists() else "create")
 
     extra_files = _module_extra_files(root, cname, comp_ctxs, cfg)

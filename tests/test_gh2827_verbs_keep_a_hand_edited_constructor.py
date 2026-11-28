@@ -159,6 +159,52 @@ def test_a_changed_kwlist_rerenders_the_constructor_and_says_so(
     assert EDIT not in text, text
 
 
+def _warned_project(root: Path) -> Path:
+    """A project declaring one warning, whose C condition the author then
+    edits: a jm-shaped block under a condition the manifest does not
+    render."""
+    proj = _project(root)
+    _ok(
+        "warning", "acc", "--module", "dsp", "--condition", "flag",
+        "--category", "UserWarning", "--message", "w", cwd=proj,
+    )  # fmt: skip
+    frag = _frag(proj)
+    text = frag.read_text("utf-8")
+    assert text.count("self->handle->flag") == 1, text
+    frag.write_text(
+        text.replace("self->handle->flag", "self->handle->flag && mode"),
+        "utf-8",
+    )
+    return proj
+
+
+@pytest.mark.parametrize("verb", ["error", "method"])
+def test_an_edited_warning_condition_survives_a_verb(tmp_path, verb) -> None:
+    """gh-2848's strictness holds for every verb but `remove warning`: a
+    warning condition the author edited is theirs, kept, and `status
+    --check` says the constructor disagrees with the manifest."""
+    proj = _warned_project(tmp_path)
+    _ok(*VERBS[verb], cwd=proj)
+    assert "flag && mode" in _frag(proj).read_text("utf-8")
+    r = run_cli("status", "--check", cwd=proj)
+    assert r.returncode != 0, r.stdout
+    assert "DIAGNOSTICS" in r.stdout, r.stdout
+
+
+def test_remove_warning_releases_its_condition(tmp_path) -> None:
+    """`jm remove warning` names the condition it drops, so the block under
+    it -- whatever the author did to its text -- goes with it."""
+    proj = _project(tmp_path)
+    _ok(
+        "warning", "acc", "--module", "dsp", "--condition", "flag",
+        "--category", "UserWarning", "--message", "w", cwd=proj,
+    )  # fmt: skip
+    _ok("remove", "warning", "flag", "--object", "acc", "-f", cwd=proj)
+    assert "PyErr_WarnEx" not in _frag(proj).read_text("utf-8")
+    r = run_cli("status", "--check", cwd=proj)
+    assert r.returncode == 0, r.stdout
+
+
 def test_one_reconcile_serves_apply_and_the_verbs() -> None:
     """No second copy of the reconcile: `reconcile_init_diagnostics` is
     called from `reconcile_constructor` alone, and the verb path reaches the
