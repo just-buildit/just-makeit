@@ -124,7 +124,7 @@ def backing_stem(owner: INC.Owner, backing: str) -> str:
     ``backing`` naming a jm COMPONENT refers to that component's API, whose
     symbols jm derives through :func:`stem` -- so the binding spells them the
     same way, and a ``c_prefix`` (or a later ``jm upgrade`` onto one) moves
-    both together, as ``depends_on`` and ``composes`` already do. Anything
+    both together, as ``depends_on`` already does. Anything
     else is a hand-written core (doppler's ``ddcr``): its name is the
     author's, used as written, exactly as gh-1671 treats every author-named
     key. Only the C symbols read this; the header path, the capsule name and

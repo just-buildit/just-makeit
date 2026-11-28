@@ -3509,12 +3509,13 @@ _NOT_IDENT_NAME_KEYS = frozenset({"capsule_name"})
 #: manifest is a valid identifier.
 #:
 #: "Declared" is the wrong test for these and was the wrong word in gh-911.
-#: Most are *references* — ``objects``, ``depends_on``, ``composes``,
-#: ``c_deps``, ``exclude_methods`` name something declared elsewhere or
-#: hand-written in C. They belong here anyway: jm writes each one into
-#: generated C or Python verbatim (a ``PyType_Ready(&<extra_type>Type)``, a
-#: CMake target, an ``__init__.py`` import), so a malformed one breaks the
-#: generated file whether or not this manifest is where it was born.
+#: Most are *references* — ``objects``, ``depends_on``, ``c_deps``,
+#: ``exclude_methods`` name something declared elsewhere or hand-written in
+#: C. They belong here anyway: jm writes each one into generated C or Python
+#: verbatim (a ``PyType_Ready(&<extra_type>Type)``, a CMake target, an
+#: ``__init__.py`` import), so a malformed one breaks the generated file
+#: whether or not this manifest is where it was born. ``composes`` is checked
+#: too, though jm writes it nowhere (gh-1914: an unread key).
 _NAME_LIST_KEYS = frozenset(
     {
         "aliases",
@@ -5143,16 +5144,6 @@ def is_composer_module(cfg: dict, module: str) -> bool:
     one or more ``generator`` source objects are summed, sequenced, and
     serialized. Subsumes doppler's hand-written ``wfmcompose_py`` extension."""
     return module_kind(cfg, module) == "composer"
-
-
-def composer_composes(cfg: dict, module: str) -> list[str]:
-    """Return the ``generator`` source objects a composer reuses (gh-287).
-
-    Nothing jm generates reads it (gh-1914): the generator a source composes
-    is ``[module.X.source] object`` / ``generates.generator``. The key is
-    reported as unread (`_keys.HINTS`) and still round-trips."""
-    v = cfg.get("module", {}).get(module, {}).get("composes", [])
-    return list(v) if isinstance(v, (list, tuple)) else []
 
 
 def composer_sample_type(cfg: dict, module: str) -> bool:

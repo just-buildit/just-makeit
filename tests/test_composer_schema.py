@@ -2,7 +2,7 @@
 
 A ``kind = "composer"`` module is built on the capsule skeleton (gh-286) but
 adds a multi-source / segment / timeline composition model plus CPython OO
-types. This covers the manifest shape (``composes`` + the
+types. This covers the manifest shape (the
 ``source``/``segment``/``timeline``/``oo``/``json`` sub-tables), the config
 readers, and the save/load round-trip. The codegen lands in a later slice.
 
@@ -17,7 +17,6 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 from just_makeit._config import (
     capsule_backing,
     capsule_name,
-    composer_composes,
     composer_json,
     composer_oo,
     composer_sample_type,
@@ -121,10 +120,8 @@ class TestReaders:
         assert capsule_backing(cfg, "wfm_compose") == "wfm_compose"
         assert capsule_name(cfg, "wfm_compose") == "doppler.wfm.compose_state"
 
-    def test_composes_and_sample_type(self):
-        cfg = _cfg()
-        assert composer_composes(cfg, "wfm_compose") == ["wfm_synth"]
-        assert composer_sample_type(cfg, "wfm_compose") is True
+    def test_sample_type(self):
+        assert composer_sample_type(_cfg(), "wfm_compose") is True
 
     def test_source_table(self):
         src = composer_source(_cfg(), "wfm_compose")
@@ -167,7 +164,6 @@ class TestReaders:
 
     def test_defaults_when_absent(self):
         cfg = {"module": {"m": {"kind": "composer"}}}
-        assert composer_composes(cfg, "m") == []
         assert composer_sample_type(cfg, "m") is False
         assert composer_source(cfg, "m") == {}
         assert composer_segment(cfg, "m") == {}
@@ -193,7 +189,6 @@ class TestRoundTrip:
 
         cfg2 = load(tmp_path)
         assert is_composer_module(cfg2, "wfm_compose")
-        assert composer_composes(cfg2, "wfm_compose") == ["wfm_synth"]
         assert composer_sample_type(cfg2, "wfm_compose") is True
         # the full sub-tables survive structurally
         assert composer_source(cfg2, "wfm_compose") == composer_source(
