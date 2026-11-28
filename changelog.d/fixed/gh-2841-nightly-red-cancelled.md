@@ -1,0 +1,1 @@
+- **A cancelled nightly is reported too (gh-2841).** The `nightly-red` job ran only when `CI passed` had *failed*, so a nightly whose aggregator was cancelled (a runner timeout, a superseding run, a manual cancel) certified nothing and reached nobody. It now runs on any result but `success`, and the issue text says whether the run ended red or was cancelled.

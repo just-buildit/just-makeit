@@ -38,6 +38,9 @@ GITHUB_SERVER_URL, GITHUB_RUN_ID
     URL goes in the text.
 GITHUB_SHA
     The commit the run tested.
+CI_PASSED_RESULT
+    ``failure`` or ``cancelled``: how ``CI passed`` ended, named in the
+    text (a cancelled nightly certifies nothing either, gh-2841).
 GH
     The ``gh`` binary (default ``gh``). The tests point it at a fake, as
     ``ci-tree-tested.sh``'s do.
@@ -117,11 +120,22 @@ def open_issue() -> str | None:
     return str(numbers[0]) if numbers else None
 
 
-def body(run_url: str, sha: str, jobs: list[str]) -> str:
-    """The text of the new issue or the comment: the run and what failed."""
+def body(
+    run_url: str, sha: str, jobs: list[str], result: str = "failure"
+) -> str:
+    """The text of the new issue or the comment: the run and what failed.
+
+    *result* is how ``CI passed`` ended: ``cancelled`` is said as such,
+    since a cancelled nightly has no failing test to look for.
+    """
     listed = "\n".join(f"- {j}" for j in jobs) or "- (none reported)"
+    how = (
+        "was cancelled, so it certified nothing"
+        if result == "cancelled"
+        else "ended red"
+    )
     return (
-        f"The nightly CI run {run_url} on `{sha}` ended red.\n\n"
+        f"The nightly CI run {run_url} on `{sha}` {how}.\n\n"
         f"Jobs that did not succeed:\n\n{listed}\n\n"
         "The nightly resolves jm's dependencies fresh, so a red run with no "
         "change on main is often a dependency release. Close this issue "
@@ -146,7 +160,12 @@ def main() -> int:
             run_id,
         )
     )
-    text = body(run_url, os.environ["GITHUB_SHA"], failed_jobs(run_id))
+    text = body(
+        run_url,
+        os.environ["GITHUB_SHA"],
+        failed_jobs(run_id),
+        os.environ.get("CI_PASSED_RESULT", "failure"),
+    )
     number = open_issue()
     if number:
         _gh("issue", "comment", number, "--body-file", "-", stdin=text)
