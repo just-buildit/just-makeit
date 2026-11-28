@@ -3380,6 +3380,23 @@ def _regenerate_module_now(
             frag = _docsync.transplant_hand_written(
                 existing_frag, frag, drop_members
             )
+            # gh-2827: `_init` is always regenerated above, so a verb wrote
+            # away whatever the author edited in the constructor. An owned
+            # fragment is jm's whole and stays that; a kept one's
+            # constructor gets what `apply` gives it
+            # (`reconcile_constructor`), except that a verb which changed
+            # the kwlist re-renders it whole, saying so.
+            if ctx.get("fragment_kind") != C.FRAGMENT_GENERATED:
+                _kept = _docsync.reconcile_constructor(
+                    str(frag_path.relative_to(root).as_posix()),
+                    existing_frag,
+                    frag,
+                    rerender_on_kwlist=True,
+                )
+                _ex_init = _docsync._init_body(_kept)
+                _new_init = _docsync._init_body(frag)
+                if _ex_init and _new_init and _ex_init != _new_init:
+                    frag = frag.replace(_new_init, _ex_init, 1)
         _put(frag_path, frag, "update" if frag_path.exists() else "create")
 
     extra_files = _module_extra_files(root, cname, comp_ctxs, cfg)
