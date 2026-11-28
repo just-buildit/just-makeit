@@ -1,27 +1,32 @@
 #!/usr/bin/env python3
-"""Report when the nco_tone example's doppler pin lags doppler's latest release.
+"""Hold the nco_tone example's doppler pin within MAX_LAG of doppler's latest.
 
-`_DOPPLER_VERSION` is what a local run downloads; CI's `examples` job downloads
-doppler's *latest* release instead, deliberately — the example is worth more
-exercising current doppler than frozen against an old one. The two paths
-therefore agree only while the pin tracks the latest release, and a stale pin
-means a local run builds against an API the example no longer uses.
+`_DOPPLER_VERSION` is what a local run downloads when doppler's release list
+cannot be reached; CI's `examples` job downloads doppler's *latest* release
+instead, deliberately -- the example is worth more exercising current doppler
+than frozen against an old one. The two paths agree only while the pin tracks
+the latest release, and a stale pin means an offline run builds against a
+doppler CI no longer tests.
 
-**Advisory on purpose. This never fails the build.**
+**A ratchet, not a currency gate (gh-2920).** This was advisory: it printed
+BEHIND on every `make lint` and exited 0, and the pin sat 29 minor releases
+behind (0.58.0 against v0.87.0) while saying so. A sighting nobody acts on is
+not a guard. It now fails once the pin lags latest by more than `MAX_LAG`
+minor releases -- the one statement of how far behind is allowed.
 
-The pin drifts because a *different* repository published, not because of
-anything in the change being linted. Measured 2026-08-30: doppler shipped five
-releases in thirty days, so a hard gate here would redden just-makeit roughly
-weekly and block PRs that have nothing to do with doppler. This repo has been
-bitten by exactly that shape before — `standard-check` turns every vendoring
-repo red the moment canonical moves.
+Why a lag and not equality: the pin drifts because a *different* repository
+published, not because of the change being linted. Measured 2026-08-30,
+doppler shipped five releases in thirty days, so `pin == latest` would
+redden this repo roughly weekly over someone else's cadence -- the
+`standard-check` shape. `MAX_LAG` is that cadence's headroom: about two
+months of doppler releases between bumps, after which `make lint` goes red
+and names the bump. A pin AHEAD of latest (an unpublished tag, a yanked
+release) is never a failure.
 
-So this prints and exits 0. It is a *sighting*, and the thing that actually
-protects the example is `test_example[nco_tone]` building against the pin.
-
-Unreachable network is also not a failure here, for the same reason: being
-offline is not evidence the pin is stale. Say so and exit 0 — the one thing
-this must never do is print nothing and look like a pass.
+Unreachable network is not a failure either: being offline is not evidence
+the pin is stale. It says so and exits 0 -- the one thing this must never do
+is print nothing and look like a pass. A pin it cannot find IS a failure: the
+check has lost its subject, and passing then would be passing on nothing.
 """
 
 from __future__ import annotations
@@ -41,6 +46,12 @@ PIN_FILE = (
 LATEST_URL = "https://api.github.com/repos/doppler-dsp/doppler/releases/latest"
 _PIN_RE = re.compile(r'^_DOPPLER_VERSION\s*=\s*"([^"]+)"', re.MULTILINE)
 TIMEOUT_S = 10
+
+#: How many doppler MINOR releases the pin may lag the latest before `make
+#: lint` fails (gh-2920). The one source: the message, the tests and the
+#: pin's own comment read it from here. Lowering it is always allowed;
+#: raising it is giving the pin room to rot, and needs a reason in the PR.
+MAX_LAG = 10
 
 
 def _example():
@@ -91,18 +102,33 @@ def _key(v: str) -> tuple:
     return tuple(int(p) if p.isdigit() else 0 for p in v.split("."))
 
 
+def lag(pin: str, latest: str) -> "int | None":
+    """How many minor releases *pin* is behind *latest*: 0 when it is
+    current or ahead, ``None`` when a MAJOR release lies between them (no
+    count of minors measures that, and it is always past `MAX_LAG`).
+
+    >>> lag("0.58.0", "0.87.0"), lag("0.87.1", "0.87.0"), lag("0.9.0", "1.0.0")
+    (29, 0, None)
+    """
+    p, q = _key(pin), _key(latest)
+    if p >= q:
+        return 0
+    if p[:1] != q[:1]:
+        return None
+    return (q[1] if len(q) > 1 else 0) - (p[1] if len(p) > 1 else 0)
+
+
 def main() -> int:
     pin = read_pin()
     if pin is None:
-        # Not a failure, but it IS the check losing its subject, which is
-        # worth more than silence: a renamed constant would otherwise make
-        # this print a clean-looking nothing forever.
+        # The check losing its subject: a renamed constant would otherwise
+        # make this pass on nothing, forever.
         print(
             "doppler-pin-check: no _DOPPLER_VERSION found in "
-            f"{PIN_FILE.name} — the pin moved or was renamed; "
+            f"{PIN_FILE.name} -- the pin moved or was renamed; "
             "update scripts/check_doppler_pin.py"
         )
-        return 0
+        return 1
 
     latest = latest_release()
     if latest is None:
@@ -112,19 +138,32 @@ def main() -> int:
         )
         return 0
 
-    if _key(pin) >= _key(latest):
+    behind = lag(pin, latest)
+    if behind == 0:
         print(f"doppler-pin-check: pin {pin} is current (latest v{latest})")
         return 0
-
-    print(
-        f"doppler-pin-check: pin {pin}, latest v{latest} — BEHIND.\n"
-        "  CI builds the example against doppler's latest, so the two paths "
-        "now differ.\n"
-        "  Bump _DOPPLER_VERSION in "
-        "src/just_makeit/examples/nco_tone/test.py when convenient.\n"
-        "  (advisory — this does not fail the build)"
+    if behind is not None and behind <= MAX_LAG:
+        print(
+            f"doppler-pin-check: pin {pin}, latest v{latest} -- {behind} "
+            f"minor release(s) behind, within MAX_LAG = {MAX_LAG}. Bump "
+            "_DOPPLER_VERSION in src/just_makeit/examples/nco_tone/test.py "
+            "before it passes that."
+        )
+        return 0
+    what = (
+        "a major release behind"
+        if behind is None
+        else f"{behind} minor releases behind"
     )
-    return 0
+    print(
+        f"doppler-pin-check: pin {pin}, latest v{latest} -- {what}, past "
+        f"MAX_LAG = {MAX_LAG}.\n"
+        "  CI builds the example against doppler's latest, so an offline run "
+        "now builds\n"
+        "  against a doppler CI no longer tests. Bump _DOPPLER_VERSION in\n"
+        f"  src/just_makeit/examples/nco_tone/test.py to {latest}."
+    )
+    return 1
 
 
 if __name__ == "__main__":
