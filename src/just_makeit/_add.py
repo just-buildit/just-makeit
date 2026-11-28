@@ -140,7 +140,8 @@ def run(
         f"Add {what} ({names}) to '{component}'? This rebuilds "
         f"'{component}' from the manifest and discards hand-written "
         "_core.c bodies (git stash or keep them in impl/create_impl "
-        "first).",
+        "first). A module object's binding fragment is kept: only its "
+        "constructor is re-rendered (gh-2910).",
         force,
     ):
         print(
@@ -162,4 +163,9 @@ def run(
     # discard=True: the old body's signature is guaranteed stale (it
     # predates the new field(s)) — splicing it back in would either not
     # compile or silently skip initializing the new state.
-    _regenerate.run(root, component, force=True, discard=True)
+    # keep_bindings=True: a module object's binding fragments are the
+    # author's beyond their constructor, so they are reconciled, not
+    # rebuilt (gh-2910).
+    _regenerate.run(
+        root, component, force=True, discard=True, keep_bindings=True
+    )
