@@ -5,9 +5,10 @@ expansion: ``status``, ``config`` and ``apply`` all exited 0 and the
 constructor simply lacked the params. Measured with a real ``apply``, the
 same held for a property's ``codec`` (on a property that is not a container),
 an ``enum`` in a handle or composer module (an empty choice table), any
-``enum`` in a capsule module (nothing), a function's ``max_results_param``
-(a C name that does not exist), a composer ``ranged`` row naming no field,
-and a composer discriminant or factory that no call could satisfy.
+``enum`` in a capsule module (nothing), a composer ``ranged`` row naming no
+field, and a composer discriminant or factory that no call could satisfy.
+
+A value jm passes through to C is left alone: the compiler names a typo.
 
 ``composes`` and ``[module.X.oo] emit`` were accepted and read by nothing;
 they are now reported as unread keys.
@@ -250,16 +251,17 @@ CASES = {
         _declared_capsule_enum,
         '`enum = "wfm_type"` is not read',
     ),
-    "max-results-param": (
-        "object",
-        _records("nosuch"),
-        "[module.m] function 'peaks': `max_results_param = \"nosuch\"`",
-    ),
     "composer-discriminant": (
         "composer",
         _oo(discriminant="nosuch"),
         '[module.wfm_compose.oo] `discriminant = "nosuch"` names no source '
         "field.",
+    ),
+    # Refused with no factories too: the key names a field or nothing.
+    "composer-discriminant-no-factories": (
+        "composer",
+        _oo(discriminant="nosuch", factories=[]),
+        '`discriminant = "nosuch"` names no source field.',
     ),
     "composer-factory-value": (
         "composer",
@@ -323,7 +325,6 @@ def test_a_declared_group_still_expands(projects, tmp_path) -> None:
 @pytest.mark.parametrize(
     "kind, mutate",
     [
-        ("object", _records("n")),
         # A factory keyword may be an alias: it is folded onto its field.
         (
             "composer",
@@ -333,7 +334,7 @@ def test_a_declared_group_still_expands(projects, tmp_path) -> None:
             ),
         ),
     ],
-    ids=["max-results-param", "discriminant-alias"],
+    ids=["discriminant-alias"],
 )
 def test_a_name_that_resolves_is_accepted(
     projects, tmp_path, kind, mutate
@@ -344,6 +345,21 @@ def test_a_name_that_resolves_is_accepted(
     mutate(cfg)
     C.save(root, cfg)
     _jm(root, "apply")
+
+
+@pytest.mark.parametrize("cap", ["n", "64", "N_PEAKS"])
+def test_a_capacity_jm_passes_to_c_still_applies(
+    projects, tmp_path, cap: str
+) -> None:
+    """``max_results_param`` is C: a param, a constant or a macro."""
+    root = tmp_path / "t"
+    shutil.copytree(projects["object"], root)
+    cfg = C.load(root)
+    _records(cap)(cfg)
+    C.save(root, cfg)
+    _jm(root, "apply")
+    ext = next(root.glob("native/src/m/m_ext.c")).read_text(encoding="utf-8")
+    assert f"(size_t){cap}" in ext, ext
 
 
 @pytest.mark.parametrize(
