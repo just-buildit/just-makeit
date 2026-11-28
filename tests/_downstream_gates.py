@@ -32,6 +32,7 @@ import sys
 from pathlib import Path
 
 from _jmrun import run_cli
+from just_makeit._status import ADVISORY_SECTIONS
 
 RATCHET_DIR = Path(__file__).parent / "gate_a"
 UPDATE = os.environ.get("JM_GATE_A_UPDATE") == "1"
@@ -75,6 +76,20 @@ def _ruff(proj: Path, *args: str) -> str:
     return r.stdout + r.stderr
 
 
+def failing_sections(status_out: str) -> "list[str]":
+    """The headings of *status_out* that carry ``--check``'s exit code.
+
+    An advisory heading (``_status.ADVISORY_SECTIONS``) prints whether or
+    not anything fails, so recording it beside a failing one made its
+    ratchet line read "no longer happens" the day the failing one was
+    fixed, while ``status`` still printed it (gh-2810). It is left out: the
+    ratchet records what fails the downstream gate, nothing else.
+    """
+    return [
+        s for s in _SECTION.findall(status_out) if s not in ADVISORY_SECTIONS
+    ]
+
+
 def findings(root: Path) -> "set[str]":
     """Every Gate A finding for every jm project under *root*.
 
@@ -102,7 +117,7 @@ def findings(root: Path) -> "set[str]":
             # gh-1619: kept, so a new status finding names its files in the
             # CI log rather than only its section.
             STATUS_OUT[tag] = st.stdout
-            sections = _SECTION.findall(st.stdout) or ["(no section)"]
+            sections = failing_sections(st.stdout) or ["(no section)"]
             for s in sections:
                 out.add(f"{tag}\tstatus --check\t{s}")
 
