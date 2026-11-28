@@ -59,12 +59,13 @@ from just_makeit._pyfmt import flatten_prose
 # than this pin, so the two paths only agree while this tracks it — a stale
 # pin here means a local run fails against an API the example no longer uses.
 #
-# `make lint` reports when this lags doppler's latest
-# (scripts/check_doppler_pin.py), advisory rather than gating: the pin drifts
-# because doppler published, not because of the change being linted, and
-# doppler ships roughly weekly. The floor is the part with teeth and is
-# asserted in tests/test_doppler_pin_check.py.
-_DOPPLER_VERSION = "0.58.0"
+# `make lint` fails once this lags doppler's latest by more than
+# `MAX_LAG` minor releases (scripts/check_doppler_pin.py, gh-2920): the pin
+# drifts because doppler published, not because of the change being linted,
+# and doppler ships roughly weekly, so the allowed lag is headroom between
+# bumps rather than equality. The floor is asserted in
+# tests/test_doppler_pin_check.py.
+_DOPPLER_VERSION = "0.87.0"
 #: The oldest doppler whose API this example actually compiles against —
 #: v0.39.0 added the trailing capacity argument to `nco_steps_u32`. It lived
 #: only in the prose above until it was encoded here, which is why a local
