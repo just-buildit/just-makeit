@@ -23,7 +23,7 @@ from .._docstring import (
     render_runtime_doc,
 )
 from ._diagnostics import WHY_C_ARG, WHY_C_PARAM, WHY_DECL
-from .._pyfmt import call_lines
+from .._pyfmt import call_lines, reflow_comment, str_assign_lines
 from ._parse import (
     _build_ml_doc,
     borrow_view_c as _borrow_view_c,
@@ -2070,11 +2070,29 @@ def _seedless_required(init_params: list) -> list:
     return [p[0] for p in init_params if _seed_problem(p) == "none"]
 
 
+def skip_reason(names: str, what: str = "this smoke test") -> str:
+    """Why a generated test skips: *names*, required and unseedable.
+
+    The one sentence, for every face that skips over it -- the object's
+    pytest (both forms) and the element contract (`_invariants`,
+    ``what="these checks"``). Rendered by `_pyfmt.str_assign_lines`, so it
+    fits the column target however long *names* is (gh-2563).
+
+    >>> skip_reason("n")
+    'required constructor parameter(s) n have no default; seed valid \
+arguments to enable this smoke test'
+    """
+    return (
+        f"required constructor parameter(s) {names} have no default; "
+        f"seed valid arguments to enable {what}"
+    )
+
+
 def _ctor_seed_slots(
     component: str,
     init_params: list,
     Component: str = "",
-    py_create_args: str = "",
+    py_create_parts: "list[str] | None" = None,
     *,
     csym: str,
 ) -> dict:
@@ -2142,10 +2160,7 @@ def _ctor_seed_slots(
             "pytest_module_skip": "",
         }
     names = ", ".join(unseed)
-    msg = (
-        f"required constructor parameter(s) {names} have no default; "
-        "seed valid arguments to enable this smoke test"
-    )
+    msg = skip_reason(names)
     return {
         "obj_null_check": (
             "    if (!obj) {\n"
@@ -2161,7 +2176,7 @@ def _ctor_seed_slots(
             msg,
             names,
             Component,
-            py_create_args,
+            py_create_parts,
             _seedless_required(init_params),
         ),
     }
@@ -2173,12 +2188,12 @@ def _ctor_seed_slots(
 _PROBE_CLASS = """\
     @classmethod
     def setUpClass(cls):
-{why}        try:
-            {call}
+{reason}{why}        try:
+{call}
         except TypeError:
             raise  # a seeded call the signature rejects is a jm bug
         except Exception as exc:
-            cls._jm_skip = "{msg}: " + str(exc)
+            cls._jm_skip = reason + ": " + str(exc)
         else:
             cls._jm_skip = ""
 
@@ -2191,12 +2206,14 @@ _PROBE_CLASS = """\
 #: The pure-pytest form. Module scope, because `pytestmark` is read at
 #: collection time and there is no class to hang a fixture on.
 _PROBE_MODULE = """\
+
+{reason}
 try:
-    {call}
+{call}
 except TypeError:
     raise  # a seeded call the signature rejects is a jm bug
 except Exception as _jm_exc:
-    pytestmark = pytest.mark.skip(reason="{msg}: " + str(_jm_exc))
+    pytestmark = pytest.mark.skip(reason=_jm_reason + ": " + str(_jm_exc))
 """
 
 
@@ -2204,7 +2221,7 @@ def _pytest_skip_slots(
     msg: str,
     names: str,
     Component: str,
-    py_create_args: str,
+    py_create_parts: "list[str] | None",
     seedless: list,
 ) -> dict:
     """The two pytest slots, deciding at runtime wherever that is possible.
@@ -2216,18 +2233,28 @@ def _pytest_skip_slots(
     to nothing, and skipping for the stated reason beats raising a confusing
     one somewhere else.
     """
-    if seedless or not Component or "..." in py_create_args:
+    # gh-2563: every line held to the column target. The reason -- fixed
+    # prose past 79 columns on its own -- is assigned first, in the layout
+    # `str_assign_lines` keeps at any width, and the call and the comment
+    # wrap through their own `_pyfmt` primitives.
+    parts = list(py_create_parts or [])
+    if seedless or not Component or "..." in ", ".join(parts):
         return {
             "pytest_class_skip": (
-                f'    def setUp(self):\n        self.skipTest("{msg}")\n\n'
+                "    def setUp(self):\n"
+                + str_assign_lines("        ", "reason", msg)
+                + "\n        self.skipTest(reason)\n\n"
             ),
+            # Led by a blank line: the slot follows the import block,
+            # which isort (I001) wants set apart from the first statement.
             "pytest_module_skip": (
-                f'pytestmark = pytest.mark.skip(reason="{msg}")\n'
+                "\n"
+                + str_assign_lines("", "_jm_reason", msg)
+                + "\npytestmark = pytest.mark.skip(reason=_jm_reason)\n"
             ),
         }
-    call = f"{Component}({py_create_args})"
     why = "".join(
-        f"        # {line}\n"
+        f"{wrapped}\n"
         for line in (
             f"{names}: required with no default, so every call below is",
             "seeded with the type's zero. Whether your create() accepts it",
@@ -2236,10 +2263,18 @@ def _pytest_skip_slots(
             "only if it is rejected. The C smoke beside this file has always",
             "worked this way.",
         )
+        for wrapped in reflow_comment(f"        # {line}")
     )
     return {
-        "pytest_class_skip": _PROBE_CLASS.format(why=why, call=call, msg=msg),
-        "pytest_module_skip": _PROBE_MODULE.format(call=call, msg=msg),
+        "pytest_class_skip": _PROBE_CLASS.format(
+            reason=str_assign_lines("        ", "reason", msg) + "\n",
+            why=why,
+            call=call_lines(f"            {Component}(", parts),
+        ),
+        "pytest_module_skip": _PROBE_MODULE.format(
+            reason=str_assign_lines("", "_jm_reason", msg),
+            call=call_lines(f"    {Component}(", parts),
+        ),
     }
 
 
@@ -3237,7 +3272,7 @@ def make_state_ctx(
                 component,
                 list(init_params),
                 Component,
-                base.get("py_create_args", ""),
+                base.get("py_create_parts", []),
                 csym=csym,
             )
         )
@@ -4211,7 +4246,7 @@ def make_state_ctx(
             component,
             list(init_params),
             Component,
-            result.get("py_create_args", ""),
+            result.get("py_create_parts", []),
             csym=csym,
         )
     )
