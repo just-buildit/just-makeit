@@ -13,15 +13,18 @@ writes fails until it is dropped.
 
 GATE: :data:`WRITERS` is exactly the set of writing functions in
       ``src/just_makeit`` (bundled examples and templates aside); a
-      ``guarded`` row's function asks the guard itself; a ``caller:`` row
-      names callers that each call it inside the guard, or are themselves
-      ``caller:`` rows.
+      every writer call in a ``guarded`` row's function is lexically inside
+      the guard -- a ``with holding(...)``, a branch on
+      `may_write_module_file`, or a lambda handed to ``held_writes`` -- and
+      a ``caller:`` row names exactly the functions that call it, each call
+      site inside the guard or reached only from inside it.
 """
 
 from __future__ import annotations
 
 import ast
 from pathlib import Path
+from typing import NamedTuple
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "just_makeit"
 
@@ -36,13 +39,11 @@ WRITE_CALLS = {
     "_write",
 }
 
-#: Spellings of "asked the one write guard".
-GUARD = ("may_write_module_file", "holding(", "held_writes(", "write_held(")
-
 _CORE = "sacred: the author's _core.h/_core.c, where jm adds the declaration or definition a member needs (#2906 ruling: held against re-render, not against these additive splices)"
 _NEW = "creates: writes only a file that does not exist yet, which is nobody's"
 _SCRATCH = "scratch: writes into apply's replay tree or status's copy, never the project"
 _MANIFEST = "manifest: the manifest (just-makeit.toml and its fragments), which the command exists to edit"
+_SCAFFOLD = "scaffold: writes the component it is adding -- its own files, after `refuse_occupied` / `refuse_stale_fragment`, and the sacred core; every shared file it touches goes through a `caller:` row, checked per call"
 _UPGRADE = "migration: `jm upgrade` moves the whole project between schemas; holding one file back would leave it half on each"
 
 #: ``"<file>:<function>"`` -> why it may write. A ``caller:`` row names the
@@ -82,7 +83,7 @@ WRITERS = {
     + " (the replay's umbrella order and standalone renders)",
     "_apply.py:_sync_missing": "guarded",
     "_apply.py:ask_before_rewriting_cmake": _SCRATCH,
-    "_apply.py:holding": "guarded",
+    "_apply.py:holding": "guard: the guard itself, putting back what it held",
     "_apply.py:reconcile_backend_makefile": (
         "caller:_apply.py:_apply_manifest._switch_backend"
     ),
@@ -119,7 +120,8 @@ WRITERS = {
     "_init.py:insert_umbrella_include": (
         "caller:_init.py:run|_object.py:run|_apply.py:_add_umbrella_include"
     ),
-    "_init.py:run": "guarded; otherwise " + _NEW,
+    "_init.py:run": _SCAFFOLD,
+    "_init.py:_write_held": "guarded",
     "_init.py:settle_aggregate_order": "guarded",
     "_invariants.py:write": (
         "caller:_apply.py:_apply_manifest|_invariants.py:sync"
@@ -134,6 +136,7 @@ WRITERS = {
     "_method.py:_splice_varargs_source": "caller:_method.py:run",
     "_method.py:_write_varargs_core_c": _NEW + " (the varargs body's .c)",
     "_method.py:run": "guarded",
+    "_method.py:_rerender_replay_bench": _SCRATCH + " (only `from_apply`)",
     "_migrate.py:run": _MANIFEST + "; its reorder is settle_aggregate_order",
     "_module.py:run": _NEW + " (`refuse_occupied` first)",
     "_new.py:_write": "helper: the low-level writer of `jm new`",
@@ -144,11 +147,11 @@ WRITERS = {
     "_object.py:_keep_module_core_c": _CORE,
     "_object.py:_regenerate_module_now._put": "guarded",
     "_object.py:_write_module_test_and_bench": _NEW,
-    "_object.py:run": "guarded; otherwise " + _NEW + " or " + _CORE,
+    "_object.py:run": _SCAFFOLD,
     "_perf.py:_patch_core_h": _CORE,
     "_perf.py:run": _NEW + " (jm_perf.h / jm_simd.h)",
     "_projversion.py:sync": "guarded",
-    "_pythons.py:sync_ci": "caller:_apply.py:_apply_manifest",
+    "_pythons.py:sync_ci": "guarded",
     "_regenerate.py:run": _CORE + "; and the held files it puts back",
     "_remove.py:_rewire_dependents": "caller:_remove.py:_remove_object",
     "_remove.py:_strip_cmake_object": "guarded",
@@ -239,11 +242,20 @@ def _origin(ref: str, reexports: "dict[str, str]") -> str:
     return ref
 
 
-def _functions() -> "dict[str, tuple[str, set[str]]]":
-    """``"<file>:<qualname>"`` -> (its source, the functions it calls, as
-    ``"<file>:<name>"`` where each is defined)."""
+class Fn(NamedTuple):
+    """One function: its node, its own calls resolved, and where it is."""
+
+    node: ast.AST
+    calls: "dict[str, list[ast.Call]]"  # "<file>:<name>" -> its call sites
+    parents: "dict[ast.AST, ast.AST]"
+    text: str
+
+
+def _functions() -> "dict[str, Fn]":
+    """``"<file>:<qualname>"`` -> :class:`Fn`, each call resolved to
+    ``"<file>:<name>"`` where the callee is defined."""
     reexports = _reexports()
-    out: "dict[str, tuple[str, set[str]]]" = {}
+    out: "dict[str, Fn]" = {}
     for path in sorted(SRC.rglob("*.py")):
         rel = path.relative_to(SRC).as_posix()
         if rel.startswith(("examples/", "templates/")):
@@ -251,18 +263,21 @@ def _functions() -> "dict[str, tuple[str, set[str]]]":
         text = path.read_text(encoding="utf-8")
         tree = ast.parse(text)
         resolve = _resolver(tree, rel)
+        parents = {
+            c: p for p in ast.walk(tree) for c in ast.iter_child_nodes(p)
+        }
 
         def visit(node: ast.AST, stack: "list[str]") -> None:
             for ch in ast.iter_child_nodes(node):
                 if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     q = [*stack, ch.name]
-                    src = ast.get_source_segment(text, ch) or ""
-                    calls = {
-                        _origin(r, reexports)
-                        for n in _own_nodes(ch)
-                        if isinstance(n, ast.Call) and (r := resolve(n))
-                    }
-                    out[f"{rel}:{'.'.join(q)}"] = (src, calls)
+                    calls: "dict[str, list[ast.Call]]" = {}
+                    for n in _own_nodes(ch):
+                        if isinstance(n, ast.Call) and (r := resolve(n)):
+                            calls.setdefault(_origin(r, reexports), []).append(
+                                n
+                            )
+                    out[f"{rel}:{'.'.join(q)}"] = Fn(ch, calls, parents, text)
                     visit(ch, q)
                 else:
                     visit(ch, stack)
@@ -271,7 +286,128 @@ def _functions() -> "dict[str, tuple[str, set[str]]]":
     return out
 
 
-def _writers(funcs: "dict[str, tuple[str, set[str]]]") -> "set[str]":
+def _name(call: ast.Call) -> str:
+    f = call.func
+    return f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")
+
+
+def _src(fn: Fn, node: "ast.AST | None") -> str:
+    return (ast.get_source_segment(fn.text, node) or "") if node else ""
+
+
+def target(fn: Fn, call: ast.Call) -> str:
+    """The source of the path *call* writes: ``p.write_bytes(...)``'s
+    receiver, ``shutil.copy2(src, dst)``'s destination, else the first
+    argument (``write_text(path, ...)``, ``_write(path, ...)``)."""
+    name = _name(call)
+    if name in ("write_bytes",) or (
+        name == "write_text"
+        and isinstance(call.func, ast.Attribute)
+        and not (
+            isinstance(call.func.value, ast.Name)
+            and call.func.value.id == "_textio"
+        )
+    ):
+        return _src(fn, call.func.value)
+    if name in ("copy", "copy2", "copytree"):
+        return _src(fn, call.args[1]) if len(call.args) > 1 else ""
+    return _src(fn, call.args[0]) if call.args else ""
+
+
+def _asks(fn: Fn, node: ast.AST, path: "str | None") -> bool:
+    """*node* calls the one write guard -- about *path*, when given."""
+    return any(
+        isinstance(n, ast.Call)
+        and _name(n) == "may_write_module_file"
+        and (path is None or (n.args and _src(fn, n.args[-1]) == path))
+        for n in ast.walk(node)
+    )
+
+
+def _creates(fn: Fn, test: ast.AST, path: "str | None") -> bool:
+    """``if not <path>.exists()`` / ``.is_file()``: the write creates."""
+    return (
+        path is not None
+        and isinstance(test, ast.UnaryOp)
+        and isinstance(test.op, ast.Not)
+        and isinstance(test.operand, ast.Call)
+        and _name(test.operand) in ("exists", "is_file")
+        and isinstance(test.operand.func, ast.Attribute)
+        and _src(fn, test.operand.func.value) == path
+    )
+
+
+def _exits(stmts: "list[ast.stmt]") -> bool:
+    return bool(stmts) and isinstance(
+        stmts[-1], (ast.Return, ast.Continue, ast.Raise)
+    )
+
+
+def lexically_guarded(
+    call: ast.AST, fn: Fn, path: "str | None" = None
+) -> bool:
+    """*call* sits inside the guard, by the source alone.
+
+    Within a ``with ...holding(...)``; in a branch of an ``if`` whose test
+    asks `may_write_module_file`; after an ``if`` asking it that leaves the
+    block; in a lambda handed to ``held_writes``; or, creating, under
+    ``if not <path>.exists()``. With *path* (a direct write), the guard
+    must be about that path: `may_write_module_file`'s path argument, or
+    an entry of the ``holding`` / ``held_writes`` list, spells it."""
+
+    def lists(n: ast.AST) -> bool:
+        return path is None or any(
+            _src(fn, e) == path
+            for a in n.args
+            if isinstance(a, ast.List)
+            for e in a.elts
+        )
+
+    child, node = call, fn.parents.get(call)
+    while node is not None and child is not fn.node:
+        if isinstance(node, (ast.With, ast.AsyncWith)) and any(
+            isinstance(i.context_expr, ast.Call)
+            and _name(i.context_expr) == "holding"
+            and lists(i.context_expr)
+            for i in node.items
+        ):
+            return True
+        if isinstance(node, (ast.If, ast.IfExp)) and child is not node.test:
+            if _asks(fn, node.test, path):
+                return True
+            if child in getattr(node, "body", []) and _creates(
+                fn, node.test, path
+            ):
+                return True
+        if (
+            isinstance(node, ast.Lambda)
+            and isinstance(fn.parents.get(node), ast.Call)
+            and _name(fn.parents[node]) == "held_writes"
+            and lists(fn.parents[node])
+        ):
+            return True
+        for field in ("body", "orelse", "finalbody"):
+            stmts = getattr(node, field, None)
+            if isinstance(stmts, list) and child in stmts:
+                if any(
+                    isinstance(prev, ast.If)
+                    and _asks(fn, prev.test, path)
+                    and _exits(prev.body)
+                    for prev in stmts[: stmts.index(child)]
+                ):
+                    return True
+        child, node = node, fn.parents.get(node)
+    return False
+
+
+def _line(fn: Fn, key: str, call: ast.AST) -> str:
+    return (
+        f"{key.split(':')[0]}:{call.lineno}: "
+        + (ast.get_source_segment(fn.text, call) or "").split("\n")[0][:70]
+    )
+
+
+def _writers() -> "set[str]":
     """Each function whose OWN body (not a nested def's) calls a writer."""
     found = set()
     for path in sorted(SRC.rglob("*.py")):
@@ -301,18 +437,25 @@ def _writers(funcs: "dict[str, tuple[str, set[str]]]") -> "set[str]":
 
 
 def test_every_writer_has_a_row():
-    funcs = _functions()
-    assert _writers(funcs) == set(WRITERS)
+    assert _writers() == set(WRITERS)
 
 
-def test_a_guarded_row_asks_the_guard():
+def test_a_guarded_row_guards_every_write():
+    """Per call, not per function: each writer call in a ``guarded`` row's
+    own body is :func:`lexically_guarded`; one that is not is named by line."""
     funcs = _functions()
-    bad = [
-        k
-        for k, why in WRITERS.items()
-        if why.startswith("guarded")
-        and not any(g in funcs[k][0] for g in GUARD)
-    ]
+    bad = []
+    for k, why in WRITERS.items():
+        if not why.startswith("guarded"):
+            continue
+        fn = funcs[k]
+        bad += [
+            _line(fn, k, n)
+            for n in _own_nodes(fn.node)
+            if isinstance(n, ast.Call)
+            and _name(n) in WRITE_CALLS
+            and not lexically_guarded(n, fn, target(fn, n))
+        ]
     assert not bad, bad
 
 
@@ -328,38 +471,53 @@ UNGUARDED_CALLERS = {
 }
 
 
-def _callers(funcs: "dict[str, tuple[str, set[str]]]", key: str) -> "set[str]":
+def _callers(funcs: "dict[str, Fn]", key: str) -> "set[str]":
     file, qual = key.rsplit(":", 1)
     target = f"{file}:{qual.rsplit('.', 1)[-1]}"
-    return {
-        f for f, (_s, calls) in funcs.items() if f != key and target in calls
-    }
+    return {f for f, fn in funcs.items() if f != key and target in fn.calls}
 
 
-def _guarded(funcs, key: str, seen: "frozenset[str]" = frozenset()) -> bool:
-    """*key* asks the guard itself; or is a nested def of one that does
-    (it is handed to `held_writes`); or every one of its callers is
-    guarded, or is an :data:`UNGUARDED_CALLERS` entry."""
-    if key in seen:
-        return False
-    src = funcs[key][0]
-    if any(g in src for g in GUARD):
-        return True
+def _cleared(
+    funcs, caller: str, key: str, seen: "frozenset[str]"
+) -> "list[str]":
+    """The call sites in *caller* that reach *key* outside the guard.
+
+    Every call is :func:`lexically_guarded`, or *caller* itself is reached
+    only inside the guard: a ``caller:`` row (checked from its own row), a
+    nested function handed to ``held_writes`` by name, or a function every
+    one of whose own callers reaches it inside the guard."""
+    fn = funcs[caller]
     file, qual = key.rsplit(":", 1)
-    if "." in qual and _guarded(
-        funcs, f"{file}:{qual.rsplit('.', 1)[0]}", seen | {key}
-    ):
-        return True
-    callers = _callers(funcs, key) - set(UNGUARDED_CALLERS)
-    return bool(callers) and all(
-        _guarded(funcs, c, seen | {key}) for c in callers
-    )
+    target = f"{file}:{qual.rsplit('.', 1)[-1]}"
+    loose = [
+        n for n in fn.calls.get(target, []) if not lexically_guarded(n, fn)
+    ]
+    if not loose or WRITERS.get(caller, "").startswith("caller:"):
+        return []
+    cfile, cqual = caller.rsplit(":", 1)
+    if "." in cqual:
+        parent = funcs[f"{cfile}:{cqual.rsplit('.', 1)[0]}"]
+        name = cqual.rsplit(".", 1)[1]
+        if any(
+            isinstance(n, ast.Call)
+            and _name(n) == "held_writes"
+            and any(isinstance(a, ast.Name) and a.id == name for a in n.args)
+            for n in _own_nodes(parent.node)
+        ):
+            return []
+    if caller not in WRITERS and caller not in seen:
+        up = _callers(funcs, caller) - set(UNGUARDED_CALLERS)
+        if up and not any(
+            _cleared(funcs, c, caller, seen | {caller}) for c in up
+        ):
+            return []
+    return [_line(fn, caller, n) for n in loose]
 
 
 def test_a_caller_row_names_every_caller_and_each_guards_it():
     """Both ways: the row names exactly the functions that call the writer
-    (derived, so a new caller fails here), and each is guarded
-    (:func:`_guarded`)."""
+    (derived, so a new caller fails here), and each call site is inside the
+    guard (:func:`_cleared`), named by line when it is not."""
     funcs = _functions()
     bad = []
     for k, why in WRITERS.items():
@@ -371,9 +529,7 @@ def test_a_caller_row_names_every_caller_and_each_guards_it():
             bad.append(
                 f"{k}: row names {sorted(named)}, callers are {sorted(actual)}"
             )
-        bad += [
-            f"{c} calls {k} outside the guard"
-            for c in named & actual
-            if not _guarded(funcs, c)
-        ]
+        for c in sorted(named & actual):
+            bad += [f"{loc} calls {k} outside the guard"
+                    for loc in _cleared(funcs, c, k, frozenset())]  # fmt: skip
     assert not bad, bad

@@ -489,12 +489,14 @@ def ci_plan(root: Path) -> "list[CiPlan]":
     return plans
 
 
-def sync_ci(root: Path, skip: "Callable[[str], bool]" = lambda rel: False):
+def sync_ci(root: Path, cfg: "dict | None" = None, honor: bool = False):
     r"""Rewrite each CI file's Pythons from the classifiers.
 
     Writes only the located value, and only when it differs; a file whose
-    value jm cannot name is not touched. *skip* names a file not to write
-    (one ``status_allow`` exempts).
+    value jm cannot name is not touched. With *cfg* and *honor* (`apply`'s
+    *honor_status_allow*), a file the one write guard holds
+    (`_config.may_write_module_file`: one ``status_allow`` names) is kept,
+    with a ``keep`` line when its value is behind (gh-2906).
 
     Returns
     -------
@@ -519,8 +521,18 @@ def sync_ci(root: Path, skip: "Callable[[str], bool]" = lambda rel: False):
     """
     written: "list[str]" = []
     notes: "list[str]" = []
+    from . import _config as C
+
     for plan in ci_plan(root):
-        if skip(plan.rel):
+        if (
+            honor
+            and cfg is not None
+            and not C.may_write_module_file(cfg, None, root, root / plan.rel)
+        ):
+            if plan.text is not None:
+                from ._object import kept
+
+                kept(root / plan.rel)
             continue
         notes += [n for n in plan.notes if n not in notes]
         if plan.text is not None:
