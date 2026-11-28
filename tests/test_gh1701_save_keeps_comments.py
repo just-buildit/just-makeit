@@ -267,6 +267,10 @@ ranged = [
 name = "freq"
 type = "double"
 
+[[module.wfm.source.fields]]
+name = "snr"
+type = "double"
+
 # gh-1184: the owned array lives at `.bits`/`.len`.
 [[module.wfm.source.fields]]
 name = "bits"
