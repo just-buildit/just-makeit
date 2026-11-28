@@ -1632,6 +1632,12 @@ def _splice_cmake(cmake: Path, cfg: dict, root: Path) -> bool:
         return False
     if text == old:
         return False
+    # gh-2906: a root CMakeLists `status_allow` names is the author's.
+    if not C.may_write_module_file(cfg, None, root, cmake):
+        from ._object import kept
+
+        kept(cmake)
+        return False
     _textio.write_text(cmake, text)
     return True
 
@@ -2694,7 +2700,12 @@ def remove(root: Path, cfg: dict, entry: dict) -> "list[Path]":
         if cmake.is_file() and _splice_cmake(cmake, rest, root):
             print(f"  update  {cmake}")
     elif entry["target"] == "console":
-        if _drop_pyproject_script(root, entry["name"]):
+        # gh-2906: pyproject.toml through the one write guard.
+        from ._apply import holding
+
+        with holding(cfg, root, [root / "pyproject.toml"]) as _h:
+            _drop_pyproject_script(root, entry["name"])
+        if _h.changed:
             print(f"  update  {root / 'pyproject.toml'}")
     return kept
 
@@ -2811,8 +2822,8 @@ def _run_c(
         )
     cmake = root / "CMakeLists.txt"
     if cmake.exists():
-        _splice_cmake(cmake, cfg, root)
-        print(f"  update  {cmake}")
+        if _splice_cmake(cmake, cfg, root):
+            print(f"  update  {cmake}")
         return [main_c, cmake]
     else:
         out_name = (
@@ -2840,7 +2851,13 @@ def _run_console(
 
     name = entry["name"]
     dotted = _console_module(root, cfg, entry)[1]
-    updated = _update_pyproject_scripts(root, name, dotted)
+    # gh-2906: pyproject.toml through the one write guard.
+    from ._apply import holding
+
+    with holding(cfg, root, [root / "pyproject.toml"]) as _h:
+        updated = _update_pyproject_scripts(root, name, dotted)
+    if updated and not _h.changed and (root / "pyproject.toml").is_file():
+        return [cli_py]
     if updated:
         print(f"  update  {root / 'pyproject.toml'}")
         return [cli_py, root / "pyproject.toml"]

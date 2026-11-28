@@ -300,6 +300,12 @@ def _strip_cmake_object(root: Path, obj: str, cfg: dict) -> None:
         and f"$<TARGET_OBJECTS:{obj}_core>" not in ln
     ]
     if len(kept) != len(lines):
+        # gh-2906: a root CMakeLists `status_allow` names is the author's.
+        if not C.may_write_module_file(cfg, None, root, cmake):
+            from ._object import kept as _keep
+
+            _keep(cmake)
+            return
         _textio.write_text(cmake, "".join(kept))
         print(f"  update  {cmake}")
 
@@ -332,6 +338,12 @@ def _strip_umbrella(root: Path, cfg: dict, pkg: str, obj: str) -> None:
     if include + "\n" in text:
         include += "\n"
     if include in text:
+        # gh-2906: an umbrella `status_allow` names is the author's.
+        if not C.may_write_module_file(cfg, None, root, umbrella):
+            from ._object import kept
+
+            kept(umbrella)
+            return
         _textio.write_text(umbrella, text.replace(include, "", 1))
         print(f"  update  {umbrella}")
 
@@ -420,7 +432,11 @@ def _remove_object_files(
     _strip_cmake_object(root, obj, cfg)
     _strip_umbrella(root, cfg, pkg, obj)
     if module is None:
-        _strip_pkg_init(root, pkg, obj, _to_title(obj))
+        # gh-2906: through the one write guard, as `apply` merges it.
+        from ._apply import holding
+
+        with holding(cfg, root, [root / "src" / pkg / "__init__.py"]):
+            _strip_pkg_init(root, pkg, obj, _to_title(obj))
 
 
 def _warn_if_implemented(core_h: Path) -> bool:
@@ -553,7 +569,11 @@ def _remove_object(root: Path, cfg: dict, obj: str, force: bool) -> None:
     for host in hosts:
         _regenerate_module(root, cfg, host, pkg)
     if shared:
-        _rewire_dependents(root, cfg, pkg, f"{obj}_core")
+        # gh-2906: the root CMakeLists through the one write guard.
+        from ._apply import holding
+
+        with holding(cfg, root, [root / "CMakeLists.txt"]):
+            _rewire_dependents(root, cfg, pkg, f"{obj}_core")
     print()
     print(f"Done!  Object '{obj}' removed.")
     if shared:

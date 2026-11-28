@@ -497,6 +497,12 @@ def sync(root: Path, cfg: dict) -> "tuple[list[str], list[str]]":
                 "`jm status --check` reports the difference"
             )
             continue
+        # gh-2906: a copy in a file `status_allow` names is the author's.
+        if not C.may_write_module_file(cfg, None, root, c.path):
+            from ._object import kept
+
+            kept(c.path)
+            continue
         _textio.write_text(c.path, new)
         written.append(c.slot.rel)
     return written, unwritable

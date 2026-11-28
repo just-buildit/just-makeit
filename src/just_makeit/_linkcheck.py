@@ -362,8 +362,9 @@ def write_held(root: Path, cfg: dict, comp: str) -> bool:
 
 
 def refresh(root: Path, comp: str) -> bool:
-    """:func:`write` with the manifest as saved on disk."""
-    return write(root, C.load(root), comp)
+    """:func:`write_held` with the manifest as saved on disk: a verb's
+    refresh, so through the one write guard (gh-2906)."""
+    return write_held(root, C.load(root), comp)
 
 
 def after(command):
