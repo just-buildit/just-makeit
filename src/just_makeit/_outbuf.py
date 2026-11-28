@@ -85,6 +85,7 @@ declaration it cannot answer for, before anything is written.
 
 from __future__ import annotations
 
+from ._keys import truthy
 from ._types import _CTYPE_META, is_array_param_type, parse_out_type
 
 
@@ -112,6 +113,27 @@ def sizing_param(has_arg: bool, params: list[dict]) -> "dict | None":
         return None
     return next(
         (p for p in params if str(p.get("type", "")).endswith("[]")), None
+    )
+
+
+def has_max_out(m: dict) -> bool:
+    """Whether a declared method *m* brings a ``<name>_max_out`` member.
+
+    :func:`enabled`, asked of a manifest row: the one reading shared by the
+    name reservation (:func:`~._builtins.reserved_python_members`) and a
+    composer's member table (gh-2908).
+
+    >>> has_max_out({"name": "m", "variable_output": True,
+    ...              "arg_type": "float[]"})
+    True
+    >>> has_max_out({"name": "m", "arg_type": "float"})
+    False
+    """
+    return enabled(
+        variable_output=truthy(m.get("variable_output")),
+        multi_output=bool(m.get("multi_output")),
+        has_arg=str(m.get("arg_type", "void")) != "void",
+        params=list(m.get("params", []) or []),
     )
 
 
