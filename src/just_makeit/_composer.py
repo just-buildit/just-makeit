@@ -5045,6 +5045,188 @@ def _extra_method_protos(cfg: dict, module: str) -> str:
     return _extramethods.prototypes(extra_methods(cfg, module), "_ext_extra.c")
 
 
+def members(
+    cfg: dict, module: str
+) -> "list[tuple[str, str, str | None, str | None]]":
+    """Every C function and Python member a composer module derives.
+
+    gh-2838. ``(type, what, C function, Python member)`` per member, over
+    the four types a composer publishes (the composer, its source, segment
+    and timeline). The one place a row's name becomes a function
+    (``<Composer>_<serializer>``, ``<Source>_get_<field>`` /
+    ``_set_<field>``, ``<Segment>_flat_<field>``, a setting's
+    ``<Composer>_get_<name>``) beside what jm writes for each type itself,
+    each gated as its renderer gates it: ``stream``, ``to_dict``, the JSON
+    faces, the published capsule, the source's generator methods, the
+    segment's ``add`` and the timeline type. *what* names the row for a
+    message; the C function or the Python member is ``None`` where there is
+    none (an ``extra_methods`` row's function is the author's).
+
+    A Python member is a collision only inside one type: a method and a
+    getset of a type share its dict, so the second silently replaces the
+    first.
+
+    >>> cfg = {"module": {"m": {"kind": "composer",
+    ...     "oo": {"composer_type_name": "Mix"},
+    ...     "serializers": [{"name": "to_meta"}]}}}
+    >>> [(m[1], m[2]) for m in members(cfg, "m") if m[0] == "Mix"][-1]
+    ("serializer 'to_meta'", 'Mix_to_meta')
+    """
+    from ._csym import property_getter, property_setter
+
+    oo = C.composer_oo(cfg, module)
+    cname = oo.get("composer_type_name", "Composer")
+    src = C.composer_source(cfg, module)
+    seg = C.composer_segment(cfg, module)
+    stname = src.get("type_name", "Source")
+    gname = seg.get("type_name", "Segment")
+    tl = C.composer_timeline(cfg, module).get("type_name")
+    out: "list[tuple[str, str, str | None, str | None]]" = []
+
+    def fn(t: str, what: str, c: "str | None", py: "str | None") -> None:
+        out.append((t, what, c, py))
+
+    def method(t: str, name: str, what: "str | None" = None) -> None:
+        fn(t, what or f"the generated {name}()", f"{t}_{name}", name)
+
+    def prop(t: str, name: str, what: str, writable: bool = True) -> None:
+        fn(t, what, property_getter(t, name), name)
+        if writable:
+            fn(t, what, property_setter(t, name), None)
+
+    # The composer type.
+    fn(cname, "the generated tp_init", f"{cname}_init", None)
+    fn(cname, "the generated tp_new", f"{cname}_new", None)
+    fn(cname, "the generated tp_dealloc", f"{cname}_dealloc", None)
+    for name in ("execute", "compose", "close"):
+        method(cname, name)
+    fn(cname, "the generated __enter__", f"{cname}_enter", "__enter__")
+    fn(cname, "the generated __exit__", f"{cname}_exit", "__exit__")
+    for name in ("segments", "repeat", "continuous"):
+        prop(cname, name, f"the generated {name}", writable=False)
+    if truthy(C.composer_stream(cfg, module).get("stream")):
+        method(cname, "stream")
+    if truthy(C.composer_stream(cfg, module).get("to_dict")):
+        method(cname, "to_dict")
+    if C.composer_json(cfg, module):
+        for name in ("from_json", "from_file", "to_json"):
+            method(cname, name)
+    if C.published_capsule(cfg, module):
+        fn(
+            cname,
+            "the generated _capsule",
+            property_getter(cname, "_capsule"),
+            "_capsule",
+        )
+    for st in C.composer_settings(cfg, module):
+        if isinstance(st, dict):
+            prop(cname, st.get("name"), f"setting '{st.get('name')}'")
+    for sr in C.composer_serializers(cfg, module):
+        if isinstance(sr, dict):
+            n = sr.get("name")
+            fn(cname, f"serializer '{n}'", f"{cname}_{n}", n)
+
+    # The source type: its fields, the rate every source has, the computed
+    # properties, and the generator's methods when it generates.
+    fn(stname, "the generated tp_init", f"{stname}_init", None)
+    fn(stname, "the generated tp_dealloc", f"{stname}_dealloc", None)
+    for f in src.get("fields") or []:
+        if isinstance(f, dict):
+            prop(stname, f.get("name"), f"source field '{f.get('name')}'")
+    prop(stname, "fs", "the generated fs")
+    stored = {f.get("name") for f in src.get("fields") or []}
+    for c in src.get("computed") or []:
+        # A computed property named for a stored field is the list check's.
+        if isinstance(c, dict) and c.get("name") not in stored:
+            prop(
+                stname,
+                c.get("name"),
+                f"computed property '{c.get('name')}'",
+                writable=False,
+            )
+    gen = _source_generates(cfg, module)
+    if gen:
+        for m in _source_gen_members(gen):
+            method(stname, m["name"])
+
+    # The segment type.
+    fn(gname, "the generated tp_init", f"{gname}_init", None)
+    fn(gname, "the generated tp_new", f"{gname}_new", None)
+    fn(gname, "the generated tp_dealloc", f"{gname}_dealloc", None)
+    prop(gname, "sources", "the generated sources", writable=False)
+    method(gname, "sum")
+    if tl:
+        method(gname, "add")
+    for f in seg.get("fields") or []:
+        if isinstance(f, dict):
+            prop(gname, f.get("name"), f"segment field '{f.get('name')}'")
+    for f in _segment_flat_fields(cfg, module):
+        fn(
+            gname,
+            f"flat source field '{f['name']}'",
+            f"{gname}_flat_{f['name']}",
+            f["name"],
+        )
+
+    # The timeline type, when declared.
+    if tl:
+        fn(tl, "the generated tp_init", f"{tl}_init", None)
+        fn(tl, "the generated tp_dealloc", f"{tl}_dealloc", None)
+        method(tl, "add")
+        prop(tl, "segments", "the generated segments", writable=False)
+        for name in ("iter", "length", "subscript"):
+            fn(tl, f"the generated {name}", f"{tl}_{name}", None)
+
+    # Hand-written methods: the function is the author's, the row is jm's.
+    home = _default_extra_type(cfg, module)
+    for r in extra_methods(cfg, module):
+        if isinstance(r, dict):
+            n = r.get("name")
+            fn(r.get("type") or home, f"extra method '{n}'", None, n)
+    return out
+
+
+def member_collisions(cfg: dict, module: str) -> "list[str]":
+    """Two different members of a composer type that share a name.
+
+    gh-2838. A serializer named ``execute``, a setting named ``repeat``, a
+    source field named ``fs``, an ``extra_methods`` row named ``close``:
+    each derives a C function or a type-dict key a member jm writes holds
+    already, and each across lists, which the per-list check cannot see.
+    Checked over :func:`members`. The same row twice is the list check's.
+
+    >>> cfg = {"module": {"m": {"kind": "composer",
+    ...     "oo": {"composer_type_name": "Mix"},
+    ...     "serializers": [{"name": "execute"}]}}}
+    >>> member_collisions(cfg, "m")[0][:70]
+    "composer module 'm': the generated execute() and serializer 'execute' "
+    """
+    who = f"composer module '{module}'"
+    out: "list[str]" = []
+    seen: "dict[tuple[str, str], str]" = {}
+    told: "set[tuple[str, str]]" = set()
+    for tname, what, cfn, py in members(cfg, module):
+        for key, slot, desc in (
+            (cfn, ("c", cfn), f"the C function '{cfn}'"),
+            (py, ("py", tname, py), f"the member '{py}' of {tname}"),
+        ):
+            if key is None:
+                continue
+            first = seen.setdefault(slot, what)  # type: ignore[arg-type]
+            if first == what or (first, what) in told:
+                continue
+            told.add((first, what))
+            out.append(
+                f"{who}: {first} and {what} both define {desc}; "
+                + (
+                    "the scaffold would not compile."
+                    if slot[0] == "c"
+                    else "the second silently replaces the first."
+                )
+            )
+    return out
+
+
 def _default_extra_type(cfg: dict, module: str) -> str:
     """Which type an `extra_methods` row attaches to when it does not say.
 

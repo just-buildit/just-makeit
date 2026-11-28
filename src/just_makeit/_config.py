@@ -4001,8 +4001,7 @@ def _kind_duplicate_errors(cfg: dict, mod: str) -> "list[str]":
                 out += rows_of(what, s.get("params"))
         out += rows_of(f"{who} serializers", composer_serializers(cfg, mod))
         # gh-2838: an extra method is one `PyMethodDef` row on its type, so a
-        # name twice on one type leaves the second unreachable, and one a
-        # serializer already holds on the composer type is the same pair.
+        # name twice on one type leaves the second unreachable.
         from ._composer import _default_extra_type, extra_methods
 
         home = _default_extra_type(cfg, mod)
@@ -4011,17 +4010,14 @@ def _kind_duplicate_errors(cfg: dict, mod: str) -> "list[str]":
             if isinstance(r, dict):
                 by_type.setdefault(r.get("type") or home, []).append(r)
         for tp, rows in by_type.items():
-            held = composer_serializers(cfg, mod) if tp == home else []
-            # Each serializer once (a repeat there is reported above), first,
-            # so an extra method repeating one reads as the second.
-            once = list(
-                {
-                    str(r.get("name")): r for r in held if isinstance(r, dict)
-                }.values()
-            )
             out += rows_of(
-                f"{who} type '{tp}' members", once + rows, _SHADOWED_WHY
+                f"{who} type '{tp}' extra_methods", rows, _SHADOWED_WHY
             )
+        # gh-2838: and the functions and members every list derives, across
+        # them and what the composer writes itself (`_composer.members`).
+        from ._composer import member_collisions as _composer_collisions
+
+        out += _composer_collisions(cfg, mod)
     return out
 
 
