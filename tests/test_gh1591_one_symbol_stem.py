@@ -166,6 +166,10 @@ EXEMPT_FUNCS: "dict[tuple[str, str], str]" = {
     ("_composer.py", "_settings_getset_c"): (
         "`static` getset binders: file-local, never exported"
     ),
+    ("_composer.py", "members"): (
+        "names the `static` binders the composer renderers emit (gh-2838) so"
+        " two rows deriving one are refused: file-local, never exported"
+    ),
     ("_composer.py", "arg_scopes"): (
         "names the static binder whose locals gh-1512 checks, not a symbol"
     ),
