@@ -4228,6 +4228,22 @@ IMPL_PAIRS = (
 )
 
 
+def impl_unwritten_why(entry: dict) -> str:
+    """Why jm writes no C body for method *entry*, or ``""`` (gh-1951).
+
+    The shapes whose ``--impl`` / ``impl`` would be read by nothing.
+
+    >>> impl_unwritten_why({"manual_stub": True})
+    'jm writes no C body for a manual_stub method'
+    >>> impl_unwritten_why({"varargs": True})
+    ''
+    """
+    for key in ("manual_stub", "codec"):
+        if is_set(entry, key):
+            return f"jm writes no C body for a {key} method"
+    return ""
+
+
 def impl_key_errors(cfg: dict) -> "list[str]":
     """Every C-body declaration `apply` could not honour, as a refusal.
 
@@ -4241,7 +4257,10 @@ def impl_key_errors(cfg: dict) -> "list[str]":
       assigns no opaque field, and the struct is ``calloc``'d, so the field
       ships NULL and the first call through it dereferences that.
 
-    Both were asked only of the fragment ``jm apply <path>`` composed, so
+    gh-1951 added a third: a body on a method jm writes no body for
+    (:func:`impl_unwritten_why`).
+
+    Both of the first two were asked only of the fragment ``jm apply <path>`` composed, so
     the same fragment already under ``objects/`` applied through a bare
     ``jm apply`` -- and ``jm status --check`` passed it -- while the
     exclusivity half lived on in a second copy in ``_apply._resolve_impl``.
@@ -4301,6 +4320,9 @@ def impl_key_errors(cfg: dict) -> "list[str]":
                 if isinstance(m, dict):
                     what = f"{owner} method '{m.get('name')}'"
                     out += both(what, m, IMPL_PAIRS[:1])
+                    why = impl_unwritten_why(m)
+                    if why and any(m.get(k) for k in IMPL_PAIRS[0]):
+                        out.append(f"{what}: `impl` is unused -- {why}.")
     for mod in modules(cfg):
         for fn in module_functions(cfg, mod):
             if isinstance(fn, dict):

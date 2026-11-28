@@ -1079,6 +1079,14 @@ def _owner(cfg: dict, obj: str, view_class: str) -> "tuple[dict, str]":
     return view_row, f"view '{view_class}' of '{obj}'"
 
 
+def _body_home(cfg: dict, comp: str) -> str:
+    """The file *comp*'s function bodies are in: its header when the
+    component is header-only (gh-1951: the notes named a ``_core.c`` it
+    does not have)."""
+    ext = "h" if C.is_header_only(cfg, comp) else "c"
+    return f"{comp}_core.{ext}"
+
+
 def _remove_method(
     root: Path,
     cfg: dict,
@@ -1130,7 +1138,7 @@ def _remove_method(
     _regenerate_object_bindings(root, cfg, obj, pkg, _before)
     # gh-1951: a varargs method's function is in its own file, not _core.c.
     varargs = truthy(entry.get("varargs"))
-    home = C.varargs_core_c(obj, name) if varargs else f"{obj}_core.c"
+    home = C.varargs_core_c(obj, name) if varargs else _body_home(cfg, obj)
     if varargs and not C.component_module(cfg, obj):
         _unlist_varargs_source(root, cfg, obj, home)
     # gh-1951: two methods may share one `fn`; deleting it then breaks the
@@ -1266,7 +1274,8 @@ def _remove_property(
     else:
         note = (
             f"\n  note: {'()/'.join(fns)}() "
-            f"remain{'s' if len(fns) == 1 else ''} in {obj}_core.c — "
+            f"remain{'s' if len(fns) == 1 else ''} in "
+            f"{_body_home(cfg, obj)} — "
             f"delete {'it' if len(fns) == 1 else 'them'} by hand."
         )
     print(f"Done!  Property '{name}' removed.{note}")
@@ -1519,7 +1528,8 @@ def _remove_view(
         f"Done!  View '{class_name}' removed."
         + "".join(
             f"\n  note: {'(), '.join(fns)}() "
-            f"remain{'s' if len(fns) == 1 else ''} in {core}_core.c — "
+            f"remain{'s' if len(fns) == 1 else ''} in "
+            f"{_body_home(cfg, core)} — "
             f"delete {'it' if len(fns) == 1 else 'them'} by hand."
             for core, fns in left.items()
         )

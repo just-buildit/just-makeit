@@ -7,4 +7,4 @@
     methods share) gets no second definition. A view's own varargs file is now
     listed in its module's build, a view overriding a parent's varargs method
     appends to the parent's file instead of rewriting it, and
-    `jm remove method` names the varargs file and unlists it.
+    `jm remove method` names the varargs file and unlists it. `apply` writes no second definition beside one in the author's own sources, and no longer reads a call in an `if` condition as a definition. `--impl` now fills a `--varargs` stub, and is refused where jm writes no body. A method named after a built-in is defined once under a `c_prefix`. Removing from a header-only component names its header.

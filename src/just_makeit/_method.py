@@ -998,7 +998,8 @@ def ends_in_return(body: str) -> bool:
     # before it, so no depth needs tracking. A body ending in a block
     # leaves only its closing `}` there, which is not a `return`.
     start = max(mask.rfind(c, 0, len(mask) - 1) for c in ";{}") + 1
-    return re.match(r"\s*return\b", mask[start:]) is not None
+    # `Py_RETURN_NONE` and its siblings return too (a varargs body).
+    return re.match(r"\s*(return|Py_RETURN_\w+)\b", mask[start:]) is not None
 
 
 def impl_default_return(
@@ -1262,7 +1263,13 @@ def already_provides(
     source-only check misses exactly the case that fails as *conflicting
     types* rather than as a redefinition.
     """
-    if not is_builtin_symbol(component, c_fn, builtins):
+    # Built-in symbols are spelled from the C stem, not the component name
+    # (gh-1591). gh-1951: asked of the name, a `c_prefix` project -- `jm
+    # new`'s default -- had none, and a method named after one appended a
+    # second definition of it.
+    if not is_builtin_symbol(
+        CSYM.stem(C.load(root), component), c_fn, builtins
+    ):
         return ""
 
     # `rx_reset(` sits at column 0 in a definition (the return type is on the
@@ -1336,6 +1343,14 @@ def _tree_has_symbol(root: Path, component: str, cfg: dict, sym: str) -> bool:
         if path.is_file() and pat.search(path.read_text(encoding="utf-8")):
             return True
     return False
+
+
+def _refuse_impl(why: str) -> None:
+    """Refuse an ``--impl`` body that no definition would receive (gh-1951)."""
+    print(
+        f"error: --impl has nowhere to put its body: {why}.", file=sys.stderr
+    )
+    sys.exit(1)
 
 
 def tree_defines(root: Path, component: str, sym: str) -> bool:
@@ -1460,6 +1475,7 @@ def _write_varargs_core_c(
     c_fn: str,
     csym: str,
     defined: bool = False,
+    body: str | None = None,
 ) -> None:
     """Write the sacred *args/**kwargs binding file for a varargs method.
 
@@ -1472,6 +1488,9 @@ def _write_varargs_core_c(
     author's and is never rewritten -- a view overriding a parent's
     varargs method shares the parent's file -- only appended to.
 
+    *body* is ``--impl``'s lifted body, completed by ``Py_RETURN_NONE``
+    when it does not return (gh-1951: it was parsed and dropped).
+
     This file is compiled into the Python extension DSO (not the pure-C
     OBJECT library) so that it can use Python.h.  The user implements the
     body in the ``<<IMPLEMENT>>`` block.
@@ -1481,10 +1500,6 @@ def _write_varargs_core_c(
       <comp>_state_t *state = ((CompObj *)self)->handle;
     """
     definition = (
-        f"/* <<IMPLEMENT: {method_name}(*args, **kwargs)\n"
-        f" * Parse args/kwargs and return a PyObject *.\n"
-        f" * Return NULL on error (exception must be set).\n"
-        f" */\n"
         f"PyObject *\n"
         f"{c_fn}"
         f"(PyObject *self, PyObject *args, PyObject *kwargs)\n"
@@ -1493,6 +1508,19 @@ def _write_varargs_core_c(
         f"    Py_RETURN_NONE;\n"
         f"}}\n"
     )
+    if body is None:
+        definition = (
+            f"/* <<IMPLEMENT: {method_name}(*args, **kwargs)\n"
+            f" * Parse args/kwargs and return a PyObject *.\n"
+            f" * Return NULL on error (exception must be set).\n"
+            f" */\n" + definition
+        )
+    else:
+        from . import _impl as I
+
+        if not ends_in_return(body):
+            body = body.rstrip("\n") + "\nPy_RETURN_NONE;"
+        definition = I.inject_body_into_stub(definition, body)
     if path.exists():
         if defined:
             print(f"  skip    {c_fn}() — already defined")
@@ -2024,6 +2052,7 @@ def run(
     error_message: str = "",
     doc: str = "",
     from_apply: bool = False,
+    author_root: Path | None = None,
     view: str = "",
     codec: str = "",
     sink_fn: str = "",
@@ -2639,6 +2668,11 @@ def run(
                         file=sys.stderr,
                     )
                     sys.exit(1)
+                if impl_body is not None and not from_apply:
+                    _refuse_impl(
+                        f"a doc-only override calls the parent's "
+                        f"{parent_symbol}()"
+                    )
                 entry = dict(parent)
                 entry["doc"] = doc
                 if error_message:
@@ -2888,6 +2922,13 @@ def run(
     if _borrow_why:
         print(f"error: {_borrow_why}", file=sys.stderr)
         sys.exit(1)
+    # gh-1951: `--impl` where jm writes no body at all.
+    if impl_body is not None and not from_apply:
+        _unwritten = C.impl_unwritten_why(
+            {"manual_stub": manual_stub, "codec": codec}
+        )
+        if _unwritten:
+            _refuse_impl(_unwritten)
     # gh-1426 A: the release's own refusal. Asked with the object's OTHER
     # methods, because `releases` names them -- the check the list-of-names
     # spelling exists to make possible.
@@ -2964,17 +3005,6 @@ def run(
         elif _warn:
             _report.warn(_warn)
 
-    # gh-1951: an authored `fn` the component already defines -- existing C
-    # being adopted, or one function two methods share -- is called, never
-    # defined again. Asked after the withdrawal above, which removes a
-    # built-in's body so that this method's can take its name, and before
-    # this command writes any C of its own.
-    _fn_defined = bool(fn) and tree_defines(root, object_name, _c_fn)
-    # Its derived capacity function likewise; a named one is `_mo_provided`.
-    _mo_defined = _mo_provided or (
-        bool(fn) and tree_defines(root, object_name, _mo_fn)
-    )
-
     # 1. Write C stub: either append to _core.c or write sacred binding file
     # gh-1321: ...or into the HEADER, for a header-only component, which has
     # no `_core.c` at all. Read from the manifest rather than probing for the
@@ -2982,6 +3012,30 @@ def run(
     # and the manifest is what every other face asks.
     _hdr_only = C.is_header_only(C.load(root), object_name)
     core_c = INC.src_path(root, object_name, cfg) / f"{object_name}_core.c"
+    # gh-1951: an authored `fn` the component already defines -- existing C
+    # being adopted, or one function two methods share -- is called, never
+    # defined again. Asked after the withdrawal above, which removes a
+    # built-in's body so that this method's can take its name, and before
+    # this command writes any C of its own.
+    # `apply` replays into a scratch tree, which holds none of the author's
+    # own sources, and copies what that tree writes into theirs: their
+    # definitions count there too.
+    _trees = [root, author_root] if author_root else [root]
+
+    def _defined(sym: str) -> bool:
+        return any(tree_defines(t, object_name, sym) for t in _trees)
+
+    _fn_defined = bool(fn) and _defined(_c_fn)
+    # Its derived capacity function likewise; a named one is `_mo_provided`.
+    _mo_defined = _mo_provided or (bool(fn) and _defined(_mo_fn))
+    # gh-1951: an `--impl` body with no definition to go into was dropped
+    # without a word. `apply` is not refused: a manifest's `impl` is the
+    # first body of a function jm writes, and here the author has theirs.
+    if impl_body is not None and not from_apply:
+        if _fn_defined:
+            _refuse_impl(f"{_c_fn}() is already defined")
+        elif _provided_by:
+            _refuse_impl(f"{_provided_by}, as {_c_fn}()")
     if manual_stub or codec:
         # manual_stub (gh-428): the C binding already exists, hand-written,
         # inside the user's already-sacred _ext_<obj>_extra.c fragment -- jm
@@ -3005,6 +3059,7 @@ def run(
             c_fn=_c_fn,
             csym=csym,
             defined=_fn_defined,
+            body=impl_body,
         )
     else:
         if result_fields and single:
