@@ -94,7 +94,21 @@ _REPRESENTATIVE: dict[str, object] = {
     "composer": {"stream": True},
     "composes": ["nco"],
     "sample_type": True,
-    "source": {"object": "src", "struct": "src_t"},
+    # gh-1914: `mode` is a field an `oo.discriminant` here may name, with
+    # the project's own str reader, so a factory may set it.
+    "source": {
+        "object": "src",
+        "struct": "src_t",
+        "fields": [
+            {
+                "name": "mode",
+                "type": "uint8_t*",
+                "bytes": True,
+                "coerce": "bit_pattern",
+                "coerce_str_fn": "c_mode",
+            }
+        ],
+    },
     "segment": {"flat_sources": True},
     "timeline": {"type_name": "Timeline"},
     "oo": {"factories": ["mk"], "discriminant": "mode"},
