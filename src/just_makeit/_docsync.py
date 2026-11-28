@@ -3493,20 +3493,6 @@ def transplant_missing_bindings(existing: str, reference: str) -> str:
     return out
 
 
-def _is_dropped(member: str, drop_members: "frozenset[str]") -> bool:
-    """*member* is what this command just deleted, or derived from it.
-
-    The suffix match covers the satellites jm generates alongside a
-    method -- ``tune`` takes ``tune_max_out`` with it.
-
-    >>> _is_dropped("tune_max_out", frozenset({"tune"}))
-    True
-    >>> _is_dropped("tuner", frozenset({"tune"}))
-    False
-    """
-    return any(member == d or member.startswith(f"{d}_") for d in drop_members)
-
-
 def _cut(text: str, start: int, end: int) -> str:
     """*text* without ``[start, end)``, taken as whole lines.
 
@@ -3552,9 +3538,11 @@ def drop_bindings(
 ) -> str:
     """*existing* without the bindings of the members a command removed.
 
-    In place (gh-2918): each ``PyMethodDef`` / ``PyGetSetDef`` row named for
-    a member in *drop_members* (or a satellite of one, `_is_dropped`) that
-    *reference* no longer binds is cut, then every file-scope static -- the
+    In place (gh-2918): each ``PyMethodDef`` / ``PyGetSetDef`` row whose
+    name is in *drop_members* -- the exact names the command's edit stopped
+    binding, satellites included (`_object.dropped_members`, gh-2922), never
+    a name merely sharing a member's prefix -- that *reference* no longer
+    binds is cut, then every file-scope static -- the
     wrapper, a record's descriptor, an enum table -- that only those rows
     reached, and so on until nothing more is orphaned. A name *reference*
     still declares, or that something left in the file still uses, stays;
@@ -3572,7 +3560,7 @@ def drop_bindings(
         gone = [
             (name, span)
             for name, span in _array_names(out, mask, array_re).items()
-            if name not in keep and _is_dropped(name, drop_members)
+            if name not in keep and name in drop_members
         ]
         for _name, span in gone:
             pending.update(_row_fn_names(out, mask, span))
@@ -3870,7 +3858,9 @@ def transplant_hand_written(
         # Without this, `jm remove --method` would delete the method from
         # the manifest and the `.pyi` while the binding it carried lived
         # on forever: the mirror image of the bug this function fixes.
-        return _is_dropped(member, drop_members)
+        # Exact names (gh-2922): `tune_report` beside a removed `tune` is
+        # the author's.
+        return member in drop_members
 
     out = reference
     ex_mask = _code_mask(existing)
