@@ -25,6 +25,7 @@ as a diff. One file per example so parallel workers never share one.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -32,7 +33,6 @@ import sys
 from pathlib import Path
 
 from _jmrun import run_cli
-from just_makeit._status import ADVISORY_SECTIONS
 
 RATCHET_DIR = Path(__file__).parent / "gate_a"
 UPDATE = os.environ.get("JM_GATE_A_UPDATE") == "1"
@@ -76,18 +76,24 @@ def _ruff(proj: Path, *args: str) -> str:
     return r.stdout + r.stderr
 
 
-def failing_sections(status_out: str) -> "list[str]":
+def failing_sections(status_out: str, gating: "dict[str, int]") -> "list[str]":
     """The headings of *status_out* that carry ``--check``'s exit code.
 
-    An advisory heading (``_status.ADVISORY_SECTIONS``) prints whether or
-    not anything fails, so recording it beside a failing one made its
-    ratchet line read "no longer happens" the day the failing one was
-    fixed, while ``status`` still printed it (gh-2810). It is left out: the
-    ratchet records what fails the downstream gate, nothing else.
+    *gating* is ``status --check --json``'s ``gating``: the headings that
+    added to the very count the exit code is, from the table that count is
+    summed from. A heading printed and not in it is advisory: it prints
+    whether or not anything fails, so recording it beside a failing one made
+    its ratchet line read "no longer happens" the day the failing one was
+    fixed, while ``status`` still printed it (gh-2810). The ratchet records
+    what fails the downstream gate, nothing else.
     """
-    return [
-        s for s in _SECTION.findall(status_out) if s not in ADVISORY_SECTIONS
-    ]
+    return [s for s in _SECTION.findall(status_out) if gating.get(s)]
+
+
+def _gating(proj: Path) -> "dict[str, int]":
+    """``status --check --json``'s ``gating`` for *proj*."""
+    js = run_cli("status", "--check", "--json", cwd=proj)
+    return json.loads(js.stdout)["gating"]
 
 
 def findings(root: Path) -> "set[str]":
@@ -117,7 +123,9 @@ def findings(root: Path) -> "set[str]":
             # gh-1619: kept, so a new status finding names its files in the
             # CI log rather than only its section.
             STATUS_OUT[tag] = st.stdout
-            sections = failing_sections(st.stdout) or ["(no section)"]
+            sections = failing_sections(st.stdout, _gating(proj)) or [
+                "(no section)"
+            ]
             for s in sections:
                 out.add(f"{tag}\tstatus --check\t{s}")
 
