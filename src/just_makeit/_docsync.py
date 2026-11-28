@@ -2990,6 +2990,60 @@ def reconcile_init_diagnostics(
     return existing.replace(ex, ref, 1), detail, True
 
 
+def reconcile_constructor(
+    rel,
+    existing: str,
+    reference: str,
+    *,
+    rerender_on_kwlist: bool = False,
+) -> str:
+    """*existing* with its kept constructor reconciled to *reference*.
+
+    The ONE rule for a constructor jm keeps (gh-2555, gh-2827), run by
+    `apply` (`refresh_module_fragment_docs`) and by every member verb
+    (`_object._regenerate_module_now`): a verb does to a fragment's
+    constructor what `apply` does.
+
+    1. A keyword-argument drift (`init_kwargs_drift`) is reported, gating
+       (`warn_init_kwargs_drift`), and the constructor kept -- unless
+       *rerender_on_kwlist*, which a verb sets: it changed the manifest
+       that wrote the kwlist (`jm add --init-param`), so the constructor is
+       re-rendered whole, and says so, naming the edits it replaced.
+    2. Then the diagnostics (`reconcile_init_diagnostics`): re-rendered when
+       the constructor is jm's but for them; otherwise kept, reported,
+       gating.
+
+    A constructor already equal to the render is returned untouched and
+    nothing is printed.
+    """
+    detail = init_kwargs_drift(existing, reference)[3]
+    ex, ref = _init_body(existing), _init_body(reference)
+    if detail:
+        if rerender_on_kwlist and ex and ref:
+            print(
+                f"  update  {rel}: constructor re-rendered whole, its "
+                f"keyword arguments changed [{detail}]; any edit made "
+                "inside it was replaced"
+            )
+            return existing.replace(ex, ref, 1)
+        warn_init_kwargs_drift(rel, existing, reference)
+    updated, diag, rerendered = reconcile_init_diagnostics(existing, reference)
+    if rerendered:
+        print(f"  update  {rel}: constructor ({diag})")
+    elif diag:
+        _report.warn(
+            f"{rel}: the constructor's diagnostics disagree with "
+            f"the manifest [{diag}]. jm re-renders them only in a "
+            "constructor it can show is its own render: the rest "
+            "the current render's, each raise and warning a block "
+            "jm renders, each warning under a condition the "
+            "manifest renders. This one is not. "
+            f"{INIT_DIAGNOSTICS_FIX}",
+            gates=True,
+        )
+    return updated
+
+
 def _splice_first_array(
     existing: str,
     reference: str,
@@ -3737,7 +3791,6 @@ def refresh_module_fragment_docs(
             # doppler#616: a refresh that loses no member can still rewrite
             # the constructor's kwlist. Invisible to a member-level audit, so
             # it gets its own report.
-            warn_init_kwargs_drift(_rel, updated, reference)
             # gh-1290: and a record whose `result_fields` changed. Invisible
             # to the same audit for the same reason -- no member is lost, the
             # shape of one changed -- and doubly so since gh-1267 refreshes
@@ -3778,27 +3831,9 @@ def refresh_module_fragment_docs(
             )
             if _freed:
                 print(f"  update  {_rel}: {ctx['ComponentW']}_dealloc")
-            # gh-2555: the constructor's create-failure block, warnings and
-            # `_why` local are the diagnostic keys and nothing else. A kept
-            # `tp_init` that is jm's render but for them is jm's to
-            # re-render; one edited elsewhere is reported, gating, beside
-            # the kwlist drift above.
-            updated, _diag, _rerendered = reconcile_init_diagnostics(
-                updated, reference
-            )
-            if _rerendered:
-                print(f"  update  {_rel}: constructor ({_diag})")
-            elif _diag:
-                _report.warn(
-                    f"{_rel}: the constructor's diagnostics disagree with "
-                    f"the manifest [{_diag}]. jm re-renders them only in a "
-                    "constructor it can show is its own render: the rest "
-                    "the current render's, each raise and warning a block "
-                    "jm renders, each warning under a condition the "
-                    "manifest renders. This one is not. "
-                    f"{INIT_DIAGNOSTICS_FIX}",
-                    gates=True,
-                )
+            # gh-2555 / gh-2827: the kept constructor, through the one
+            # reconcile a member verb runs too (`reconcile_constructor`).
+            updated = reconcile_constructor(_rel, updated, reference)
             _was = O._extract_c_function_bodies(updated)
             _own_names = O.jm_owned_functions(
                 cfg, ctx, reference, kept=_was, into=updated
