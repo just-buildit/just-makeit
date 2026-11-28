@@ -94,31 +94,6 @@ from . import _incpath as INC
 from ._apply import _SKIP_DIRS
 from ._report import Refusal
 
-#: The headings `--check` prints that its exit code does NOT carry (gh-2810):
-#: each says "not counted" / "not drift" where it prints, and none is in
-#: `drift_count`. A downstream gate (gh-1443's Gate A) records the headings
-#: of a failing `--check`; without this it recorded one of these only while
-#: some other heading failed, so fixing that one made the line "no longer
-#: happen" though the heading still printed. A heading absent here is taken
-#: to carry the exit, which is the safe reading: it is recorded, and a
-#: wrongly-absent advisory one costs a ratchet line, not a hidden failure.
-ADVISORY_SECTIONS = frozenset(
-    {
-        "ALLOWED",
-        "STALE ALLOW",
-        "OUTDATED",
-        "LINE ENDINGS",
-        "ROOT CMAKE",
-        "CI PYTHONS",
-        "PACKAGING",
-        "PKG-CONFIG",
-        "SHARED CORES",
-        "EXAMPLE",
-        "SILENT",
-        "ADVICE",
-    }
-)
-
 # Directories/files never copied into the scratch tree (build artefacts,
 # VCS, caches) — not manifest-owned, and copying them only slows status.
 _COPY_IGNORE_NAMES = shutil.ignore_patterns(
@@ -1289,16 +1264,26 @@ def run(
         for u in _unwired
     }
     _n_unwired = sum(1 for u in _unwired if not _wiring_allowed[u.core])
-    drift_count = (
-        len(drift)
-        + sum(1 for e in allowed if e[4])
-        + len(drift_entries)
-        + len(version_entries)
-        + sum(1 for b in backend_entries if not b[2])
-        + len(manifest_doc_entries)
-        + len(_orphan_pg)
-        + len(_declined_bench)
-        + len(_orphan_frag)
+    # gh-2810: ONE table drives both the exit code and which headings carry
+    # it. Each key is the heading the finding prints under, each value what
+    # that heading adds to the count, so a heading that gates in one
+    # setting and not another (`status_allow`, `strict_examples`) is
+    # already right: its count is 0 where it does not. A heading printed
+    # and absent here is advisory by construction, and `--json` reports the
+    # nonzero rows as `gating` for a downstream gate (Gate A) to read.
+    gating_counts = {
+        "MISSING": sum(1 for e in drift if e[1] == "missing"),
+        "STALE": sum(1 for e in drift if e[1] == "stale"),
+        # A file `apply` moves: drift, printed under SUPERSEDED.
+        "SUPERSEDED": sum(1 for e in drift if e[1] == "moved"),
+        # gh-426: counted even for an allowed file (see above).
+        "DROPPED": sum(1 for e in allowed if e[4]),
+        "DRIFT": len(drift_entries),
+        "VERSION": len(version_entries),
+        "BACKEND": sum(1 for b in backend_entries if not b[2]),
+        "DOC": len(manifest_doc_entries),
+        "ORPHAN": len(_orphan_pg) + len(_orphan_frag),
+        "DECLINED": len(_declined_bench),
         # gh-823: unconditional, not opt-in. `strict_examples` above is a
         # completeness ratchet projects legitimately differ on; this is "the
         # published constructor raises when called as documented", which is
@@ -1312,35 +1297,37 @@ def run(
         # mode this addresses. `status_allow` is the escape hatch: the check
         # stays on, the finding is visible, and an instance is exempted by
         # name with a reason.
-        + sum(1 for e in kwargs_entries if not e[2])
+        "KWARGS": sum(1 for e in kwargs_entries if not e[2]),
         # gh-1290: gating, on gh-823's test — the `.pyi` documents a
         # field the extension does not have.
-        + sum(1 for e in record_entries if not e[2])
+        "RECORDS": sum(1 for e in record_entries if not e[2]),
         # gh-2538: gating on gh-823's test -- the property is documented to
         # raise and the extension never does.
-        + sum(1 for e in property_entries if not e[2])
+        "PROPERTY STATUS": sum(1 for e in property_entries if not e[2]),
         # gh-2555: gating on gh-823's test -- the `.pyi` documents an
         # exception or warning the extension does not raise.
-        + sum(1 for e in diagnostic_entries if not e[2])
-        + (_wide if _strict else 0)
+        "DIAGNOSTICS": sum(1 for e in diagnostic_entries if not e[2]),
+        # gh-760: only under strict_examples, and printed as a sentence, not
+        # a heading.
+        "STRICT EXAMPLES": _wide if _strict else 0,
         # gh-806: gates, unconditionally. The failure mode is a **green** CI
         # run — a scaffold that compiles, passes and is counted while the real
         # suite sits unbuilt beside it — so a finding that did not fail the
         # gate would reproduce the exact silence it exists to break. doppler
         # carried one for weeks with CI green. `status_allow` remains the
         # escape hatch for a file a project keeps unbuilt on purpose.
-        + sum(1 for o in _orphans if not _orphan_allowed[o.rel])
+        "UNBUILT": sum(1 for o in _orphans if not _orphan_allowed[o.rel]),
         # gh-2494: and an unrun benchmark, on the same argument: a target
         # that builds every time and that `jm bench` never runs is a green
         # `make bench` over rows that are silently missing.
-        + sum(1 for u in _unrun if not _unrun_allowed[u.key])
+        "UNRUN": sum(1 for u in _unrun if not _unrun_allowed[u.key]),
         # gh-785: gates, and never suppressed by `status_allow` — the same
         # rule as the gh-426 dropped symbol it sits beside, for the same
         # reason. This is content loss, and it is the *last* moment anything
         # can say so: `jm apply` does not fix this finding, it consumes it.
         # The stub it writes parses, so the next status run is clean over a
         # tree that has lost members no manifest can put back.
-        + len(unparseable_entries)
+        "UNPARSEABLE": len(unparseable_entries),
         # gh-975: gates, unlike the OUTDATED beside it, and the difference is
         # whether the reader can do anything. An outdated create-only file is
         # jm's opinion about a file that works; a missing anchor is a write
@@ -1348,46 +1335,48 @@ def run(
         # extension is not built at all — and putting the line back clears it.
         # Suppressible by name, for a project that wires its own targets and
         # means to.
-        + sum(1 for e in unanchored_entries if not e[2])
+        "UNANCHORED": sum(1 for e in unanchored_entries if not e[2]),
         # gh-984: gates, on gh-975's rule — the reader can do something about
         # it. A component in no library is a write that did not happen, and
         # `jm apply` puts the line back; that is the difference from the
         # OUTDATED beside it, which is jm's opinion about a file that works.
         # Suppressible for a project that wires its own library targets.
-        #
+        "UNWIRED": _n_unwired,
         # The dangling half is never suppressed, and is the sharper case: it
         # names a target cmake will not resolve, so the project does not
         # configure. There is no reading of `status_allow` under which a
         # tree that cannot build is what the author meant.
-        + _n_unwired
-        + len(_dangling)
+        "DANGLING": len(_dangling),
         # gh-1313: gates, and is not suppressible -- the fix is one line of
         # TOML, and a finding that can always be cleared that cheaply has no
         # business being waived instead.
-        + len(_opt_outs)
+        "UNEXPLAINED OPT-OUT": len(_opt_outs),
         # gh-1076: gates, and never suppressed — the same rule as the gh-442
         # default drift it sits beside, for the same reason. jm cannot tell
         # which side is stale, so there is no version of this that `apply`
         # quietly resolves; and while the two disagree, `jm regenerate` writes
         # a create() that does not compile. A project cannot mean that.
-        + len(_ctor_drift)
+        "CTOR": len(_ctor_drift),
         # gh-2465: gates, never suppressed, for gh-1076's reasons -- and one
         # more: this one compiles, so nothing else will ever say it.
-        + len(_order_drift)
+        "ORDER": len(_order_drift),
         # gh-2574: gates, never suppressed, for gh-1076's reasons: while
         # they disagree the binding does not compile against the header.
-        + len(_why_drift)
+        "WHY": len(_why_drift),
         # gh-2581: gates, never suppressed, for gh-1076's reasons and one
         # more: the build and the tests pass over a missing guard, so this
         # is the only place it is ever said. One per member.
-        + len(guard_entries)
+        "GUARD": len(guard_entries),
         # gh-2488: gates unless allowed. A file jm owns that it could not
         # compare is not a pass: passing would certify a file this run
         # never read, and the drift it may hold is the drift `--check`
         # exists to catch. Not STALE either -- nothing says `apply` would
         # change it. Re-running on a quiet tree settles it.
-        + sum(1 for _p, al in racing_entries if not al)
-    )
+        "CHANGED WHILE STATUS RAN": sum(
+            1 for _p, al in racing_entries if not al
+        ),
+    }
+    drift_count = sum(gating_counts.values())
 
     if as_json:
         print(
@@ -1705,6 +1694,9 @@ def run(
                     ],
                     "ok": ok_count,
                     "drift": drift_count,
+                    # gh-2810: the headings that carry the exit, from the
+                    # table drift_count is summed from.
+                    "gating": {k: n for k, n in gating_counts.items() if n},
                     "dropped_files": n_dropped_files,
                 },
                 indent=2,
