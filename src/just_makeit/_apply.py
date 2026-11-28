@@ -2265,7 +2265,8 @@ def _sync_missing(
     temp_root: Path,
     root: Path,
     owned: "set | None" = None,
-    held: "Callable[[Path], bool] | None" = None,
+    cfg: "dict | None" = None,
+    honor: bool = False,
 ) -> list[Path]:
     """Copy every file present in *temp_root* but missing from *root*.
 
@@ -2274,9 +2275,9 @@ def _sync_missing(
     one line that made a module fragment sacred and a standalone object's
     `_ext.c` glue, for the same generated wrapper code.
 
-    *held* (gh-2906) answers whether an existing file is one
-    `C.may_write_module_file` keeps: an owned file it holds is left as it
-    is, with a ``keep`` line when the render differs.
+    With *cfg* and *honor* (gh-2906, `apply`'s *honor_status_allow*), an
+    owned file `C.may_write_module_file` holds is left as it is, with a
+    ``keep`` line when the render differs.
 
     Returns the created paths, relative to *root*."""
     # Stamp newly-created source files 2 s in the future so GNU Make
@@ -2299,7 +2300,12 @@ def _sync_missing(
         dst = root / rel
         if dst.exists() and not (owned and rel in owned):
             continue
-        if dst.exists() and held is not None and held(dst):
+        if (
+            dst.exists()
+            and honor
+            and cfg is not None
+            and not C.may_write_module_file(cfg, None, root, dst)
+        ):
             if dst.read_bytes() != src.read_bytes():
                 from ._object import kept
 
@@ -2916,12 +2922,6 @@ def _overwrite_if_changed(
     # *rel* names *real* from the project root, so the root is that many
     # levels up.
     root = real.parents[len(Path(rel).parts) - 1] if rel else None
-    held = (
-        honor_status_allow
-        and cfg is not None
-        and root is not None
-        and not C.may_write_module_file(cfg, None, root, real)
-    )
     new_bytes = temp.read_bytes()
     if cfg is not None and real.suffix == ".pyi":
         try:
@@ -2935,7 +2935,12 @@ def _overwrite_if_changed(
             pass
     if real.read_bytes() == new_bytes:
         return False
-    if held:
+    if (
+        honor_status_allow
+        and cfg is not None
+        and root is not None
+        and not C.may_write_module_file(cfg, None, root, real)
+    ):
         from ._object import kept
 
         kept(real)
@@ -3603,35 +3608,45 @@ def _sync_aggregates(
     # gh-2906: every write below asks `C.may_write_module_file` through
     # `held_writes`, as the module loop's glue does through
     # `_overwrite_if_changed`.
-    def _held(path: Path, write: "Callable[[], object]") -> "list[Path]":
-        return held_writes(cfg, root, [path], honor_status_allow, write)
-
     if real_cmake.exists() and temp_cmake.exists():
         if only_comp is not None:
-            if _held(
-                real_cmake,
+            if held_writes(
+                cfg,
+                root,
+                [real_cmake],
+                honor_status_allow,
                 lambda: _add_cmake_block_for(
                     real_cmake, temp_cmake, only_comp, cfg
                 ),
             ):
                 updated.append(real_cmake)
         else:
-            if _held(
-                real_cmake,
+            if held_writes(
+                cfg,
+                root,
+                [real_cmake],
+                honor_status_allow,
                 lambda: _splice_cmake_components(real_cmake, temp_cmake, cfg),
             ):
                 updated.append(real_cmake)
     # Maintain the external-deps sentinel block regardless of --only.
     if real_cmake.exists():
-        if _held(
-            real_cmake, lambda: _splice_cmake_external_deps(real_cmake, cfg)
+        if held_writes(
+            cfg,
+            root,
+            [real_cmake],
+            honor_status_allow,
+            lambda: _splice_cmake_external_deps(real_cmake, cfg),
         ):
             if real_cmake not in updated:
                 updated.append(real_cmake)
     # gh-1589: and the managed install block, likewise.
     if real_cmake.exists() and temp_cmake.exists():
-        if _held(
-            real_cmake,
+        if held_writes(
+            cfg,
+            root,
+            [real_cmake],
+            honor_status_allow,
             lambda: _splice_root_install(real_cmake, temp_cmake, cfg),
         ):
             if real_cmake not in updated:
@@ -3641,8 +3656,11 @@ def _sync_aggregates(
     temp_umbrella = INC.path(temp_root, f"{pkg}.h")
     if only_comp is not None:
         if umbrella.exists() and temp_umbrella.exists():
-            if _held(
-                umbrella,
+            if held_writes(
+                cfg,
+                root,
+                [umbrella],
+                honor_status_allow,
                 lambda: _add_umbrella_include(
                     root, umbrella, temp_umbrella, only_comp
                 ),
@@ -3672,7 +3690,13 @@ def _sync_aggregates(
     pkg_init = root / "src" / pkg / "__init__.py"
     temp_pkg_init = temp_root / "src" / pkg / "__init__.py"
     if pkg_init.exists() and temp_pkg_init.exists():
-        if _held(pkg_init, lambda: _merge_pkg_init(pkg_init, temp_pkg_init)):
+        if held_writes(
+            cfg,
+            root,
+            [pkg_init],
+            honor_status_allow,
+            lambda: _merge_pkg_init(pkg_init, temp_pkg_init),
+        ):
             updated.append(pkg_init)
 
     for mod in C.modules(cfg):
@@ -5052,10 +5076,8 @@ def _apply_manifest(
                 temp_root,
                 root,
                 _owned | _scaffolds,
-                held=lambda p: (
-                    honor_status_allow
-                    and not C.may_write_module_file(cfg, None, root, p)
-                ),
+                cfg=cfg,
+                honor=honor_status_allow,
             )
             impl_patched = _patch_step_impls(root, cfg)
             # gh-541: promote an already-scaffolded component's sacred
@@ -5214,10 +5236,8 @@ def _apply_manifest(
 
     _ci_written, _ci_notes = _pythons.sync_ci(
         root,
-        skip=lambda rel: (
-            honor_status_allow
-            and not C.may_write_module_file(cfg, None, root, root / rel)
-        ),
+        cfg=cfg,
+        honor=honor_status_allow,
     )
     updated += [root / rel for rel in _ci_written]
     for _note in _ci_notes:
