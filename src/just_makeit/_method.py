@@ -3018,9 +3018,20 @@ def run(
     # built-in's body so that this method's can take its name, and before
     # this command writes any C of its own.
     # `apply` replays into a scratch tree, which holds none of the author's
-    # own sources, and copies what that tree writes into theirs: their
-    # definitions count there too.
-    _trees = [root, author_root] if author_root else [root]
+    # own sources. A file this command writes that their tree lacks is
+    # copied there, so their definitions count for it. One they have is not:
+    # the replay is then the reference `apply` and `status` compare theirs
+    # with, and must hold what jm writes.
+    _src = INC.src_path(root, object_name, cfg)
+    if varargs:
+        _dest = _src / C.varargs_core_c(object_name, method_name)
+    elif _hdr_only:
+        _dest = INC.core_h(root, object_name, cfg)
+    else:
+        _dest = core_c
+    _trees = [root]
+    if author_root and not (author_root / _dest.relative_to(root)).exists():
+        _trees.append(author_root)
 
     def _defined(sym: str) -> bool:
         return any(tree_defines(t, object_name, sym) for t in _trees)

@@ -493,3 +493,16 @@ def test_a_method_named_after_a_builtin_is_defined_once_when_prefixed(
     _ok("object", "fir", cwd=proj)
     _ok("method", "fir", name, cwd=proj)
     assert _definitions(proj, "fir", f"rq_fir_{name}") == 1
+
+
+def test_a_tree_holding_its_fn_is_still_clean(tmp_path: Path) -> None:
+    """The replay consults the author's tree only for a file it lacks: with
+    the file there, the scratch copy is the reference `status` compares,
+    and has to hold the stub."""
+    proj = _new(tmp_path)
+    _ok("object", "fir", cwd=proj)
+    # `fn` in the derived spelling: the replay must declare it itself, or
+    # the author's own reads as taking a name jm derives.
+    fn = "rq_fir_run"
+    _ok("method", "fir", "run", *SHAPES["why"], "--fn", fn, cwd=proj)
+    _ok("status", "--check", cwd=proj)
