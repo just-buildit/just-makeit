@@ -531,12 +531,7 @@ def reserved_python_members(cfg, component: str) -> "dict[str, str]":
     # refused here with the instruction to drop them; gh-2028 widened it to
     # params beside an `arg_type` input, the same way.
     for m in C.methods(cfg, component):
-        if not _outbuf.enabled(
-            variable_output=truthy(m.get("variable_output")),
-            multi_output=bool(m.get("multi_output")),
-            has_arg=str(m.get("arg_type", "void")) != "void",
-            params=list(m.get("params", []) or []),
-        ):
+        if not _outbuf.has_max_out(m):
             continue
         taken[f"{m.get('name', '')}_max_out"] = (
             f"the output bound jm generates for {m.get('name', '')}()",

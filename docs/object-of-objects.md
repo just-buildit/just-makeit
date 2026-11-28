@@ -331,7 +331,7 @@ type_name = "Timeline"                     # set it to emit a Timeline type
 
 [module.wfm_compose.oo]
 factories          = ["tone", "noise", "pn", "bpsk", "qpsk", "chirp", "bits"]
-discriminant       = "type"                # the enum field a factory presets
+discriminant       = "type"                # the enum field a factory presets (required with factories)
 composer_type_name = "Composer"
 
 [module.wfm_compose.json]
@@ -345,7 +345,7 @@ name    = "wfmgen"
 # native/src/wfm_compose/wfm_compose_ext_extra.c, which jm `#include`s after
 # the generated types and never modifies; this row is what makes it reachable
 # and typed. `type` picks which of the module's types it lands on (default:
-# the composer type).
+# the composer type); a name that is none of them is refused (gh-2908).
 [[module.wfm_compose.extra_methods]]
 name    = "draws"
 fn      = "Composer_draws"

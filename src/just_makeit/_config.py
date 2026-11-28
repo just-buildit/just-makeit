@@ -364,6 +364,12 @@ def load(root: Path) -> dict:
         set_fn_errs = set_fn_errors(cfg)
         if set_fn_errs:
             _refuse(set_fn_errs)
+        # gh-2908: factories with no discriminant did not compile.
+        from ._composer import factory_errors
+
+        factory_errs = factory_errors(cfg)
+        if factory_errs:
+            _refuse(factory_errs)
         # gh-2856: a `check_fn` that is not a name, or not on the source.
         from ._composer import check_fn_errors
 
@@ -4008,6 +4014,9 @@ def _kind_duplicate_errors(cfg: dict, mod: str) -> "list[str]":
                 what = f"{who} serializer '{s.get('name')}' params"
                 out += rows_of(what, s.get("params"))
         out += rows_of(f"{who} serializers", composer_serializers(cfg, mod))
+        # gh-2908: each factory is one `_factory_<name>` and one module row.
+        facs = composer_oo(cfg, mod).get("factories") or []
+        out += rows_of(f"{who} oo factories", [{"name": f} for f in facs])
         # gh-2838: an extra method is one `PyMethodDef` row on its type, so a
         # name twice on one type leaves the second unreachable.
         from ._composer import _default_extra_type, extra_methods
