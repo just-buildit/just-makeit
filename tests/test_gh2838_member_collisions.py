@@ -268,6 +268,23 @@ def test_a_source_field_named_for_the_generated_fs_is_refused() -> None:
     assert "source field 'fs' and the generated fs both define" in errors[0]
 
 
+def test_a_generating_sources_members_are_the_ones_it_renders() -> None:
+    """``members`` names the generator's methods without rendering them; the
+    names are the renderer's own."""
+    from just_makeit import _composer
+
+    gen = {"bridge_fn": "wc_bridge"}
+    rendered = tuple(m["name"] for m in _composer._source_gen_members(gen))
+    assert rendered == _composer.SOURCE_GEN_NAMES
+    cfg = _with_members("composer")
+    cfg["module"]["wmod"]["source"]["generates"] = {
+        "generator": "g",
+        "bridge_fn": "wc_bridge",
+    }
+    names = {m[3] for m in _composer.members(cfg, "wmod") if m[0] == "Synth"}
+    assert set(_composer.SOURCE_GEN_NAMES) <= names
+
+
 # ── through the CLI ───────────────────────────────────────────────────────
 
 

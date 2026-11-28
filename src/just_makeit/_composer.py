@@ -2513,6 +2513,12 @@ COMPOSER_FLAGS = {
 }
 
 
+#: The members a generating source gains (`members` reads this;
+#: `tests/test_gh2838_member_collisions.py` holds it to
+#: :func:`_source_gen_members`, which renders them).
+SOURCE_GEN_NAMES = ("steps", "step", "reset")
+
+
 def _source_gen_members(gen: dict) -> "list[dict]":
     """``steps`` / ``step`` / ``reset`` on a generating source, declared once.
 
@@ -5146,10 +5152,12 @@ def members(
                 f"computed property '{c.get('name')}'",
                 writable=False,
             )
-    gen = _source_generates(cfg, module)
-    if gen:
-        for m in _source_gen_members(gen):
-            method(stname, m["name"])
+    # The standalone-generation methods, present when the source declares a
+    # generator. `_source_generates` validates it at render; naming the
+    # members must not, so this asks only whether the table is declared.
+    if src.get("generates"):
+        for name in SOURCE_GEN_NAMES:
+            method(stname, name)
 
     # The segment type.
     fn(gname, "the generated tp_init", f"{gname}_init", None)
