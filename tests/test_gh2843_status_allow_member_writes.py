@@ -101,12 +101,14 @@ VERBS = {
 }  # fmt: skip
 
 
+def _is_manifest(rel: str) -> bool:
+    """The manifest, which a verb exists to edit -- not ``pyproject.toml``
+    or ``bootstrap.toml``, which `status_allow` can hold like any file."""
+    return rel == C.FILENAME or rel.startswith(("objects/", "modules/"))
+
+
 def _manifests(root: Path) -> "dict[str, bytes]":
-    return {
-        k: v
-        for k, v in _tree(root).items()
-        if k == C.FILENAME or k.startswith(("objects/", "modules/"))
-    }
+    return {k: v for k, v in _tree(root).items() if _is_manifest(k)}
 
 
 @pytest.mark.parametrize("verb", sorted(VERBS))
@@ -137,7 +139,7 @@ def test_no_allowed_file_is_rewritten(base, tmp_path, verb):
             for k in before
             if k in t
             and t[k] != before[k]
-            and not k.endswith(".toml")
+            and not _is_manifest(k)
             and not k.endswith(SACRED)
         )
 
@@ -242,6 +244,19 @@ def _element_pair(root: Path) -> None:
     out = _invariants.file_for(root, C.load(root), "a")
     assert out.is_file(), "not vacuous: the pair has a contract"
     _textio.write_text(out, out.read_text(encoding="utf-8") + "# mine\n")
+
+
+def _collocated_with_dependent(root: Path) -> None:
+    """Module n's collocated object, and a standalone that depends on its
+    core: removing the object rewires the core under the dependent."""
+    _ok(root, "module", "n")
+    _ok(root, "object", "n", "--module", "n")
+    _ok(root, "object", "d")
+    _edit(root, lambda c: c["d"].__setitem__("depends_on", ["n"]))
+    _ok(root, "apply")
+    # The core's wiring taken out by hand, so the remove's strip has
+    # nothing to do and only the rewire would write the root CMakeLists.
+    _drop_lines(root, "CMakeLists.txt", "$<TARGET_OBJECTS:n_core>")
 
 
 def _drop_classifier(root: Path) -> None:
@@ -353,6 +368,67 @@ SCENARIOS = {
         lambda root, tmp, base: _out_of_order(root),
         ("split-objects",),
     ),
+    # The verbs' own routes (gh-2906 audit, every writer classified in
+    # tests/test_gh2906_every_writer_classified.py).
+    "remove-standalone": (
+        lambda root, tmp, base: None,
+        ("remove", "object", "a", "--force"),
+    ),
+    "remove-collocated-with-a-dependent": (
+        lambda root, tmp, base: _collocated_with_dependent(root),
+        ("remove", "object", "n", "--force"),
+    ),
+    "app-c": (
+        lambda root, tmp, base: None,
+        ("app", "--object", "a", "--target", "c", "--name", "tool"),
+    ),
+    "app-console": (
+        lambda root, tmp, base: None,
+        ("app", "--object", "a", "--target", "console", "--name", "tool"),
+    ),
+    "table-after-property": (
+        lambda root, tmp, base: _append(
+            root, "native/tests/test_a_symbols.c", "/* mine */\n"
+        ),
+        ("property", "a", "gain2", "--type", "double"),
+    ),
+    "app-console-remove": (
+        lambda root, tmp, base: _ok(
+            root,
+            "app",
+            "--object",
+            "a",
+            "--target",
+            "console",
+            "--name",
+            "tool",
+        ),  # fmt: skip
+        ("remove", "app", "tool", "--force"),
+    ),
+    "config-version": (
+        lambda root, tmp, base: None,
+        ("config", "version", "0.2.0"),
+    ),
+    "ci-force": (
+        lambda root, tmp, base: (
+            _ok(root, "ci"),
+            _append(root, ".github/workflows/ci.yml", "# mine\n"),
+        ),
+        ("ci", "--force"),
+    ),
+    "make-backend-object": (
+        lambda root, tmp, base: (
+            _edit(root, lambda c: c["project"].__setitem__("build", "make")),
+            _ok(root, "apply"),
+        ),
+        ("object", "s"),
+    ),
+    "tests-init-object": (
+        lambda root, tmp, base: _append(
+            root, "src/p/tests/__init__.py", "# mine\n"
+        ),
+        ("object", "s"),
+    ),
     "install-block": (
         lambda root, tmp, base: _drop_lines(
             root, "CMakeLists.txt", "include(CMakePackageConfigHelpers)"
@@ -379,7 +455,36 @@ def test_every_writer_keeps_an_allowed_file(base, tmp_path, name):
         for k in before
         if k in after
         and after[k] != before[k]
-        and not k.endswith(".toml")
+        and not _is_manifest(k)
         and not k.endswith(SACRED)
     )
     assert not changed, (changed, out)
+
+
+STALE = (
+    Path(__file__).resolve().parent.parent
+    / "src"
+    / "just_makeit"
+    / "examples"
+    / "stale_project"
+    / "tree"
+)
+
+
+@pytest.mark.parametrize("allowed", [False, True], ids=["control", "allowed"])
+def test_adopt_keeps_an_allowed_root_cmakelists(tmp_path, allowed):
+    """`jm adopt --packaging` hands an old install section to jm (gh-1589);
+    on a root CMakeLists `status_allow` names it keeps the author's. The
+    control proves adopt writes it otherwise."""
+    root = tmp_path / "stale"
+    shutil.copytree(STALE, root)
+    if allowed:
+        _allow(root, ["CMakeLists.txt"])
+    before = (root / "CMakeLists.txt").read_bytes()
+    out = _ok(root, "adopt", "--packaging")
+    after = (root / "CMakeLists.txt").read_bytes()
+    if allowed:
+        assert after == before, out
+        assert f"keep    {root / 'CMakeLists.txt'}" in out, out
+    else:
+        assert after != before, out

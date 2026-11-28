@@ -739,6 +739,11 @@ def adopt_packaging(
                 print(f"      would drop: {ln}")
         elif check:
             print(f"  would adopt         {v.path} ({label})")
+        elif not C.may_write_module_file(cfg, None, root, root / v.path):
+            # gh-2906: a file `status_allow` names is the author's.
+            from ._object import kept
+
+            kept(root / v.path)
         else:
             _textio.write_text(root / v.path, v.render)
             print(f"  adopted             {v.path} ({label})")
