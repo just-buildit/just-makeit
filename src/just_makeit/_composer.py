@@ -27,6 +27,7 @@ from typing import NamedTuple
 
 from . import _coerce
 from . import _inflight
+from . import _outbuf
 from . import _config as C
 from . import _modplatforms
 from ._builtins import require_scope_names
@@ -3848,6 +3849,16 @@ static PyGetSetDef {tname}_getset[] = {{
     # source declares a composed generator. Each lazily builds the generator via
     # the project's straight-C bridge_fn, then delegates; the handle is cached on
     # the instance (freed in dealloc).
+    # gh-2908: a hand-written method may name this type too, so the table
+    # is written for a generating source or for a row naming it.
+    extra_rows = _extra_method_rows(cfg, module, tname)
+
+    def _table(rows: str) -> str:
+        return (
+            f"\nstatic PyMethodDef {tname}_methods[] = {{\n"
+            f"{rows}{extra_rows}    {{NULL, NULL, 0, NULL}}\n}};\n"
+        )
+
     tp_methods_slot = ""
     if gen:
         out_t = gen["output_type"]
@@ -3859,7 +3870,8 @@ static PyGetSetDef {tname}_getset[] = {{
             for k in ("enum_tables", "extra_methods_c")
             if dlg.get(k)
         )
-        parts.append(f"""/* Lazily build the composed generator from this source's config. */
+        parts.append(
+            f"""/* Lazily build the composed generator from this source's config. */
 static int
 {tname}_ensure_gen({obj} *self)
 {{
@@ -3908,12 +3920,15 @@ static PyObject *
         {gen["reset_fn"]}(self->_gen);
     Py_RETURN_NONE;
 }}
-{dlg_c}
-static PyMethodDef {tname}_methods[] = {{
-{_source_gen_method_rows(tname, gen)}
-{dlg.get("extra_methods_pymethoddef", "")}    {{NULL, NULL, 0, NULL}}
-}};
-""")
+{dlg_c}"""
+            + _table(
+                f"{_source_gen_method_rows(tname, gen)}\n"
+                f"{dlg.get('extra_methods_pymethoddef', '')}"
+            )
+        )
+    elif extra_rows:
+        parts.append(_table(""))
+    if gen or extra_rows:
         tp_methods_slot = f"\n    .tp_methods   = {tname}_methods,"
 
     parts.append(f"""static PyTypeObject {type_obj} = {{
@@ -3965,6 +3980,33 @@ _factory_{fac}(PyObject *mod, PyObject *args, PyObject *kwds)
     # gh-1863: every caller -- a bytes field's init and setter, a host
     # coercer's hand-off -- is in this text, so it decides.
     return _drop_uncalled("\n".join(parts), attach_bytes_c, "_attach_bytes")
+
+
+def factory_errors(cfg: dict) -> "list[str]":
+    """Composer factories with no discriminant to preset.
+
+    gh-2908. A factory sets ``[module.X.oo] discriminant`` to its own name,
+    so without one jm wrote the module table's row for a function it never
+    defined and the extension did not compile (``'_factory_a' undeclared``).
+
+    >>> factory_errors({"module": {"m": {"kind": "composer",
+    ...     "oo": {"factories": ["tone"]}}}})[0][:56]
+    '[module.m.oo] declares factories but no discriminant: a '
+    >>> factory_errors({"module": {"m": {"kind": "composer"}}})
+    []
+    """
+    errors = []
+    for mod in C.modules(cfg):
+        if not C.is_composer_module(cfg, mod):
+            continue
+        oo = C.composer_oo(cfg, mod)
+        if oo.get("factories") and not oo.get("discriminant"):
+            errors.append(
+                f"[module.{mod}.oo] declares factories but no discriminant:"
+                " a factory presets the source field `discriminant` names"
+                " to its own name. Name that field, or drop factories."
+            )
+    return errors
 
 
 def factory_method_rows(cfg: dict, module: str) -> list[str]:
@@ -4606,7 +4648,7 @@ static PyMethodDef {tname}_methods[] = {{
     {{"sum", (PyCFunction)(void (*)(void)){tname}_sum,
      METH_VARARGS | METH_KEYWORDS | METH_CLASS,
      {_ml_doc_c(cfg, module, f"{tname}.sum", f"sum(*sources, **segment_fields) -> {tname}")}}},
-{add_row}    {{NULL, NULL, 0, NULL}}
+{add_row}{_extra_method_rows(cfg, module, tname)}    {{NULL, NULL, 0, NULL}}
 }};
 """)
 
@@ -4737,7 +4779,7 @@ static PyGetSetDef {tname}_getset[] = {{
 static PyMethodDef {tname}_methods[] = {{
     {{"add", (PyCFunction){tname}_add, METH_VARARGS,
      {_ml_doc_c(cfg, module, f"{tname}.add", f"add(*segments) -> {tname}")}}},
-    {{NULL, NULL, 0, NULL}}
+{_extra_method_rows(cfg, module, tname)}    {{NULL, NULL, 0, NULL}}
 }};
 
 static PyTypeObject {type_obj} = {{
@@ -5058,17 +5100,23 @@ def members(
 ) -> "list[tuple[str, str, str | None, str | None]]":
     """Every C function and Python member a composer module derives.
 
-    gh-2838. ``(type, what, C function, Python member)`` per member, over
+    gh-2838. ``(type, what, C name, Python member)`` per member, over
     the four types a composer publishes (the composer, its source, segment
-    and timeline). The one place a row's name becomes a function
+    and timeline) and the module itself (``"the module"``: the types and
+    the factories). The one place a row's name becomes a C name
     (``<Composer>_<serializer>``, ``<Source>_get_<field>`` /
-    ``_set_<field>``, ``<Segment>_flat_<field>``, a setting's
-    ``<Composer>_get_<name>``) beside what jm writes for each type itself,
-    each gated as its renderer gates it: ``stream``, ``to_dict``, the JSON
-    faces, the published capsule, the source's generator methods, the
-    segment's ``add`` and the timeline type. *what* names the row for a
-    message; the C function or the Python member is ``None`` where there is
-    none (an ``extra_methods`` row's function is the author's).
+    ``_set_<field>`` / ``_read_<field>`` / ``_replace_<field>``,
+    ``<Source>_gen_<delegated>``, ``<Segment>_flat_<field>``,
+    ``_attach_<field>``, ``_factory_<name>``) beside what jm writes for
+    each type itself, tables included, each gated as its renderer gates it.
+    *what* names the row for a message; the C name or the Python member is
+    ``None`` where there is none (an ``extra_methods`` row's function is
+    the author's). It names members and validates nothing.
+
+    gh-2908: ``tests/test_gh2838_member_collisions.py`` requires this to be
+    exactly what the render defines, over fixtures that between them run
+    every line of this function, so a gate added here fails until a fixture
+    turns it on.
 
     A Python member is a collision only inside one type: a method and a
     getset of a type share its dict, so the second silently replaces the
@@ -5077,7 +5125,8 @@ def members(
     >>> cfg = {"module": {"m": {"kind": "composer",
     ...     "oo": {"composer_type_name": "Mix"},
     ...     "serializers": [{"name": "to_meta"}]}}}
-    >>> [(m[1], m[2]) for m in members(cfg, "m") if m[0] == "Mix"][-1]
+    >>> [(m[1], m[2]) for m in members(cfg, "m")
+    ...  if m[1].startswith("serializer")][-1]
     ("serializer 'to_meta'", 'Mix_to_meta')
     """
     from ._csym import property_getter, property_setter
@@ -5094,6 +5143,9 @@ def members(
     def fn(t: str, what: str, c: "str | None", py: "str | None") -> None:
         out.append((t, what, c, py))
 
+    def own(t: str, suffix: str, what: "str | None" = None) -> None:
+        fn(t, what or f"the generated {suffix}", f"{t}_{suffix}", None)
+
     def method(t: str, name: str, what: "str | None" = None) -> None:
         fn(t, what or f"the generated {name}()", f"{t}_{name}", name)
 
@@ -5102,7 +5154,14 @@ def members(
         if writable:
             fn(t, what, property_setter(t, name), None)
 
+    # The module: every type is an attribute of it.
+    for t in (stname, gname, tl, cname):
+        if t:
+            fn("the module", f"the generated {t} type", None, t)
+
     # The composer type.
+    own(cname, "getset", "the getset table")
+    own(cname, "methods", "the method table")
     fn(cname, "the generated tp_init", f"{cname}_init", None)
     fn(cname, "the generated tp_new", f"{cname}_new", None)
     fn(cname, "the generated tp_dealloc", f"{cname}_dealloc", None)
@@ -5138,9 +5197,28 @@ def members(
     # properties, and the generator's methods when it generates.
     fn(stname, "the generated tp_init", f"{stname}_init", None)
     fn(stname, "the generated tp_dealloc", f"{stname}_dealloc", None)
+    own(stname, "getset", "the getset table")
+    # `_attach_bytes` is the one coercer every `bytes` field shares; a
+    # complex or owned-pointer field gets `_attach_<name>` of its own, so
+    # one of those named `bytes` defines it twice.
+    shared_attach = False
     for f in src.get("fields") or []:
-        if isinstance(f, dict):
-            prop(stname, f.get("name"), f"source field '{f.get('name')}'")
+        if not isinstance(f, dict):
+            continue
+        n = f.get("name")
+        what = f"source field '{n}'"
+        prop(stname, n, what)
+        own_attach = truthy(f.get("complex")) or _field_is_owned_ptr(f)
+        if own_attach:
+            fn(stname, what, f"_attach_{n}", None)
+        if own_attach or truthy(f.get("bytes")):
+            own(stname, f"replace_{n}", what)
+        if f.get("get_fn"):
+            own(stname, f"read_{n}", what)
+        if truthy(f.get("bytes")) or (own_attach and n == "bytes"):
+            shared_attach = True
+    if shared_attach:
+        fn(stname, "the shared bytes coercer", "_attach_bytes", None)
     prop(stname, "fs", "the generated fs")
     stored = {f.get("name") for f in src.get("fields") or []}
     for c in src.get("computed") or []:
@@ -5155,14 +5233,46 @@ def members(
     # The standalone-generation methods, present when the source declares a
     # generator. `_source_generates` validates it at render; naming the
     # members must not, so this asks only whether the table is declared.
-    if src.get("generates"):
+    extras = [r for r in extra_methods(cfg, module) if isinstance(r, dict)]
+    home = _default_extra_type(cfg, module)
+    g = src.get("generates")
+    if g or any(r.get("type") == stname for r in extras):
+        own(stname, "methods", "the method table")
+    if g:
+        own(stname, "ensure_gen")
         for name in SOURCE_GEN_NAMES:
             method(stname, name)
+        # gh-2259: the generator's methods the source delegates, and the
+        # `<name>_max_out` that comes with one that has it.
+        names = g.get("methods") if isinstance(g, dict) else None
+        declared = (
+            {
+                m.get("name"): m
+                for m in C.methods(cfg, str(g.get("generator")))
+                if isinstance(m, dict)
+            }
+            if isinstance(names, list)
+            else {}
+        )
+        for n in names if isinstance(names, list) else []:
+            if not isinstance(n, str):
+                continue
+            what = f"delegated method '{n}'"
+            fn(stname, what, f"{stname}_gen_{n}", n)
+            if _outbuf.has_max_out(declared.get(n) or {}):
+                fn(
+                    stname,
+                    what,
+                    f"{stname}_gen_{n}_max_out",
+                    f"{n}_max_out",
+                )
 
     # The segment type.
     fn(gname, "the generated tp_init", f"{gname}_init", None)
     fn(gname, "the generated tp_new", f"{gname}_new", None)
     fn(gname, "the generated tp_dealloc", f"{gname}_dealloc", None)
+    own(gname, "getset", "the getset table")
+    own(gname, "methods", "the method table")
     prop(gname, "sources", "the generated sources", writable=False)
     method(gname, "sum")
     if tl:
@@ -5182,17 +5292,24 @@ def members(
     if tl:
         fn(tl, "the generated tp_init", f"{tl}_init", None)
         fn(tl, "the generated tp_dealloc", f"{tl}_dealloc", None)
+        fn(tl, "the generated tp_new", f"{tl}_new", None)
+        own(tl, "getset", "the getset table")
+        own(tl, "methods", "the method table")
+        own(tl, "as_mapping", "the mapping table")
         method(tl, "add")
         prop(tl, "segments", "the generated segments", writable=False)
         for name in ("iter", "length", "subscript"):
             fn(tl, f"the generated {name}", f"{tl}_{name}", None)
 
     # Hand-written methods: the function is the author's, the row is jm's.
-    home = _default_extra_type(cfg, module)
-    for r in extra_methods(cfg, module):
-        if isinstance(r, dict):
-            n = r.get("name")
-            fn(r.get("type") or home, f"extra method '{n}'", None, n)
+    for r in extras:
+        n = r.get("name")
+        fn(r.get("type") or home, f"extra method '{n}'", None, n)
+
+    # The source factories: module functions presetting the discriminant.
+    for fac in oo.get("factories") or []:
+        if isinstance(fac, str):
+            fn("the module", f"factory '{fac}'", f"_factory_{fac}", fac)
     return out
 
 
@@ -7552,6 +7669,20 @@ def render_pyi(cfg: dict, module: str) -> str:
     # whenever a timeline exists — not only for the composer's stream().
     typing_imports = "Any, Iterator" if (has_stream or tl_t) else "Any"
 
+    def _extra_members(type_name: str) -> "list[str]":
+        # gh-1190: a declared hand-written method needs a stub too, or a
+        # type checker rejects the call that works. `args` and `returns`
+        # are raw Python -- jm does not know the shape, so derives none.
+        # gh-1997: `_extramethods.pyi_member`, the one stub emitter an
+        # ordinary object's rows share. gh-2908: on the class the row
+        # names, as the method table is.
+        return [
+            line
+            for row in extra_methods(cfg, module)
+            if (row.get("type") or cname) == type_name
+            for line in _extramethods.pyi_member(row)
+        ]
+
     # gh-2283: one definition per docstring, which the binding reads too.
     type_docs = type_doc_lines(cfg, module)
     docs = member_doc_lines(cfg, module)
@@ -7654,6 +7785,7 @@ def render_pyi(cfg: dict, module: str) -> str:
             ]
         else:
             lines.append(f"    {c['name']}: {pytype}")
+    lines += _extra_members(src_t)
     lines += ["", "@disjoint_base", f"class {seg_t}:"]
     lines.extend(type_docs[seg_t])
     lines += [
@@ -7672,6 +7804,7 @@ def render_pyi(cfg: dict, module: str) -> str:
         "    @classmethod",
         f"    def sum(cls, *sources: {src_t}, {seg_scalar_sig}) -> {seg_t}:",
         *docs[f"{seg_t}.sum"],
+        *_extra_members(seg_t),
     ]
     if tl_t:
         lines += [
@@ -7690,6 +7823,7 @@ def render_pyi(cfg: dict, module: str) -> str:
             # gh-560: `/` — a tp_as_sequence slot takes its index positionally
             # and cannot be called by keyword, so the stub must say so.
             f"    def __getitem__(self, i: int, /) -> {seg_t}: ...",
+            *_extra_members(tl_t),
         ]
     seg_or_tl = (
         f"{seg_t} | {tl_t} | list[{seg_t}] | None"
@@ -7744,16 +7878,7 @@ def render_pyi(cfg: dict, module: str) -> str:
         + ") -> NDArray[np.complex64]:",
         *docs[f"{cname}.compose"],
     ]
-    # gh-1190: a declared hand-written method needs a stub too, or a type
-    # checker rejects the call that works. `args` and `returns` are raw Python
-    # — the whole point of the escape hatch is that jm does not know the
-    # shape, so it does not try to derive one.
-    # gh-1997: the member through `_extramethods.pyi_member`, the one stub
-    # emitter an ordinary object's `[[<obj>.extra_methods]]` shares.
-    for _em in extra_methods(cfg, module):
-        if (_em.get("type") or cname) != cname:
-            continue
-        lines.extend(_extramethods.pyi_member(_em))
+    lines += _extra_members(cname)
     if truthy(C.composer_stream(cfg, module).get("stream")):
         rt_arg = (
             ", realtime: float = ..." if realtime_clock(cfg, module) else ""
