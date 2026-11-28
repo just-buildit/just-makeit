@@ -69,7 +69,8 @@ from . import _record
 from . import _render as _R
 from ._docstring import class_import_path as _class_import_path
 from ._docstring import docstring_lines, docstring_literal
-from ._context._state import _unseedable_required
+from ._context._state import _unseedable_required, skip_reason
+from ._pyfmt import str_assign_lines
 from . import _textio
 from . import _types as T
 from . import _incpath as INC
@@ -411,12 +412,12 @@ def render(
             lines[-1:] = [f"_ELEM_DTYPE = {expr}", "", ""]
         break
     if _unseeded:
-        names = ", ".join(_unseeded)
+        # gh-2563: the reason every skipping face gives, in the layout
+        # that fits the column target however long the names are.
+        reason = skip_reason(", ".join(_unseeded), "these checks")
         lines[-1:] = [
-            "pytestmark = pytest.mark.skip(",
-            f'    "required constructor parameter(s) {names} have no "',
-            '    "default; seed valid arguments to enable these checks"',
-            ")",
+            *str_assign_lines("", "_jm_reason", reason).split("\n"),
+            "pytestmark = pytest.mark.skip(reason=_jm_reason)",
             "",
             "",
         ]

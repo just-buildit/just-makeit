@@ -97,6 +97,16 @@ _LONG_NAMES = [
     f"object {_LONG}_n --no-step --state gain_value_of_the_stage_in_decibels:double:1.0",
 ]
 
+#: gh-2563: two required init params with names long enough to put the
+#: skip reason, the probe's seeded call and its comment past 79 columns.
+_SKIP_LONG = (
+    "object a_long_component_name_for_the_probe"
+    " --init-param number_of_taps_in_the_filter_bank:size_t:required"
+    " --init-param sample_rate_of_the_input_stream:double:required"
+)
+#: A capsule init param: no seed at all, so the skip is unconditional.
+_SKIP_CAPSULE = "object g --init-param 'clk:void *:capsule:p.clock'"
+
 #: Each shape: the CLI calls after ``jm new p``, one command per string. A
 #: first call spelled ``new ...`` replaces the default ``new p``.
 SHAPES: "dict[str, list[str]]" = {
@@ -259,6 +269,27 @@ SHAPES: "dict[str, list[str]]" = {
     "app_console_generator": [
         "object s --arg-type void --return-type float",
         "app --target console --object s --name gen",
+    ],
+    # gh-2563: every face of the skip a required, unseedable init param
+    # puts in the generated tests -- the runtime probe (a zero-seedable
+    # param) and the unconditional skip (a capsule, which has no seed), on
+    # the unittest and the pytest face, at names long enough to wrap the
+    # reason, the probe's call and its comment; and the element contract's
+    # skip (gh-1404), over the same constructor.
+    "skip_probe": [
+        "object g --init-param capacity:size_t:required"
+        " --arg-type float --return-type float",
+    ],
+    "skip_probe_long": [_SKIP_LONG],
+    "skip_probe_pytest": ["new p --pytest", _SKIP_LONG],
+    "skip_seedless": [_SKIP_CAPSULE],
+    "skip_seedless_pytest": ["new p --pytest", _SKIP_CAPSULE],
+    "skip_contract": [
+        "object ring --init-param capacity:size_t:required",
+        "record ring sample --type 'float _Complex'",
+        "method ring write --arg-type 'sample[]' --return-type bool",
+        "method ring wait --arg-type void --return-type sample --borrow"
+        " --param n:size_t",
     ],
     # gh-2577: a multi-command app, both Python faces, one command and two.
     "app_commands": [
