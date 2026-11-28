@@ -612,7 +612,16 @@ def sync(root: Path, cfg: dict, comp: str, pkg: str) -> None:
     """
     out = file_for(root, cfg, comp, C.module_of(cfg, comp))
     existed = out.exists()
-    if not write(root, cfg, comp, pkg):
+    # gh-2906: through the one write guard, as `apply` writes it; a kept
+    # file is announced by the guard, so nothing is printed here for it.
+    from ._apply import held_writes
+
+    changed = held_writes(
+        cfg, root, [out], True,
+        lambda: write(root, cfg, comp, pkg),
+        module=C.module_of(cfg, comp),
+    )  # fmt: skip
+    if not changed and not (existed and not out.exists()):
         return
     if not out.exists():
         verb = "remove"

@@ -3864,13 +3864,13 @@ def _regenerate_module_now(
     from . import _linkcheck
 
     for _obj in C.module_objects(cfg, module):
-        _linkcheck.write(root, cfg, _obj)
+        _linkcheck.write_held(root, cfg, _obj)
         _invariants.sync(root, cfg, _obj, pkg)
     # gh-2516: a parent's link-check table reads every fragment calling its
     # core, and this module's views over another module's object are among
     # them -- written just now, after the parent's module wrote its table.
     for _obj in C.view_parents(cfg, module):
-        _linkcheck.write(root, cfg, _obj)
+        _linkcheck.write_held(root, cfg, _obj)
 
 
 class _Item(NamedTuple):
@@ -5098,19 +5098,27 @@ def run(
     # -- not a tidiness point, the project does not build. This path wired it
     # unconditionally, so `--header-only --module X` produced a tree that
     # cmake refuses outright.
-    _splice_cmake_component(
-        root,
-        pkg,
-        comp,
-        _dep_core_libs(depends_on) + ([] if header_only else [f"{comp}_core"]),
-        owner=cfg,
-    )
+    # gh-2906: the root CMakeLists and the umbrella through the one write
+    # guard, as `apply` writes them.
+    from ._apply import holding
+
+    with holding(cfg, root, [root / "CMakeLists.txt"]):
+        _splice_cmake_component(
+            root,
+            pkg,
+            comp,
+            _dep_core_libs(depends_on)
+            + ([] if header_only else [f"{comp}_core"]),
+            owner=cfg,
+        )
 
     # Umbrella header
     umbrella = INC.path(root, f"{pkg}.h")
     from ._init import insert_umbrella_include
 
-    if insert_umbrella_include(root, comp):
+    with holding(cfg, root, [umbrella]) as _h:
+        insert_umbrella_include(root, comp)
+    if _h.changed:
         print(f"  update  {umbrella}")
 
     if variable_output:

@@ -1141,10 +1141,11 @@ def settle_aggregate_order(root: "Path") -> "list[Path]":
             temp_root = Path(tmp) / C.project_name(cfg)
             _apply.replay_project(cfg, temp_root, root)
             temp_cmake = temp_root / "CMakeLists.txt"
-            if temp_cmake.is_file() and _apply._splice_cmake_components(
-                cmake, temp_cmake, cfg
-            ):
-                changed.append(cmake)
+            # gh-2906: through the one write guard, as `apply` splices it.
+            if temp_cmake.is_file():
+                with _apply.holding(cfg, root, [cmake]) as _h:
+                    _apply._splice_cmake_components(cmake, temp_cmake, cfg)
+                changed += _h.changed
     for path, order in (
         (INC.path(root, f"{C.project_name(cfg)}.h"), order_umbrella_includes),
     ):
@@ -1152,9 +1153,15 @@ def settle_aggregate_order(root: "Path") -> "list[Path]":
             continue
         text = path.read_text(encoding="utf-8")
         new = order(text, cfg)
-        if new != text:
-            _textio.write_text(path, new)
-            changed.append(path)
+        if new == text:
+            continue
+        if not C.may_write_module_file(cfg, None, root, path):
+            from ._object import kept
+
+            kept(path)
+            continue
+        _textio.write_text(path, new)
+        changed.append(path)
     return changed
 
 
@@ -2014,7 +2021,7 @@ def run(
     # writers refresh it once the calls are known.
     from . import _linkcheck
 
-    _linkcheck.write(root, cfg, comp)
+    _linkcheck.write_held(root, cfg, comp)
     # gh-934: the shared assertion harness, written once per project like
     # jm_bench.h beside the benchmarks. Create-only -- `apply` never rewrites
     # it, so a project may extend it.
@@ -2037,12 +2044,16 @@ def run(
         # In jm's form from the first write: a long name wraps (gh-2514).
         _write(init_py, wrap_all(sort_reexports(r(init_py_tmpl), {comp})))
     else:
-        _splice_init_py(
-            init_py,
-            comp,
-            ctx["Component"],
-            [c for c in C.components(cfg) if not C.module_of(cfg, c)],
-        )
+        # gh-2906: through the one write guard, as `apply` merges it.
+        from ._apply import holding
+
+        with holding(cfg, root, [init_py]):
+            _splice_init_py(
+                init_py,
+                comp,
+                ctx["Component"],
+                [c for c in C.components(cfg) if not C.module_of(cfg, c)],
+            )
 
     _write(root / "src" / pkg / f"{comp}.pyi", R.render_component_pyi(ctx))
     _write(
@@ -2182,7 +2193,11 @@ def run(
         # that manifest has no *comp* to place -- the include went to the
         # bottom and the block to the top, so a split layout (fragments load
         # sorted) got the order the commands ran in, which `apply` rewrote.
-        if insert_umbrella_include(root, comp):
+        from ._apply import holding
+
+        with holding(cfg, root, [umbrella]) as _h:
+            insert_umbrella_include(root, comp)
+        if _h.changed:
             print(f"  update  {umbrella}")
         # The add_subdirectory + target_sources, in the `# ── Components`
         # section -- the same writer `_object.run` uses, so a project built
@@ -2195,14 +2210,15 @@ def run(
         # not build at all. `_libwiring`'s detector already reaches the same
         # answer from the tree (it matches `add_library(... OBJECT`); this is
         # the creation-time half, which emits rather than detects.
-        splice_cmake_component(
-            root,
-            pkg,
-            comp,
-            dep_core_libs(depends_on)
-            + ([] if header_only else [f"{comp}_core"]),
-            owner=cfg,
-        )
+        with holding(cfg, root, [root / "CMakeLists.txt"]):
+            splice_cmake_component(
+                root,
+                pkg,
+                comp,
+                dep_core_libs(depends_on)
+                + ([] if header_only else [f"{comp}_core"]),
+                owner=cfg,
+            )
 
     print()
     if _hint:
