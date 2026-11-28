@@ -94,6 +94,31 @@ from . import _incpath as INC
 from ._apply import _SKIP_DIRS
 from ._report import Refusal
 
+#: The headings `--check` prints that its exit code does NOT carry (gh-2810):
+#: each says "not counted" / "not drift" where it prints, and none is in
+#: `drift_count`. A downstream gate (gh-1443's Gate A) records the headings
+#: of a failing `--check`; without this it recorded one of these only while
+#: some other heading failed, so fixing that one made the line "no longer
+#: happen" though the heading still printed. A heading absent here is taken
+#: to carry the exit, which is the safe reading: it is recorded, and a
+#: wrongly-absent advisory one costs a ratchet line, not a hidden failure.
+ADVISORY_SECTIONS = frozenset(
+    {
+        "ALLOWED",
+        "STALE ALLOW",
+        "OUTDATED",
+        "LINE ENDINGS",
+        "ROOT CMAKE",
+        "CI PYTHONS",
+        "PACKAGING",
+        "PKG-CONFIG",
+        "SHARED CORES",
+        "EXAMPLE",
+        "SILENT",
+        "ADVICE",
+    }
+)
+
 # Directories/files never copied into the scratch tree (build artefacts,
 # VCS, caches) — not manifest-owned, and copying them only slows status.
 _COPY_IGNORE_NAMES = shutil.ignore_patterns(
