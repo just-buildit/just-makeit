@@ -150,15 +150,16 @@ text-encoding-check: ## Fail on text file I/O with no explicit encoding=
 	@python3 scripts/check_text_encoding.py \
 	    $(addprefix --exclude ,$(filter %.py,$(VENDORED_FILES)))
 
-# ADVISORY, and hung off `lint` so it is seen on every PR without gating one.
-# The pin drifts because doppler published, not because of the change being
-# linted -- measured 2026-08-30, five doppler releases in thirty days -- so a
-# hard gate here would redden this repo weekly over someone else's cadence.
-# That is the `standard-check` shape, and this repo already knows what it
-# costs. What actually protects the example is `test_example[nco_tone]`.
+# A RATCHET (gh-2920), hung off `lint`: it fails once the pin lags doppler's
+# latest by more than MAX_LAG minor releases (scripts/check_doppler_pin.py,
+# the one source). Not equality: the pin drifts because doppler published,
+# not because of the change being linted -- measured 2026-08-30, five doppler
+# releases in thirty days -- so `pin == latest` would redden this repo weekly
+# over someone else's cadence, the `standard-check` shape. Advisory, it sat
+# 29 releases behind while saying so. Offline it reports and passes.
 lint: doppler-pin-check
 
-doppler-pin-check: ## Report when the nco_tone doppler pin lags latest (advisory)
+doppler-pin-check: ## Fail when the nco_tone doppler pin lags latest past MAX_LAG
 	@python3 scripts/check_doppler_pin.py
 
 # gh-978: hung off `coverage-gate` rather than `lint`, because that is the
