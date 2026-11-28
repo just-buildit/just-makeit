@@ -1070,16 +1070,19 @@ def members(
 
     >>> cfg = {"module": {"h": {"kind": "handle", "type_name": "Ring",
     ...     "methods": [{"name": "pop"}]}}}
-    >>> [m[:3] for m in members(cfg, "h")][1:3]
+    >>> [m[:3] for m in members(cfg, "h")][2:4]
     [("method 'pop'", 'Ring_pop', 'pop'), ('the generated close()', 'Ring_close', 'close')]
     """
     from ._csym import property_getter, property_setter
 
     tname = C.handle_type_name(cfg, module)
     leaf = C.module_paths(module).leaf
-    # gh-2908: the type is a module attribute, as each factory is.
+    # gh-2908: the type is its struct, its type object and a module
+    # attribute, as each factory is one.
+    what = f"the generated {tname} type"
     out: "list[tuple[str, str | None, str | None, str]]" = [
-        (f"the generated {tname} type", None, tname, "module")
+        (what, f"{tname}Object", None, "type"),
+        (what, f"{tname}Type", tname, "module"),
     ]
     for m in C.handle_methods(cfg, module):
         if isinstance(m, dict):
