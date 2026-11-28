@@ -1,20 +1,17 @@
-"""The nco_tone doppler pin, and the advisory that reports when it lags.
+"""The nco_tone doppler pin, and the ratchet that holds it near latest.
 
-`_DOPPLER_VERSION` is what a local run downloads; CI's `examples` job downloads
-doppler's *latest* release instead, deliberately. The two paths agree only
-while the pin tracks the latest release.
+`_DOPPLER_VERSION` is what a local run downloads when the release list cannot
+be reached; CI's `examples` job downloads doppler's *latest* release instead,
+deliberately. The two paths agree only while the pin tracks the latest
+release.
 
-**Why the currency report is advisory rather than a gate**, pinned here so the
-reasoning is not lost the next time someone wants to give it teeth: the pin
-drifts because a different repository published, not because of anything in
-the change being linted. Measured 2026-08-30 — doppler shipped five releases
-in thirty days — so a hard gate would redden this repo roughly weekly and block
-PRs with nothing to do with doppler. That is the `standard-check` shape, whose
-cost this repo already knows.
-
-What actually protects the example is `test_example[nco_tone]` building
-against the pin. The report is a sighting, not a guard, and the tests below
-assert exactly that: it must never return non-zero, in any of its three states.
+**A ratchet, not a currency gate (gh-2920).** The report was advisory, and
+the pin sat 29 minor releases behind while every `make lint` said BEHIND.
+Now it fails past `MAX_LAG` minor releases (`scripts/check_doppler_pin.py`,
+the one source, read by these tests), and still passes within it: the pin
+drifts because a different repository published, and equality would redden
+this repo about weekly (measured 2026-08-30: five doppler releases in thirty
+days). Offline it says "unknown" and passes; a pin it cannot find fails.
 
 **That hole is closed.** A local doppler install used to SHADOW the pin —
 `_find_doppler_prefix` scanned `/usr/local`, `/usr`, `~/.local/doppler`,
@@ -68,15 +65,36 @@ def test_the_pin_is_at_or_above_the_floor_the_example_needs():
     assert C._key(C.read_pin()) >= C._key("0.39.0")
 
 
-def test_behind_is_reported_but_does_not_fail(capsys, monkeypatch):
-    monkeypatch.setattr(C, "read_pin", lambda *a, **k: "0.30.0")
-    monkeypatch.setattr(C, "latest_release", lambda *a, **k: "0.45.0")
-    assert C.main() == 0, "the currency report must stay advisory"
+def _at(pin: str, latest: str, monkeypatch) -> None:
+    monkeypatch.setattr(C, "read_pin", lambda *a, **k: pin)
+    monkeypatch.setattr(C, "latest_release", lambda *a, **k: latest)
+
+
+def test_behind_within_the_lag_passes_and_says_so(capsys, monkeypatch):
+    """The headroom between bumps: doppler publishing does not redden an
+    unrelated PR until the pin is MAX_LAG minors behind."""
+    _at("0.30.0", f"0.{30 + C.MAX_LAG}.0", monkeypatch)
+    assert C.main() == 0
     out = capsys.readouterr().out
-    assert "BEHIND" in out
-    assert "0.30.0" in out and "0.45.0" in out
-    assert "advisory" in out
+    assert f"{C.MAX_LAG} minor release(s) behind" in out, out
     assert "_DOPPLER_VERSION" in out, "must name what to change"
+
+
+def test_behind_past_the_lag_fails_naming_the_bump(capsys, monkeypatch):
+    """The ratchet: one minor past MAX_LAG is red, naming what to bump to."""
+    latest = f"0.{30 + C.MAX_LAG + 1}.0"
+    _at("0.30.0", latest, monkeypatch)
+    assert C.main() == 1
+    out = capsys.readouterr().out
+    assert f"past MAX_LAG = {C.MAX_LAG}" in out, out
+    assert f"to {latest}" in out, out
+
+
+def test_a_major_release_behind_fails(capsys, monkeypatch):
+    """No count of minors measures a major release; it is always too far."""
+    _at("0.99.0", "1.0.0", monkeypatch)
+    assert C.main() == 1
+    assert "a major release behind" in capsys.readouterr().out
 
 
 def test_current_is_reported(capsys, monkeypatch):
@@ -108,11 +126,11 @@ def test_unreachable_network_says_so_rather_than_passing_silently(
     assert "unknown" in out and "0.45.0" in out
 
 
-def test_a_missing_pin_constant_is_announced(capsys, monkeypatch):
-    """If the constant is renamed the check loses its subject. Saying so beats
-    reporting a confident nothing."""
+def test_a_missing_pin_constant_fails(capsys, monkeypatch):
+    """If the constant is renamed the check loses its subject. Passing then
+    would be passing on nothing."""
     monkeypatch.setattr(C, "read_pin", lambda *a, **k: None)
-    assert C.main() == 0
+    assert C.main() == 1, "a gate that lost its subject must not pass"
     assert "no _DOPPLER_VERSION" in capsys.readouterr().out
 
 
