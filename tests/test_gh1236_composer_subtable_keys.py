@@ -145,9 +145,18 @@ _NESTED = sorted(
 )
 
 
-def _full(vocab: str) -> dict:
+#: The types a composer publishes are four, and each has its own name:
+#: the one `type_name` representative would name the segment and timeline
+#: for the source too, two types in one C file (gh-2838 refuses that).
+_OWN_TYPE_NAME = {"segment": "Segment", "timeline": "Timeline"}
+
+
+def _full(vocab: str, table: str = "") -> dict:
     """Every key *vocab* accepts, carrying its representative value."""
-    return {k: _REPRESENTATIVE[k] for k in sorted(KIND_KEYS[vocab])}
+    row = {k: _REPRESENTATIVE[k] for k in sorted(KIND_KEYS[vocab])}
+    if "type_name" in row and table in _OWN_TYPE_NAME:
+        row["type_name"] = _OWN_TYPE_NAME[table]
+    return row
 
 
 def _warnings(cfg: dict) -> str:
@@ -265,9 +274,9 @@ class TestEveryAcceptedKeySurvivesASave:
         self, tbl: str, vocab: str, tmp_path: pathlib.Path
     ) -> None:
         cfg = _cfg()
-        cfg["module"][MOD][tbl] = _full(vocab)
+        cfg["module"][MOD][tbl] = _full(vocab, tbl)
         back = _round_trip(tmp_path, cfg)[tbl]
-        lost = sorted(k for k in _full(vocab) if k not in back)
+        lost = sorted(k for k in _full(vocab, tbl) if k not in back)
         assert not lost, f"[module.X.{tbl}] keys dropped by C.save: {lost}"
 
     @pytest.mark.parametrize("outer,inner,vocab", _NESTED)
@@ -301,7 +310,7 @@ class TestEveryAcceptedKeySurvivesASave:
         key loss, which is the error rate gh-1229 measured the hard way."""
         cfg = _cfg()
         for tbl, vocab in _DICT_TABLES:
-            cfg["module"][MOD][tbl] = _full(vocab)
+            cfg["module"][MOD][tbl] = _full(vocab, tbl)
         _round_trip(tmp_path, cfg)
         assert "unknown" not in _warnings(cfg)
 
