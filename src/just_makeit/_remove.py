@@ -1067,6 +1067,8 @@ def _remove_method(
     force: bool,
     view_class: str = "",
 ) -> None:
+    # gh-2922: before any edit -- what dropping the member drops.
+    _before = _bound_before(root, cfg, obj)
     # gh-1591: the C names these messages point at.
     csym = CSYM.stem(cfg, obj)
     pkg = C.project_name(cfg)
@@ -1105,7 +1107,7 @@ def _remove_method(
     C.save(root, cfg)
     print(f"  update  {root / C.FILENAME}")
 
-    _regenerate_object_bindings(root, cfg, obj, pkg, name)
+    _regenerate_object_bindings(root, cfg, obj, pkg, _before)
     print()
     print(
         f"Done!  Method '{name}' removed."
@@ -1148,6 +1150,8 @@ def _remove_property(
     force: bool,
     view_class: str = "",
 ) -> None:
+    # gh-2922: before any edit -- what dropping the member drops.
+    _before = _bound_before(root, cfg, obj)
     # gh-1591: the C names these messages point at.
     csym = CSYM.stem(cfg, obj)
     pkg = C.project_name(cfg)
@@ -1178,7 +1182,7 @@ def _remove_property(
     C.save(root, cfg)
     print(f"  update  {root / C.FILENAME}")
 
-    _regenerate_object_bindings(root, cfg, obj, pkg, name)
+    _regenerate_object_bindings(root, cfg, obj, pkg, _before)
     print()
     # The C the property bound: its getter, and its setter only when it
     # was writable. A view's entry reusing a parent property's name
@@ -1225,6 +1229,8 @@ def _remove_warning(
     touched, and the condition field on the state struct is left alone — the
     component computes it, and it may well have other readers.
     """
+    # gh-2922: before any edit -- what dropping the member drops.
+    _before = _bound_before(root, cfg, obj)
     # gh-1591: the C names these messages point at.
     csym = CSYM.stem(cfg, obj)
     pkg = C.project_name(cfg)
@@ -1261,7 +1267,7 @@ def _remove_warning(
     print(f"  update  {root / C.FILENAME}")
 
     _regenerate_object_bindings(
-        root, cfg, obj, pkg, released_conditions=frozenset({name})
+        root, cfg, obj, pkg, _before, released_conditions=frozenset({name})
     )
     print()
     print(
@@ -1279,6 +1285,8 @@ def _remove_create_error(root: Path, cfg: dict, obj: str, force: bool) -> None:
     from gh-482 shows up here too. Removing it reverts the glue to the blanket
     ``MemoryError``, which is the pre-gh-482 behaviour rather than a new state.
     """
+    # gh-2922: before any edit -- what dropping the member drops.
+    _before = _bound_before(root, cfg, obj)
     # gh-1591: the C names these messages point at.
     csym = CSYM.stem(cfg, obj)
     pkg = C.project_name(cfg)
@@ -1328,7 +1336,7 @@ def _remove_create_error(root: Path, cfg: dict, obj: str, force: bool) -> None:
     C.save(root, cfg)
     print(f"  update  {root / C.FILENAME}")
 
-    _regenerate_object_bindings(root, cfg, obj, pkg)
+    _regenerate_object_bindings(root, cfg, obj, pkg, _before)
     print()
     print(
         f"Done!  create_error removed — {csym}_create() failures now report "
@@ -1348,6 +1356,8 @@ def _remove_view_create_error(
     view's own ``create_why`` then has nothing to raise through and is
     refused, as `_remove_create_error` refuses the parent's (gh-2552).
     """
+    # gh-2922: before any edit -- what dropping the member drops.
+    _before = _bound_before(root, cfg, obj)
     pkg = C.project_name(cfg)
     entry, where = _owner(cfg, obj, view_class)
     if "create_error" not in entry and "create_error_message" not in entry:
@@ -1383,7 +1393,7 @@ def _remove_view_create_error(
     C.save(root, cfg)
     print(f"  update  {root / C.FILENAME}")
 
-    _regenerate_object_bindings(root, cfg, obj, pkg)
+    _regenerate_object_bindings(root, cfg, obj, pkg, _before)
     print()
     print(
         f"Done!  create_error removed — '{view_class}' failures now report {then}."
@@ -1582,12 +1592,29 @@ def _remove_function_core_harness(
     _prune_native_dirs(root, cfg, cname)
 
 
+def _bound_before(root: Path, cfg: dict, obj: str) -> "dict[str, frozenset]":
+    """What *obj*'s module fragments bind before a remover edits *cfg*
+    (`_object.bound_members`), or nothing for a standalone object, whose
+    binding is glue rendered whole.
+
+    Every member remover asks this first, so what its edit dropped is the
+    exact set of names jm rendered for the member -- satellites like a
+    `<m>_max_out` included -- and never a name guessed from it (gh-2922).
+    """
+    module = C.component_module(cfg, obj)
+    if not module:
+        return {}
+    from ._object import bound_members
+
+    return bound_members(root, copy.deepcopy(cfg), module, C.project_name(cfg))
+
+
 def _regenerate_object_bindings(
     root: Path,
     cfg: dict,
     obj: str,
     pkg: str,
-    removed: str = "",
+    bound_before: "dict[str, frozenset] | None" = None,
     released_conditions: "frozenset[str]" = frozenset(),
 ) -> None:
     """Regenerate the glue after a member entry was dropped from the TOML.
@@ -1603,13 +1630,17 @@ def _regenerate_object_bindings(
     place for the user to delete — they are sacred, so removal never splices
     or re-renders them (the caller prints a 'delete by hand' note).
 
-    *removed* is the member name this command dropped, and for a module
-    object it is load-bearing (gh-770). The regeneration now carries a
-    binding the fresh render lacks, on the assumption it is hand-written —
-    and the member just removed from the manifest looks identical to one.
-    Naming it is what tells the two apart; without it, `jm remove --method`
-    would take the method out of the manifest and the `.pyi` and leave the
-    binding callable forever."""
+    *bound_before* is what the module's fragments bound before the edit
+    (`_bound_before`), and for a module object it is load-bearing (gh-770).
+    A fragment is the author's file, so a binding the fresh render lacks is
+    kept, on the assumption it is hand-written -- and the member just
+    removed from the manifest looks identical to one. What a fragment bound
+    before and does not now is exactly what this command dropped
+    (`_object.dropped_members`); naming those is what tells the two apart,
+    and only those. A name that merely starts with the member's is the
+    author's (gh-2922: `tune_report` beside `tune`)."""
+    from ._object import bound_members, dropped_members
+
     module = C.component_module(cfg, obj)
     # gh-1978: both branches rewrite the element contract (gh-1404) too.
     # Removing a pair's writer or reader ends it, and the writer then
@@ -1626,7 +1657,9 @@ def _regenerate_object_bindings(
             cfg,
             module,
             pkg,
-            frozenset([removed]) if removed else frozenset(),
+            dropped_members(
+                bound_before or {}, bound_members(root, cfg, module, pkg)
+            ),
             released_conditions,
         )
     else:

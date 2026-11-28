@@ -2645,8 +2645,8 @@ def _regenerate_module(
 ) -> None:
     """Regenerate a module's generated files, or defer under a replay.
 
-    *drop_members* names members this command has just removed from the
-    manifest. gh-770 carries a binding the fresh render lacks, on the
+    *drop_members* names the bindings this command's edit stopped
+    rendering, exactly (`dropped_members`, gh-2922). gh-770 carries a binding the fresh render lacks, on the
     assumption it is hand-written — and a member `jm remove` deleted looks
     exactly like one. Naming it here is what separates the two.
 
@@ -2679,14 +2679,23 @@ def _regenerate_module(
     # surface, so its module's binding, stub and link line change with it.
     # Empty unless a view names a module, so nothing else is re-rendered.
     # One level, not a closure: a host's own objects did not change.
+    #
+    # gh-2922: with the names this command dropped -- a view there binds the
+    # parent's members, and its fragment is kept like any other, so a row a
+    # removal took out would otherwise stay as if the author wrote it. They
+    # are exact names, so a host's own bindings are not touched.
     for host in C.view_host_modules(cfg, module):
         if _DEFERRED_REGEN is not None:
-            _DEFERRED_REGEN.setdefault(
-                (str(root), host),
-                (root, host, pkg, frozenset(), frozenset()),
+            _prev = _DEFERRED_REGEN.get((str(root), host))
+            _DEFERRED_REGEN[(str(root), host)] = (
+                root,
+                host,
+                pkg,
+                (_prev[3] if _prev else frozenset()) | drop_members,
+                _prev[4] if _prev else frozenset(),
             )
         else:
-            _regenerate_module_now(root, cfg, host, pkg)
+            _regenerate_module_now(root, cfg, host, pkg, drop_members)
 
 
 def _write_module_test_and_bench(
