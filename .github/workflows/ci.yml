@@ -1171,7 +1171,8 @@ jobs:
   # `always()`: ci-changes-wiring-check requires it of a job after the
   # aggregator, and without a status function GitHub ANDs in success(),
   # which is false on exactly the run this reports. Red means `CI passed`
-  # failed, which it does for any required job not succeeding.
+  # did not succeed: it failed, or was cancelled (a timeout, a superseding
+  # run, a manual cancel), which certifies nothing either (gh-2841).
   nightly-red:
     name: Report a red nightly
     needs: ci-passed
@@ -1179,7 +1180,7 @@ jobs:
     timeout-minutes: 5
     if: >-
       always() && github.event_name == 'schedule' &&
-      needs.ci-passed.result == 'failure'
+      needs.ci-passed.result != 'success'
     # The one job that may write issues; `actions: read` lists the run's
     # failed jobs for the report.
     permissions:
@@ -1193,6 +1194,7 @@ jobs:
         # in every step (GITHUB_EVENT_NAME, GITHUB_RUN_ID, GITHUB_SHA...).
         env:
           GH_TOKEN: ${{ github.token }}
+          CI_PASSED_RESULT: ${{ needs.ci-passed.result }}
         run: make -s ci-nightly-red
 
   trigger-mirror:

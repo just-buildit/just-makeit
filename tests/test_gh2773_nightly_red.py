@@ -156,6 +156,23 @@ def test_not_the_nightly_calls_no_gh(tmp_path: Path, event: str) -> None:
     assert "nothing to report" in r.stdout
 
 
+@pytest.mark.parametrize(
+    "result, phrase",
+    [
+        ("cancelled", "was cancelled, so it certified nothing"),
+        ("failure", "ended red"),
+    ],
+)
+def test_the_text_names_how_ci_passed_ended(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, result: str, phrase: str
+) -> None:
+    """A cancelled aggregator is reported, and said to be cancelled."""
+    monkeypatch.setenv("CI_PASSED_RESULT", result)
+    r, calls = _run(tmp_path, "schedule")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert phrase in calls[-1]["stdin"], calls
+
+
 def _ci_jobs() -> dict[str, Any]:
     wf = yaml.safe_load((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
     return wf["jobs"]
@@ -168,10 +185,13 @@ def test_the_job_follows_a_red_aggregator_on_the_nightly_only() -> None:
     cond = " ".join(job["if"].split())
     assert cond == (
         "always() && github.event_name == 'schedule' && "
-        "needs.ci-passed.result == 'failure'"
+        "needs.ci-passed.result != 'success'"
     )
     runs = [s.get("run", "") for s in job["steps"]]
     assert "make -s ci-nightly-red" in runs
+    # The report names how CI passed ended (gh-2841).
+    env = [s.get("env", {}) for s in job["steps"] if "run" in s][0]
+    assert env["CI_PASSED_RESULT"] == "${{ needs.ci-passed.result }}"
 
 
 def test_only_the_reporter_may_write_issues() -> None:
