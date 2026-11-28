@@ -488,11 +488,9 @@ _REFUSED = [
         "capsule module 'cmod' init_params: param 'w'",
         "'w' is a local the generated wrapper declares",
     ),
-    (
-        _composer_field("fs"),
-        "composer module 'wmod' source field: param 'fs'",
-        "'fs' is a local the generated wrapper declares",
-    ),
+    # (a source field named `fs`, the one local the source's constructor
+    # declares, is refused earlier: it is the generated `fs` member
+    # twice -- tests/test_gh2838_member_collisions.py.)
     (
         _composer_serializer_param("segs"),
         "composer module 'wmod' serializer 'to_meta': param 'segs'",
@@ -509,7 +507,6 @@ _REFUSED = [
         "handle-method-self",
         "handle-b-n_in",
         "capsule-w",
-        "composer-field-fs",
         "composer-serializer-segs",
     ],
 )

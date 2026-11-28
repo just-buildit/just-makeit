@@ -79,29 +79,7 @@ def _name_for(kind: str, cfg: dict, path: tuple) -> "tuple[str, str] | None":
     return tuple(hits[0].split(_SENTINEL, 1)) if hits else None  # type: ignore
 
 
-#: A composer publishes four types and writes a dozen members of its own
-#: (``execute``, ``compose``, the ``segments`` / ``repeat`` / ``continuous``
-#: getters, ``_capsule``, ...), several of them conditional on the module's
-#: keys. The table of them belongs beside the renderer, in
-#: ``_composer.py``, which another change holds; until it has one, the
-#: composer's serializers, settings and fields can still be named for a
-#: function the composer writes itself. strict: the day ``_composer`` grows
-#: ``member_collisions`` and ``_kind_duplicate_errors`` calls it, this
-#: XPASSes and the mark must go.
-_COMPOSER_PENDING = pytest.mark.xfail(
-    strict=True,
-    reason="gh-2838: the composer's own members are not tabled in"
-    " _composer.py yet (see the module comment above)",
-)
-
-
-@pytest.mark.parametrize(
-    "kind",
-    [
-        pytest.param(k, marks=_COMPOSER_PENDING) if k == "composer" else k
-        for k in sorted(_KINDS)
-    ],
-)
+@pytest.mark.parametrize("kind", sorted(_KINDS))
 def test_every_pair_of_members_deriving_one_function_is_refused(kind) -> None:
     _gen, _make, module = _KINDS[kind]
     base = _with_members(kind)
@@ -140,7 +118,7 @@ def test_every_pair_of_members_deriving_one_function_is_refused(kind) -> None:
         " members to the kind's collision check:\n  "
         + "\n  ".join(map(str, unchecked))
     )
-    if kind == "handle":
+    if kind in ("handle", "composer"):
         assert armed >= 4, f"{kind}: only {armed} pairs tried; not armed"
 
 
@@ -246,13 +224,48 @@ def test_an_extra_method_repeating_a_serializer_is_refused() -> None:
     cfg = _composer_extra(_row("draws"))
     name = cfg["module"]["wmod"]["serializers"][0]["name"]
     cfg["module"]["wmod"]["extra_methods"].append(_row(name))
-    errors = C.duplicate_name_errors(cfg)
-    assert len(errors) == 1 and f"'{name}' is declared twice" in errors[0]
+    assert C.duplicate_name_errors(cfg) == [
+        f"composer module 'wmod': serializer '{name}' and extra method"
+        f" '{name}' both define the member '{name}' of Composer; the second"
+        " silently replaces the first."
+    ]
+
+
+@pytest.mark.parametrize(
+    "name, what",
+    [
+        ("close", "the generated close()"),
+        ("segments", "the generated segments"),
+        ("mode", "setting 'mode'"),
+    ],
+)
+def test_an_extra_method_shadowing_a_generated_member_is_refused(
+    name, what
+) -> None:
+    """A row for a name jm writes on the composer type: two keys in the
+    type's dict, the author's silently replacing jm's."""
+    errors = C.duplicate_name_errors(_composer_extra(_row(name)))
+    assert errors == [
+        f"composer module 'wmod': {what} and extra method '{name}' both"
+        f" define the member '{name}' of Composer; the second silently"
+        " replaces the first."
+    ]
 
 
 def test_extra_methods_on_different_types_may_share_a_name() -> None:
     cfg = _composer_extra(_row("draws"), _row("draws", type="Source"))
     assert C.duplicate_name_errors(cfg) == []
+
+
+def test_a_source_field_named_for_the_generated_fs_is_refused() -> None:
+    """Every source has an ``fs``; a field of that name is the same getter
+    twice. It was refused as a constructor local (gh-1525); now earlier, as
+    the member it is."""
+    cfg = _with_members("composer")
+    cfg["module"]["wmod"]["source"]["fields"][1]["name"] = "fs"
+    errors = C.duplicate_name_errors(cfg)
+    assert len(errors) >= 1
+    assert "source field 'fs' and the generated fs both define" in errors[0]
 
 
 # ── through the CLI ───────────────────────────────────────────────────────
