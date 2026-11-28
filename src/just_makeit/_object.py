@@ -3740,15 +3740,19 @@ def _regenerate_module_now(
     # its last core (a collocated object took over the `add_library`) adds
     # nothing. Whole-module removal never reaches this function — it deletes the
     # directory and calls `_strip_cmake_module` instead — so this cannot
-    # resurrect wiring a removal stripped.
-    _splice_cmake_component(
-        root,
-        pkg,
-        cname,
-        component_core_libs(root, cname, cfg),
-        sentinel=MODULES_SENTINEL,
-        owner=cfg,
-    )
+    # resurrect wiring a removal stripped. gh-2906: the root CMakeLists
+    # through the one write guard, as `apply` splices it.
+    from ._apply import holding
+
+    with holding(cfg, root, [root / "CMakeLists.txt"], module=module):
+        _splice_cmake_component(
+            root,
+            pkg,
+            cname,
+            component_core_libs(root, cname, cfg),
+            sentinel=MODULES_SENTINEL,
+            owner=cfg,
+        )
 
     # Subpackage __init__.py — merge new exports into existing file so that
     # user-written wrapper classes and docstrings are not destroyed.

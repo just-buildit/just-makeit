@@ -60,6 +60,13 @@ def run(root: Path, provider: str = "github", force: bool = False) -> None:
     tmpl_attr, rel = _PROVIDERS[provider]
     dest = root / rel
 
+    # gh-2906: a workflow `status_allow` names is the author's, --force
+    # or not.
+    if dest.exists() and not C.may_write_module_file(cfg, None, root, dest):
+        from ._object import kept
+
+        kept(dest)
+        return
     if dest.exists() and not force:
         print(
             f"just-makeit: {rel} already exists — leaving it untouched.\n"
