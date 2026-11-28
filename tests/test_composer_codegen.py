@@ -32,7 +32,6 @@ def _cfg():
                 "backing": "wfm_compose",
                 "capsule_name": "doppler.wfm.compose_state",
                 "package": "wfm",
-                "composes": ["wfm_synth"],
                 "source": {
                     "object": "wfm_synth",
                     "struct": "wfm_source_t",
@@ -90,7 +89,6 @@ def _cfg():
                 },
                 "oo": {
                     "factories": ["tone", "qpsk"],
-                    "emit": "ctypes",
                     "discriminant": "type",
                     "composer_type_name": "Composer",
                 },

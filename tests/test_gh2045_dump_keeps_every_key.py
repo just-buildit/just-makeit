@@ -116,7 +116,11 @@ PLACES = {
     ),
     "init_group": (
         {"group": "geom"},
-        lambda r: {**_obj(init_groups=[r]), "group": copy.deepcopy(_GEOM)},
+        # gh-1914: the registry declares whatever name the row asks for.
+        lambda r: {
+            **_obj(init_groups=[r]),
+            "group": [{**_GEOM[0], "name": str(r["group"])}],
+        },
     ),
     "array_arg": (
         {"name": "taps", "type": "float32"},

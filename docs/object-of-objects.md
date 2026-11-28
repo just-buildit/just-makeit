@@ -1306,6 +1306,12 @@ return raises it from the generated setter, gh-2214).
 | `[[X.settings]]`    | a post-construction setting `{name, setter_fn, getter_fn, type, enum?, error?, error_message?}` — a scalar the backing exposes through a setter/getter pair and that is set once, after `create_fn` returns and before the first `execute()`. Becomes a constructor kwarg AND a read/write attribute; a string-valued one resolves through its `[[enum]]` SSOT (gh-1126). With `error`, `setter_fn` returns `int` and a non-zero return raises it, from the attribute and the kwarg alike (gh-2214) |
 | `[X.cli]`           | `enabled`, `name` (the program and its CMake target; default `<cname>_cli`, and a name jm already emits as a target is refused, gh-2863)                                                                                                                                                                                                                                                                                                                                                            |
 
+A name in these tables that refers to nothing is refused when the manifest is
+read (gh-1914): a `ranged` row naming no field of its table, a `discriminant`
+naming no source field, a factory its discriminant's `[[enum]]` does not list,
+and an `enum` naming no `[[enum]]`. A capsule module reads no `enum`, so one
+there is refused too.
+
 A **field** entry (`source.fields`/`segment.fields`):
 `{ name, type, enum?, default?, bytes?, complex?, c_ptr?, c_len?, coerce?, coerce_str_fn?, get_fn?, set_fn?, aliases?, doc? }`
 — one declaration drives the marshalling, the type slots, the JSON shape, and

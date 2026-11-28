@@ -234,7 +234,6 @@ def _composer_table(methods: "list[str]") -> dict:
     return {
         "kind": "composer",
         "backing": "mix",
-        "composes": ["gen"],
         "depends_on": [{"name": "gen", "link": True}],
         "extra_link_libs": ["backing_core"],
         "source": {

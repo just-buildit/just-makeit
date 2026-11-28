@@ -26,7 +26,6 @@ def _composer_module():
         "capsule_name": "proj.wfm.compose_state",
         "package": "wfm",
         "header": "wfm/wfm_compose.h",
-        "composes": ["wfm_synth"],
         "sample_type": True,
         "depends_on": [
             {"name": "wfm_compose", "link": True},
@@ -64,7 +63,6 @@ def _composer_module():
         },
         "oo": {
             "factories": ["tone", "noise"],
-            "emit": "ctypes",
             "discriminant": "type",
             "composer_type_name": "Composer",
         },

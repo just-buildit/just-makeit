@@ -82,7 +82,12 @@ _REPRESENTATIVE: dict[str, object] = {
     "object": "wfm_synth",
     "struct": "wfm_source_t",
     "type_name": "Synth",
-    "fields": [{"name": "freq", "type": "double"}],
+    # gh-1914: `type` is what `discriminant` names, `freq` what `ranged`
+    # does, and `tone` a value `factories` may take.
+    "fields": [
+        {"name": "type", "type": "int", "enum": "wfm_type"},
+        {"name": "freq", "type": "double"},
+    ],
     "computed": [{"name": "dur", "type": "double", "fn": "wfm_dur"}],
     "generates": {"generator": "nco", "bridge_fn": "wfm_bridge"},
     # gh-1381: source AND segment -- which fields take a (lo, hi) pair
@@ -111,9 +116,8 @@ _REPRESENTATIVE: dict[str, object] = {
     "flat_sources": True,
     # timeline / oo
     "loop": ["a", "b"],
-    "factories": ["mk"],
-    "emit": "emit_fn",
-    "discriminant": "kind",
+    "factories": ["tone"],
+    "discriminant": "type",
     "composer_type_name": "Composer",
     # composer ergonomics
     "stream": True,
@@ -295,6 +299,8 @@ class TestEveryAcceptedKeySurvivesASave:
                 {"name": "w", "type": "size_t", "set_fn": row["set_fn"]},
             ]
         cfg = _cfg()
+        # gh-1914: the probe rows replace the field `oo.discriminant` names.
+        cfg["module"][MOD].pop("oo", None)
         cfg["module"][MOD].setdefault(outer, {})[inner] = (
             row if inner == "generates" else rows
         )

@@ -315,6 +315,12 @@ def load(root: Path) -> dict:
     synonym_errors = _unfold(cfg, root)
     if synonym_errors:
         _refuse(synonym_errors)
+    # gh-1914: a name that refers to no declaration is refused rather than
+    # dropped. After the unfolding, so a template's instances are checked,
+    # and ahead of every check that reads what the name would have made.
+    dangling = reference_errors(cfg)
+    if dangling:
+        _refuse(dangling)
     # gh-1310: after expansion, so a template's family keys are checked on
     # the instances they reach, each error naming one.
     family_errors = [
@@ -1181,10 +1187,10 @@ def _expand_init_groups(cfg: dict) -> None:
     which is what makes this a declaration feature rather than a type-system
     one.
 
-    A row naming a group that does not exist is left alone rather than raised
-    on: `_keys` reports an unrecognised declaration in the voice the author
-    already knows, and raising out of `load` would turn a typo into a
-    traceback from every command at once.
+    A row naming a group that does not exist expands to nothing here, and
+    `load` then refuses it through :func:`reference_errors` (gh-1914). It
+    was once left alone on the belief that `_keys` reported it; `_keys`
+    checks key names, never the value, so the row was dropped in silence.
     """
     registry = groups(cfg)
     if not registry:
@@ -1197,7 +1203,10 @@ def _expand_init_groups(cfg: dict) -> None:
             continue
         expanded: list[dict] = []
         for row in rows:
-            fields = registry.get(row.get("group", ""))
+            name = row.get("group")
+            # A value that is no string names no group: `reference_errors`
+            # refuses it, rather than a lookup raising `TypeError` here.
+            fields = registry.get(name) if isinstance(name, str) else None
             if fields is None:
                 continue
             prefix = row.get("prefix", "")
@@ -1208,6 +1217,128 @@ def _expand_init_groups(cfg: dict) -> None:
                 expanded.append(p)
         if expanded:
             data["init_params"] = list(data.get("init_params", [])) + expanded
+
+
+def reference_errors(cfg: dict) -> "list[str]":
+    """Every reference by name to a declaration the manifest does not have.
+
+    gh-1914. A ``[[<obj>.init_groups]]`` row naming no ``[[group]]`` was
+    skipped by the expansion, so the constructor simply lacked the params
+    and ``status``, ``config`` and ``apply`` all exited 0. The same held for
+    every reference below: what named nothing was dropped, or rendered as
+    an empty table, with no word. References that a generator or a replayed
+    CLI verb already refuses (a method's ``enum`` or ``codec``, a view's
+    ``exclude_methods``, ``releases``, an ``object`` init param) are not
+    repeated here.
+
+    Checked:
+
+    * ``[[<obj>.init_groups]] group`` against ``[[group]]``;
+    * a property's ``codec``, on an object or a view, against ``[codec.*]``
+      -- the replay refuses it on a ``list`` / ``dict`` property only, and
+      on any other the key was read by nobody;
+    * any ``enum`` key inside a handle or composer module against
+      ``[[enum]]``. Found by walking the module's tables, so a table that
+      grows an ``enum`` key later is covered without being listed;
+    * any ``enum`` key inside a capsule module, declared or not: a capsule
+      binding reads none, so the row crossed as its C ``type``;
+    * a module function's ``max_results_param`` against its own params;
+    * a composer's ``ranged`` names, discriminant and factories
+      (:func:`_composer.reference_errors`).
+
+    Parameters
+    ----------
+    cfg : dict
+        The merged, unfolded manifest (`load`'s).
+
+    Returns
+    -------
+    list of str
+        One refusal per reference, empty when every name resolves.
+
+    >>> cfg = {"g": {"init_groups": [{"group": "nosuch"}]}}
+    >>> print(reference_errors(cfg)[0])  # doctest: +NORMALIZE_WHITESPACE
+    [[g.init_groups]] row 1: `group = "nosuch"` names no [[group]].
+    Declared groups: (none declared).
+    >>> reference_errors({**cfg, "group": [{"name": "nosuch"}]})
+    []
+    """
+    errors: "list[str]" = []
+    registry = groups(cfg)
+    known_codecs = codecs(cfg)
+    for comp in components(cfg):
+        data = cfg[comp]
+        if not isinstance(data, dict):
+            continue
+        for i, row in enumerate(data.get("init_groups") or [], 1):
+            name = row.get("group")
+            if isinstance(name, str) and name in registry:
+                continue
+            what = (
+                f'`group = "{name}"` names no [[group]]'
+                if name
+                else "no `group`, so it names no [[group]]"
+            )
+            errors.append(
+                f"[[{comp}.init_groups]] row {i}: {what}. Declared groups: "
+                f"{', '.join(sorted(registry)) or '(none declared)'}."
+            )
+        rows = list(data.get("properties") or [])
+        for view in data.get("views") or []:
+            rows += view.get("properties") or []
+        for p in rows:
+            name = p.get("codec")
+            if name and not (isinstance(name, str) and name in known_codecs):
+                errors.append(
+                    f"{comp}.{p.get('name', '?')}: property references codec "
+                    f"'{name}', not declared in [codec.*]."
+                )
+
+    known_enums = enums(cfg)
+
+    def _enum_refs(node: object, where: str, reads_enum: bool) -> None:
+        if isinstance(node, list):
+            for i, item in enumerate(node):
+                _enum_refs(item, f"{where}[{i}]", reads_enum)
+        if not isinstance(node, dict):
+            return
+        name = node.get("enum")
+        if isinstance(name, str) and name:
+            at = f" ('{node['name']}')" if node.get("name") else ""
+            if not reads_enum:
+                errors.append(
+                    f'{where}{at}: `enum = "{name}"` is not read -- a capsule'
+                    " binding converts the row by its `type` alone. Drop the"
+                    " key; for named choices, use a `kind = "
+                    '"handle"` module.'
+                )
+            elif name not in known_enums:
+                errors.append(
+                    f'{where}{at}: `enum = "{name}"` names no [[enum]]. '
+                    "Declared enums: "
+                    f"{', '.join(sorted(known_enums)) or '(none declared)'}."
+                )
+        for key, value in node.items():
+            _enum_refs(value, f"{where}.{key}", reads_enum)
+
+    for mod in modules(cfg):
+        kind = module_kind(cfg, mod)
+        if kind:
+            _enum_refs(cfg["module"][mod], f"module.{mod}", kind != "capsule")
+        for fn in cfg["module"][mod].get("functions") or []:
+            cap = fn.get("max_results_param")
+            names = [str(p.get("name")) for p in fn.get("params") or []]
+            if cap and cap not in names:
+                errors.append(
+                    f"[module.{mod}] function '{fn.get('name', '?')}': "
+                    f'`max_results_param = "{cap}"` names none of its '
+                    f"params. Params: {', '.join(names) or '(none)'}."
+                )
+        if is_composer_module(cfg, mod):
+            from ._composer import reference_errors as composer_refs
+
+            errors += composer_refs(cfg, mod)
+    return errors
 
 
 def _toml_string_array(items: list[str]) -> str:
@@ -5023,10 +5154,9 @@ def is_composer_module(cfg: dict, module: str) -> bool:
 def composer_composes(cfg: dict, module: str) -> list[str]:
     """Return the ``generator`` source objects a composer reuses (gh-287).
 
-    Each name is an existing object whose ``init_params`` define a source's
-    synth configuration — the composer's ``source`` table layers the
-    composition-only fields (level, snr, enums, bits) on top. doppler's
-    ``wfm_compose`` composes ``["wfm_synth"]``."""
+    Nothing jm generates reads it (gh-1914): the generator a source composes
+    is ``[module.X.source] object`` / ``generates.generator``. The key is
+    reported as unread (`_keys.HINTS`) and still round-trips."""
     v = cfg.get("module", {}).get(module, {}).get("composes", [])
     return list(v) if isinstance(v, (list, tuple)) else []
 
@@ -5087,9 +5217,8 @@ def composer_oo(cfg: dict, module: str) -> dict:
     """Return the composer ``[module.X.oo]`` table (gh-287).
 
     Keys: ``factories`` (the convenience constructors — ``tone`` / ``bpsk`` /
-    … — exposed alongside the generated CPython types) and ``emit`` (``"ctypes"``
-    to emit mutable ``PyTypeObject``s in the ``.so``, the default and only
-    supported mode — the ergonomics live in the extension, not pure Python)."""
+    … — exposed alongside the generated CPython types), ``discriminant`` (the
+    source field each factory presets) and ``composer_type_name``."""
     return dict(cfg.get("module", {}).get(module, {}).get("oo", {}))
 
 
