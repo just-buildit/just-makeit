@@ -11,4 +11,6 @@
     refused too; they did not compile. An `extra_methods` row whose `type` is
     the source, segment or timeline type was declared and bound nowhere: it is
     now on that type's method table and `.pyi` class, and a `type` that is none
-    of the module's types is refused.
+    of the module's types is refused. So are two of a composer's types given
+    one name, and a type named `<Composer>Stream` on a composer with
+    `stream`, the iterator type's name; both applied and did not compile.

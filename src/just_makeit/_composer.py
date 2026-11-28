@@ -5154,10 +5154,24 @@ def members(
         if writable:
             fn(t, what, property_setter(t, name), None)
 
-    # The module: every type is an attribute of it.
-    for t in (stname, gname, tl, cname):
+    # The types: each a struct typedef and a type object, and, but for the
+    # iterator, an attribute of the module. Labelled by role, so two given
+    # one name are two members and not one named twice.
+    for role, t in (
+        ("source", stname),
+        ("segment", gname),
+        ("timeline", tl),
+        ("composer", cname),
+    ):
         if t:
-            fn("the module", f"the generated {t} type", None, t)
+            fn("the module", f"the {role} type", f"{t}Object", None)
+            fn("the module", f"the {role} type", f"{t}Type", t)
+    # `stream()` returns an iterator type named for the composer, which an
+    # author's type of that name would define again.
+    if truthy(C.composer_stream(cfg, module).get("stream")):
+        it = f"{cname}Stream"
+        for c in ("Object", "Type", "_dealloc", "_iter", "_next"):
+            fn(it, "the stream iterator type", f"{it}{c}", None)
 
     # The composer type.
     own(cname, "getset", "the getset table")
@@ -5330,7 +5344,7 @@ def member_collisions(cfg: dict, module: str) -> "list[str]":
     told: "set[tuple[str, str]]" = set()
     for tname, what, cfn, py in members(cfg, module):
         for key, slot, desc in (
-            (cfn, ("c", cfn), f"the C function '{cfn}'"),
+            (cfn, ("c", cfn), f"the C name '{cfn}'"),
             (py, ("py", tname, py), f"the member '{py}' of {tname}"),
         ):
             if key is None:

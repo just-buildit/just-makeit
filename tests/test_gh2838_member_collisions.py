@@ -41,6 +41,7 @@ import sys
 import textwrap
 import threading
 from collections import Counter
+from itertools import combinations
 from pathlib import Path
 
 import pytest
@@ -66,6 +67,11 @@ _DEF = re.compile(r"^(?:static\s+)?[A-Za-z_][\w \*]*\n(\w+)\(", re.M)
 #: A file-scope object with an initializer: the method, getset and mapping
 #: tables. A function named for one of them is a redefinition too.
 _OBJECT = re.compile(r"^static\s+[A-Za-z_]\w*\s+(\w+)(?:\[\])?\s*=", re.M)
+
+
+#: A type: its struct typedef, and its type object's definition.
+_STRUCT = re.compile(r"typedef struct \{[^{}]*\}\s*(\w+Object);")
+_TYPE = re.compile(r"^static PyTypeObject (\w+)Type = ", re.M)
 
 
 def _symbols(text: str) -> "list[str]":
@@ -256,7 +262,9 @@ def _rendered(kind: str, cfg: dict) -> "tuple[set, set]":
 
     The C names are every definition a member's row can derive a name
     like: a type's ``<Type>_*``, a handle's ``<leaf>_*``, a capsule's
-    ``_fn_*``, a composer's ``_attach_*`` and ``_factory_*``. The Python
+    ``_fn_*``, a composer's ``_attach_*`` and ``_factory_*``, and every
+    ``<T>Object`` struct and ``<T>Type`` type object, with the ``<T>_*``
+    of a type the module keeps to itself (the stream iterator). The Python
     members are the rows of every method and getset table, plus what the
     module is given with ``PyModule_AddObject``.
     """
@@ -290,7 +298,11 @@ def _rendered(kind: str, cfg: dict) -> "tuple[set, set]":
             (tables[name], row)
             for row in re.findall(r'^\s*\{"(\w+)",', body, re.M)
         }
-    return {s for s in _symbols(text) if s.startswith(prefixes)}, py
+    defined = _TYPE.findall(text)
+    prefixes += tuple(f"{t}_" for t in defined)
+    made = {s for s in _symbols(text) if s.startswith(prefixes)}
+    made |= {f"{t}Type" for t in defined} | set(_STRUCT.findall(text))
+    return made, py
 
 
 @pytest.mark.parametrize("kind, make", _CASES)
@@ -613,7 +625,7 @@ def test_a_serializer_named_for_a_type_table_is_refused(name) -> None:
     ]
     errors = C.duplicate_name_errors(cfg)
     assert len(errors) == 1, errors
-    assert f"C function 'Composer_{name}'" in errors[0]
+    assert f"C name 'Composer_{name}'" in errors[0]
 
 
 @pytest.mark.parametrize(
@@ -626,7 +638,7 @@ def test_a_field_whose_attach_is_the_shared_coercer_is_refused(field) -> None:
     cfg = _composer_bare()
     cfg["module"]["wmod"]["source"]["fields"].append(field)
     errors = C.duplicate_name_errors(cfg)
-    assert any("C function '_attach_bytes'" in e for e in errors), errors
+    assert any("C name '_attach_bytes'" in e for e in errors), errors
 
 
 def test_an_extra_method_over_a_delegated_method_is_refused() -> None:
@@ -669,7 +681,55 @@ def test_a_factory_named_for_a_type_is_refused(kind) -> None:
         ]
     errors = C.duplicate_name_errors(cfg)
     assert len(errors) == 1, errors
-    assert f"the generated {name} type and factory '{name}'" in errors[0]
+    role = "segment" if kind == "composer" else f"generated {name}"
+    assert f"the {role} type and factory '{name}'" in errors[0]
+
+
+#: Where each of a composer's four types is named.
+_TYPE_NAMES = {
+    "source": ("source", "type_name"),
+    "segment": ("segment", "type_name"),
+    "timeline": ("timeline", "type_name"),
+    "composer": ("oo", "composer_type_name"),
+}
+
+
+def _types_named(**names: str) -> dict:
+    cfg = _composer_bare()
+    sec = cfg["module"]["wmod"]
+    sec["timeline"] = {"type_name": "Timeline"}
+    for role, name in names.items():
+        table, key = _TYPE_NAMES[role]
+        sec[table][key] = name
+    return cfg
+
+
+@pytest.mark.parametrize("a, b", list(combinations(_TYPE_NAMES, 2)))
+def test_two_types_given_one_name_are_refused(a, b) -> None:
+    """Their tables carry one label each, so most pairs applied cleanly."""
+    errors = C.duplicate_name_errors(_types_named(**{a: "Same", b: "Same"}))
+    both = f"the {a} type and the {b} type both define the C name"
+    assert any(f"{both} 'SameObject'" in e for e in errors), errors
+
+
+@pytest.mark.parametrize("role", ["source", "segment", "timeline"])
+def test_a_type_named_for_the_stream_iterator_is_refused(role) -> None:
+    cfg = _types_named(**{role: "ComposerStream"})
+    assert C.duplicate_name_errors(cfg) == [], "no iterator without stream"
+    cfg["module"]["wmod"]["composer"] = {"stream": True}
+    errors = C.duplicate_name_errors(cfg)
+    both = f"the {role} type and the stream iterator type both define"
+    assert any(both in e for e in errors), errors
+
+
+def test_a_factory_may_be_named_for_the_stream_iterator() -> None:
+    """The iterator is not a module attribute, and ``_factory_<name>``
+    meets none of its names: this builds."""
+    cfg = _composer_bare()
+    sec = cfg["module"]["wmod"]
+    sec["composer"] = {"stream": True}
+    sec["oo"] = {"discriminant": "zqa", "factories": ["ComposerStream"]}
+    assert C.duplicate_name_errors(cfg) == []
 
 
 def test_each_type_binds_and_stubs_the_extra_methods_naming_it() -> None:
@@ -718,8 +778,22 @@ fields = [{{ name = "dur", type = "size_t" }}]
             'type = "Clop"\n',
             "type = 'Clop' is not one of the module's types",
         ),
+        (
+            "[module.mix.composer]\nstream = true\n"
+            '[module.mix.timeline]\ntype_name = "ComposerStream"\n',
+            "the timeline type and the stream iterator type both define",
+        ),
+        (
+            '[module.mix.timeline]\ntype_name = "Track"\n',
+            "the segment type and the timeline type both define",
+        ),
     ],
-    ids=["factories_without_discriminant", "extra_method_of_no_type"],
+    ids=[
+        "factories_without_discriminant",
+        "extra_method_of_no_type",
+        "type_named_for_the_iterator",
+        "two_types_of_one_name",
+    ],
 )
 def test_apply_and_status_refuse_what_would_bind_nothing(
     tmp_path: Path, extra, says
