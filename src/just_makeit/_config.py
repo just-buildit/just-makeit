@@ -4724,12 +4724,16 @@ def may_write_module_file(
 
     Two clauses. A ``no_generate`` module's files are all the author's.
     And a file the project names in ``[project] status_allow`` is
-    hand-maintained (gh-2843): `jm apply` never rewrites one
-    (`_apply._overwrite_if_changed`, gh-441), so neither does a verb. That
-    clause is about the file, so it needs *root* and *path*, and only a file
-    that EXISTS is held: one the verb is creating is not anyone's yet. It
-    does not reach the sacred ``_core.h`` / ``_core.c``, where a verb
-    writes the declaration it was asked to add rather than re-rendering.
+    hand-maintained (gh-2843), whatever marker it carries (gh-2906): a verb
+    keeps it, and so does `jm apply` -- its reconcile
+    (`_apply._overwrite_if_changed`, gh-441) and every writer with a route
+    of its own (`_apply.held_writes`: the root CMakeLists splices, the
+    ``__init__.py`` merges, the fragment doc refresh, the link-check table,
+    the element contract, ...). That clause is about the file, so it needs
+    *root* and *path*, and only a file that EXISTS is held: one being
+    created is not anyone's yet. It does not reach the sacred ``_core.h`` /
+    ``_core.c``, where jm writes the declaration a member needs rather than
+    re-rendering.
 
     >>> cfg = {"module": {"hand": {"no_generate": "true"}, "gen": {}}}
     >>> may_write_module_file(cfg, "hand"), may_write_module_file(cfg, "gen")

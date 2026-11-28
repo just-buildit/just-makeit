@@ -451,7 +451,7 @@ def regenerate_standalone(
     # gh-1361: the link-check table follows the binding it was derived from.
     from . import _linkcheck
 
-    _linkcheck.write(root, cfg, object_name)
+    _linkcheck.write_held(root, cfg, object_name)
     # gh-1984: and the element contract (gh-1404), as the module re-render
     # writes it for every member, so a verb that changes a member gets it
     # whichever kind of object that is. `jm remove` used to write it itself

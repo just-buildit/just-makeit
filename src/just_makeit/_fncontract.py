@@ -428,6 +428,13 @@ def sync(root: Path, cfg: dict, module: str) -> None:
     owned = path.is_file() and R.is_owned_render(
         path.read_text(encoding="utf-8"), fname
     )
+    # gh-2906: a file `status_allow` names is the author's however it is
+    # marked, as `apply` keeps it -- neither rewritten nor deleted.
+    if path.is_file() and not C.may_write_module_file(cfg, module, root, path):
+        from ._object import kept
+
+        kept(path)
+        return
     if _qualifies(cfg, module):
         if path.is_file() and not owned:
             return
