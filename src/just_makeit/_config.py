@@ -9125,7 +9125,8 @@ def view_signature_override_members(
     return [
         f"{cls}_{m['name']}"
         for m in view_methods(view)
-        if m["name"] in parents and m.get("fn")
+        # gh-1951: and `reset`, whose wrapper the view inherits built in.
+        if (m["name"] in parents or m["name"] == "reset") and m.get("fn")
     ]
 
 
