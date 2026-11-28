@@ -303,8 +303,42 @@ def _stale_ext_modules(
 
 
 def run(
-    root: Path, component: str, force: bool = False, discard: bool = False
+    root: Path,
+    component: str,
+    force: bool = False,
+    discard: bool = False,
+    keep_bindings: bool = False,
+    bound_before: "dict[str, frozenset[str]] | None" = None,
 ) -> None:
+    """Delete one component's generated files and rebuild them.
+
+    Parameters
+    ----------
+    root : Path
+        The project root.
+    component : str
+        The component to rebuild.
+    force : bool
+        Skip the confirmation.
+    discard : bool
+        Drop the hand-written bodies in ``_core.c`` / ``_core.h`` instead of
+        lifting them back in; for a module object, also delete and rebuild
+        its binding fragments (gh-965) -- the object's, its views', and a
+        collocated object's.
+    keep_bindings : bool
+        Keep a module object's binding fragments (gh-2910) and update them
+        in place, before the rebuild, through the member verbs' one route,
+        `_object._regenerate_module` (gh-2918): a constructor whose
+        keyword arguments the caller's manifest edit moved is re-rendered
+        whole and named, and everything else in the fragment that is not
+        jm's stays byte for byte. `jm add` and `jm remove state` pass it.
+    bound_before : dict, optional
+        Under *keep_bindings*, the members each of the module's fragments bound
+        before the caller's manifest edit (`_object.bound_members`). What
+        they no longer bind once the old core is gone -- the header the
+        render reads would still declare it -- is cut from the kept
+        fragments.
+    """
     cfg_path = root / C.FILENAME
     if not cfg_path.exists():
         print(
@@ -366,7 +400,7 @@ def run(
     # drift in `status`, and a module that did not compile. The set is
     # `_linkcheck.binding_sources`, the one list of "the fragments that call
     # into this core", as it is for the link-check table.
-    if discard and module:
+    if discard and module and not keep_bindings:
         paths += [
             p for p in binding_sources(root, cfg, component) if p.exists()
         ]
@@ -398,17 +432,27 @@ def run(
     old_core_c = (
         core_c.read_text(encoding="utf-8") if core_c.exists() else None
     )
+    if collocated and not discard:
+        # gh-2918: its fragments call the core this rebuilds, so a rebuild
+        # that keeps them must bring their constructors to it -- in place,
+        # as `jm add` does -- rather than leave them for `apply` to warn on.
+        keep_bindings = True
     if collocated:
         paths += [p for p in (core_h, core_c) if p.exists()]
-        # Its binding fragments too, with or without --discard: they were
+        # Its binding fragments too: they were
         # rebuilt with the module directory before, and a state change
         # moves the constructor's kwlist (gh-965), so a kept fragment calls
-        # the rebuilt create() with the old arguments.
-        paths += [
-            p
-            for p in binding_sources(root, cfg, component)
-            if p.exists() and p not in paths
-        ]
+        # the rebuilt create() with the old arguments. Only under --discard
+        # now, as for any module object (gh-2918): without it a fragment is
+        # the author's file, which `apply` reconciles in place -- and a
+        # caller that moved the kwlist reconciles it itself first
+        # (`keep_bindings`, gh-2910).
+        if discard and not keep_bindings:
+            paths += [
+                p
+                for p in binding_sources(root, cfg, component)
+                if p.exists() and p not in paths
+            ]
     preserved_h: dict[str, str] = {}
     preserved_c: dict[str, str] = {}
     # gh-903: the author owns every `*_max_out` signature (gh-761), and
@@ -469,6 +513,28 @@ def run(
             return
         for p in paths:
             _rm(p)
+        # gh-2910: the fragments are kept, so their constructors still take
+        # the old arguments. The member verbs' one in-place reconcile
+        # (gh-2918) brings them to the manifest first -- the constructor
+        # re-rendered and named when its kwlist moved, the author's text
+        # left where it is; a view's fragment in another module too
+        # (`view_host_modules`). After the delete: the old header would
+        # still declare what the edit took out (a removed field's
+        # accessors), and the render reads it. The `apply` below then
+        # finds the fragments current, and fills the docs from the new one.
+        if keep_bindings and module:
+            from . import _object
+
+            _object._regenerate_module(
+                root,
+                cfg,
+                module,
+                pkg,
+                drop_members=_object.dropped_members(
+                    bound_before or {},
+                    _object.bound_members(root, cfg, module, pkg),
+                ),
+            )
         print()
     else:
         print(

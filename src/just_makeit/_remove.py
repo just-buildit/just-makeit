@@ -13,6 +13,8 @@ inferred side effect of a reconcile. Prompts for confirmation unless
 
 from __future__ import annotations
 
+import copy
+
 from . import _textio
 
 import re
@@ -979,6 +981,17 @@ def _remove_state(
 
     print(f"just-makeit: removing state field '{name}' from '{obj}'")
     print()
+    # gh-2918: what the field's binding was -- its accessors -- is what
+    # the fragments bind now and will not once the rebuild is done, read
+    # off the two renders rather than respelled here. This is the first.
+    module = C.component_module(cfg, obj)
+    bound_before: dict = {}
+    if module:
+        from ._object import bound_members
+
+        bound_before = bound_members(
+            root, copy.deepcopy(cfg), module, C.project_name(cfg)
+        )
     _drop_named_entry(state, name)
     if not state:
         cfg[obj].pop("state", None)
@@ -990,7 +1003,17 @@ def _remove_state(
     # confirmed above, so skip the regenerate prompt.  discard=True: the old
     # body's signature predates the removed field — see _add.py's identical
     # reasoning for the opposite (add) direction.
-    _regenerate.run(root, obj, force=True, discard=True)
+    # keep_bindings=True: as for `jm add` (gh-2910), a module object's
+    # fragments are the author's beyond their constructor, so they are
+    # reconciled in place rather than rebuilt (gh-2918).
+    _regenerate.run(
+        root,
+        obj,
+        force=True,
+        discard=True,
+        keep_bindings=True,
+        bound_before=bound_before,
+    )
     print()
     print(f"Done!  State field '{name}' removed.")
 

@@ -193,6 +193,9 @@ complete table. In short:
 - **`jm add`** is structural — it rebuilds the object from the manifest, which
     re-stubs the sacred `_core.c`. Keep your algorithm in the TOML
     `impl`/`create_impl` (the rebuild re-asserts it) or `git stash` first.
+    A module object's binding fragment is not rebuilt: `jm add` updates it
+    in place, re-rendering only the constructor (and naming it), so what you
+    wrote there stays.
 
 So editing the TOML propagates to the glue. A signature change or a new state
 field is structural — use `jm regenerate` (or `jm add` for state) to rebuild

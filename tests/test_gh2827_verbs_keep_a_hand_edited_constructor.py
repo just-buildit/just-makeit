@@ -207,8 +207,9 @@ def test_remove_warning_releases_its_condition(tmp_path) -> None:
 
 def test_one_reconcile_serves_apply_and_the_verbs() -> None:
     """No second copy of the reconcile: `reconcile_init_diagnostics` is
-    called from `reconcile_constructor` alone, and the verb path reaches the
-    constructor only through that helper."""
+    called from `reconcile_constructor` alone, and both `apply` and the verb
+    path reach the constructor through `reconcile_fragment`, the one
+    in-place reconcile of a kept fragment (gh-2918)."""
     src = Path(_docsync.__file__).parent
     calls = {
         p.name: len(re.findall(r"\breconcile_init_diagnostics\(", t))
@@ -218,5 +219,13 @@ def test_one_reconcile_serves_apply_and_the_verbs() -> None:
     # the definition and its one call, both in _docsync
     assert {k: v for k, v in calls.items() if v} == {"_docsync.py": 2}, calls
     obj = (src / "_object.py").read_text("utf-8")
-    assert "reconcile_constructor(" in obj
+    ds = (src / "_docsync.py").read_text("utf-8")
+    assert "_docsync.reconcile_fragment(" in obj
+    assert "reconcile_constructor(" not in obj
+    body = ds[ds.index("def reconcile_fragment(") :]
+    body = body[: body.index("\ndef ")]
+    assert "reconcile_constructor(" in body
+    apply_side = ds[ds.index("def refresh_module_fragment_docs(") :]
+    apply_side = apply_side[: apply_side.index("\ndef ")]
+    assert "reconcile_fragment(" in apply_side
     assert "INIT_DIAGNOSTICS_FIX" not in obj

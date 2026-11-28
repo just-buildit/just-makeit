@@ -556,8 +556,10 @@ def _is_generic_tp_doc(cur: str) -> bool:
 _DIAGNOSTIC_SECTIONS = frozenset({"Raises", "Warns"})
 
 
-def _sans_diagnostic_sections(field_text: str) -> str:
-    """*field_text*'s docstring without its `_DIAGNOSTIC_SECTIONS`, `_norm`ed.
+def _sans_sections(
+    field_text: str, sections: "frozenset[str]" = _DIAGNOSTIC_SECTIONS
+) -> str:
+    """*field_text*'s docstring without its *sections*, `_norm`ed.
 
     A numpy section is a heading line over a rule of dashes, and runs to the
     next one. *field_text* is a raw slot, as `_norm` reads it.
@@ -567,7 +569,7 @@ def _sans_diagnostic_sections(field_text: str) -> str:
     >>> doc = ('"A type.\\\\n" "\\\\n" "Raises\\\\n" "------\\\\n"'
     ...        ' "ValueError\\\\n" "    old\\\\n" "\\\\n"'
     ...        ' "Examples\\\\n" "--------\\\\n" ">>> 1\\\\n"')
-    >>> _sans_diagnostic_sections(doc)
+    >>> _sans_sections(doc)
     'Atype.Examples-------->>>1'
     """
     text = "".join(_STR_LIT_RE.findall(field_text)).replace("\\n", "\n")
@@ -577,7 +579,7 @@ def _sans_diagnostic_sections(field_text: str) -> str:
     for i, line in enumerate(lines):
         rule = lines[i + 1].strip() if i + 1 < len(lines) else ""
         if line.strip() and re.fullmatch(r"-{3,}", rule):
-            skip = line.strip() in _DIAGNOSTIC_SECTIONS
+            skip = line.strip() in sections
         if not skip:
             keep.append(line)
     return re.sub(r"\s+", "", "\n".join(keep).replace("\\t", ""))
@@ -595,10 +597,39 @@ def _diagnostics_only(cur: str, der: str, fb: "str | None") -> bool:
     """
     if _norm(cur) == _norm(der):
         return False
-    sans = _sans_diagnostic_sections(cur)
-    return sans == _sans_diagnostic_sections(der) or (
-        fb is not None and sans == _sans_diagnostic_sections(fb)
+    sans = _sans_sections(cur)
+    return sans == _sans_sections(der) or (
+        fb is not None and sans == _sans_sections(fb)
     )
+
+
+#: The class-doc sections that describe the constructor: its keyword
+#: arguments, and the example that calls it with them.
+_CONSTRUCTOR_SECTIONS = frozenset({"Parameters", "Examples"})
+
+
+def refresh_constructor_doc(text: str, reference: str) -> "tuple[str, bool]":
+    """*text*'s ``tp_doc`` from *reference*, when only the constructor's
+    sections tell them apart (gh-2918).
+
+    The peer of `_diagnostics_only` (gh-2555) for the ``Parameters`` and
+    ``Examples`` sections, which document the constructor's keyword
+    arguments. Called only by a verb that has just moved those arguments
+    and re-rendered the constructor (`_object._fragment_in_place`): there
+    a class block that is the render but for them is jm's, for the old
+    arguments. `jm apply` does not call it -- it has not moved anything,
+    and an author's own example there is theirs.
+
+    Returns ``(text, changed)``.
+    """
+    ex = _tp_doc_span(text, _code_mask(text))
+    ref = _tp_doc_span(reference, _code_mask(reference))
+    if not ex or not ref or _norm(ex[2]) == _norm(ref[2]):
+        return text, False
+    sections = _CONSTRUCTOR_SECTIONS | _DIAGNOSTIC_SECTIONS
+    if _sans_sections(ex[2], sections) != _sans_sections(ref[2], sections):
+        return text, False
+    return text[: ex[0]] + ref[2] + text[ex[1] :], True
 
 
 def _is_reclaimable_glue(name: str, cur: str, der: str) -> bool:
@@ -978,6 +1009,8 @@ def _splice_rows(
     array_re: re.Pattern,
     order: "list[str | None]",
     rows: "dict[str, str]",
+    *,
+    after: bool = False,
 ) -> str:
     """Insert *rows* into *target*'s *array_re* table where *order* puts them.
 
@@ -996,6 +1029,12 @@ def _splice_rows(
     trailing built-ins (``destroy``, ``__enter__``, ``__exit__``) after them.
     So `jm adopt --check` reported ``differs: table:PyMethodDef`` on a table
     only jm had touched.
+
+    With *after* (gh-2918), a row goes instead immediately after the last
+    entry before it in *order* that *target* holds, and before the first
+    after it only when none precedes it. That is how jm's own rows go into
+    the author's file: a row the author put before ``destroy`` stays right
+    before it, and jm's new one lands beside the jm row it follows.
 
     >>> t = '''static PyMethodDef T_methods[] = {
     ...     {"a", A, METH_NOARGS, NULL},
@@ -1019,11 +1058,28 @@ def _splice_rows(
     open_idx = array_re.search(mask).end() - 1
     close_idx = _match_brace(mask, open_idx)
     held: "dict[str | None, int]" = {}
+    ends: "dict[str | None, int]" = {}
     for s, e in _entry_spans(mask, open_idx + 1, close_idx):
-        held.setdefault(_entry_name(target, mask, s, e), s)
+        name = _entry_name(target, mask, s, e)
+        held.setdefault(name, s)
+        ends.setdefault(name, e)
     at_rows: "dict[int, list[str]]" = {}
+    after_rows: "dict[int, list[str]]" = {}
     for i, key in enumerate(order):
         if key not in rows:
+            continue
+        prev = next(
+            (k for k in reversed(order[:i]) if k is not None and k in ends),
+            None,
+        )
+        if after and prev is not None:
+            # The start of the line after the predecessor's own line.
+            nl = target.find("\n", ends[prev])
+            at = len(target) if nl == -1 else nl + 1
+            # At the indent the predecessor's entry opens at.
+            lead = target[target.rfind("\n", 0, held[prev]) + 1 : held[prev]]
+            indent = lead[: len(lead) - len(lead.lstrip())]
+            after_rows.setdefault(at, []).append(f"{indent}{rows[key]}")
             continue
         # With neither a successor nor a sentinel -- a table CPython would
         # read past -- the closing brace is all there is to stand before.
@@ -1034,11 +1090,15 @@ def _splice_rows(
         at_rows.setdefault(at, []).append(rows[key])
     # Right to left, so each offset still names the entry it was read from.
     out = target
-    for at in sorted(at_rows, reverse=True):
-        lead = out[out.rfind("\n", 0, at) + 1 : at]
-        indent = lead[: len(lead) - len(lead.lstrip())]
-        text = "".join(f"{r},\n{indent}" for r in at_rows[at])
-        out = out[:at] + text + out[at:]
+    for at in sorted({*at_rows, *after_rows}, reverse=True):
+        if at in after_rows:
+            text = "".join(f"{r},\n" for r in after_rows[at])
+            out = out[:at] + text + out[at:]
+        if at in at_rows:
+            lead = out[out.rfind("\n", 0, at) + 1 : at]
+            indent = lead[: len(lead) - len(lead.lstrip())]
+            text = "".join(f"{r},\n{indent}" for r in at_rows[at])
+            out = out[:at] + text + out[at:]
     return out
 
 
@@ -2447,10 +2507,13 @@ def init_kwargs_drift(existing: str, reference: str):
     *detail* is the human-readable summary and is ``""`` exactly when the two
     agree, so it doubles as the "is there drift" predicate.
     """
+    # Only a side with no constructor has nothing to compare. One that
+    # takes no keywords is the empty list, and losing the last one is drift
+    # too (gh-2918: `jm remove state` of an object's last field).
+    if not _init_body(existing) or not _init_body(reference):
+        return ((), (), False, "")
     ex = _init_kwargs(existing)
     ref = _init_kwargs(reference)
-    if not ex or not ref:
-        return ((), (), False, "")
 
     added = tuple(n for n in ref if n not in ex)
     removed = tuple(n for n in ex if n not in ref)
@@ -3142,37 +3205,51 @@ def _splice_first_array(
     # By name, not by text — see the matching note in
     # `transplant_missing_bindings`. The declaration already in *existing* has
     # been through the project's formatter; the one in *reference* has not.
-    _deps: list[str] = []
     # Seed with the wrappers about to be appended: now that `_file_scope_decls`
     # sees functions, one new wrapper naming another would otherwise carry it
     # as a dependency AND append it, i.e. define it twice.
     _have = set(_file_scope_decls(existing)) | set(_new)
-    for _n in _new:
-        for _name, _decl in _referenced_file_scope_decls(
-            reference, ref_funcs[_n]
-        ):
-            if _name not in _have:
-                _deps.append(_decl)
-                _have.add(_name)
-    funcs_text = "\n\n".join([*_deps, *(ref_funcs[n] for n in _new)])
-    if funcs_text:
-        funcs_text += "\n\n"
+    _deps = _carried(reference, _new, _have)
 
     out = existing
-    # Right-to-left: the slot sits inside the type object, which starts after
-    # the insertion point for the array, so editing it first keeps
-    # type_m.start() valid for the second splice.
     if f".{slot}" not in ex_mask[type_open:type_close]:
-        indent = "    "
-        out = (
-            out[:type_close]
-            + f"{indent}.{slot} = {array_name},\n"
-            + out[type_close:]
+        out = _splice_type_slot(out, reference, slot, array_name)
+    # gh-2918: the wrappers and the array where the render puts them, like
+    # every unit `transplant_missing_bindings` adds (`_splice_units`).
+    return _splice_units(out, reference, [*_deps, *_new, array_name])
+
+
+def _splice_type_slot(
+    text: str, reference: str, slot: str, array_name: str
+) -> str:
+    """*text*'s type object with ``.<slot> = <array_name>,`` added where
+    *reference*'s has it: after the line that precedes it there, when
+    *text*'s type holds that line once, else last (gh-627, gh-2918)."""
+    mask = _code_mask(text)
+    type_m = _TYPE_RE.search(mask)
+    assert type_m is not None
+    type_close = _match_brace(mask, type_m.end() - 1)
+    line = f"    .{slot} = {array_name},\n"
+    ref_mask = _code_mask(reference)
+    ref_m = _TYPE_RE.search(ref_mask)
+    if ref_m is not None:
+        body = reference[ref_m.end() : _match_brace(ref_mask, ref_m.end() - 1)]
+        lines = body.splitlines(True)
+        at = next(
+            (
+                i
+                for i, ln in enumerate(lines)
+                if ln.strip().startswith(f".{slot}")
+            ),
+            None,
         )
-    out = (
-        out[: type_m.start()] + funcs_text + array_text + out[type_m.start() :]
-    )
-    return out
+        if at:
+            prev = lines[at - 1]
+            here = text[type_m.end() : type_close]
+            if prev.strip() and here.count(prev) == 1:
+                cut = type_m.end() + here.index(prev) + len(prev)
+                return text[:cut] + lines[at] + text[cut:]
+    return text[:type_close] + line + text[type_close:]
 
 
 _IDENT_RE = re.compile(r"\b[A-Za-z_]\w*\b")
@@ -3378,37 +3455,275 @@ def transplant_missing_bindings(existing: str, reference: str) -> str:
         # gh-779 lesson restated: fixing only the branch the reporter's tree
         # took is how this class keeps coming back.
         _have = set(_file_scope_decls(out)) | set(_new_fns)
-        _preludes: list[str] = []
+        _units: list[str] = []
         for _n in _new_fns:
             _desc = _record.find_descriptor(reference, _n)
             # The structseq triple travels as one block, so one of its names
             # standing for all three is enough to know it is already there.
             if _desc and f"{_n}_type" not in _have:
-                _preludes.append(_desc)
+                _units += [
+                    u for u in _file_scope_decls(_desc) if u not in _have
+                ]
                 _have.update(_file_scope_decls(_desc))
             # gh-788: the structured-dtype cache and its builder are the same
             # kind of coupled block, and invisible to the generic
             # reference-following below for the reason `find_dtype` records.
             _dt = _record.find_dtype(reference, _n)
             if _dt and f"{_n}_dtype" not in _have:
-                _preludes.append(_dt)
+                _units += [u for u in _file_scope_decls(_dt) if u not in _have]
                 _have.update(_file_scope_decls(_dt))
-            for _name, _decl in _referenced_file_scope_decls(
-                reference, ref_funcs[_n]
-            ):
-                if _name not in _have:
-                    _preludes.append(_decl)
-                    _have.add(_name)
-        funcs_text = "\n\n".join(
-            [*_preludes, *(ref_funcs[n] for n in _new_fns)]
-        )
-        if funcs_text:
-            funcs_text += "\n\n"
-        # Rows first: they all land inside the table, after the decl offset,
-        # so decl_m.start() is still valid for the second splice.
-        out = _splice_rows(out, array_re, ref_order, missing_rows)
-        out = out[: decl_m.start()] + funcs_text + out[decl_m.start() :]
+        # Everything the new units reach at file scope, transitively: a
+        # wrapper calls a dtype builder that reads its cache (gh-2918).
+        _units += _carried(reference, [*_units, *_new_fns], _have)
+        # A row whose function jm only declares here -- a varargs method's
+        # body is the author's, in the core -- brings its prototype.
+        _protos = _extern_decls(reference)
+        _units += [
+            n
+            for n in missing_fn_names
+            if n in _protos and n not in _extern_decls(out) and n not in _have
+        ]
+        # Rows first: they all land inside the table, so the units spliced
+        # next are placed against the file as the rows left it.
+        out = _splice_rows(out, array_re, ref_order, missing_rows, after=True)
+        # gh-2918: each unit where the render puts it -- after the nearest
+        # unit before it that the file already has -- so a fragment that
+        # gains a member reads as the render does, around the author's text.
+        out = _splice_units(out, reference, [*_units, *_new_fns])
     return out
+
+
+def _is_dropped(member: str, drop_members: "frozenset[str]") -> bool:
+    """*member* is what this command just deleted, or derived from it.
+
+    The suffix match covers the satellites jm generates alongside a
+    method -- ``tune`` takes ``tune_max_out`` with it.
+
+    >>> _is_dropped("tune_max_out", frozenset({"tune"}))
+    True
+    >>> _is_dropped("tuner", frozenset({"tune"}))
+    False
+    """
+    return any(member == d or member.startswith(f"{d}_") for d in drop_members)
+
+
+def _cut(text: str, start: int, end: int) -> str:
+    """*text* without ``[start, end)``, taken as whole lines.
+
+    The span widens to the start of its first line and through the newline
+    ending its last (and a trailing ``,`` of a table row), and one blank
+    line is dropped where two would meet, so what is left reads as though
+    the span had never been rendered.
+    """
+    if text[end : end + 1] == ",":
+        end += 1
+    ls = text.rfind("\n", 0, start) + 1
+    if text[ls:start].strip():
+        ls = start
+    le = text.find("\n", end)
+    le = len(text) if le == -1 else le + 1
+    if text[end:le].strip():
+        le = end
+    out = text[:ls] + text[le:]
+    if out[max(0, ls - 2) : ls] == "\n\n" and out[ls : ls + 1] == "\n":
+        out = out[:ls] + out[ls + 1 :]
+    return out
+
+
+def _drop_empty_array(text: str, array_re: re.Pattern) -> str:
+    """*text* without its *array_re* table when no named row is left in
+    it, nor the type object's slot naming it."""
+    mask = _code_mask(text)
+    m = array_re.search(mask)
+    if m is None or _array_names(text, mask, array_re):
+        return text
+    close = _match_brace(mask, m.end() - 1)
+    end = close + 1 + (text[close + 1 : close + 2] == ";")
+    name = re.search(r"(\w+)\s*\[", text[m.start() : m.end()]).group(1)
+    text = _cut(text, m.start(), end)
+    slot = re.search(rf"^[ \t]*\.tp_\w+\s*=\s*{name}\s*,[ \t]*\n", text, re.M)
+    if slot is not None:
+        text = text[: slot.start()] + text[slot.end() :]
+    return text
+
+
+def drop_bindings(
+    existing: str, reference: str, drop_members: "frozenset[str]"
+) -> str:
+    """*existing* without the bindings of the members a command removed.
+
+    In place (gh-2918): each ``PyMethodDef`` / ``PyGetSetDef`` row named for
+    a member in *drop_members* (or a satellite of one, `_is_dropped`) that
+    *reference* no longer binds is cut, then every file-scope static -- the
+    wrapper, a record's descriptor, an enum table -- that only those rows
+    reached, and so on until nothing more is orphaned. A name *reference*
+    still declares, or that something left in the file still uses, stays;
+    so does everything not reached from a dropped row, which is the
+    author's.
+    """
+    if not drop_members:
+        return existing
+    out = existing
+    pending: "set[str]" = set()
+    ref_mask = _code_mask(reference)
+    for array_re in (_METHODS_RE, _GETSET_RE):
+        mask = _code_mask(out)
+        keep = _array_names(reference, ref_mask, array_re)
+        gone = [
+            (name, span)
+            for name, span in _array_names(out, mask, array_re).items()
+            if name not in keep and _is_dropped(name, drop_members)
+        ]
+        for _name, span in gone:
+            pending.update(_row_fn_names(out, mask, span))
+        for _name, (s, e) in sorted(gone, key=lambda g: -g[1][0]):
+            out = _cut(out, s, e + 1)
+        # The last row gone from a table the render no longer has: the
+        # table goes too, with the type slot pointing at it (the reverse
+        # of `_splice_first_array`).
+        if gone and array_re.search(ref_mask) is None:
+            out = _drop_empty_array(out, array_re)
+    ref_decls = set(_file_scope_decls(reference))
+    while pending:
+        decls = _file_scope_decls(out)
+        name = pending.pop()
+        decl = decls.get(name)
+        if decl is None or name in ref_decls or out.count(decl) != 1:
+            continue
+        at = out.index(decl)
+        rest = out[:at] + out[at + len(decl) :]
+        if name in _IDENT_RE.findall(_code_mask(rest)):
+            continue
+        start = _leading_comment_start(out, at)
+        out = _respace(_cut(out, start, at + len(decl)), reference, start)
+        pending.update(
+            n
+            for n in set(_IDENT_RE.findall(_code_mask(decl))) - {name}
+            if n in decls
+        )
+    return out
+
+
+def _carried(
+    reference: str, names: "list[str]", have: "set[str]"
+) -> "list[str]":
+    """The file-scope units *names* reach in *reference*, transitively,
+    that *have* does not hold yet; *have* gains each.
+
+    gh-779 carried what a new wrapper names. One level was not enough once
+    a verb splices into the author's file (gh-2918): the wrapper names a
+    record's dtype builder, which reads a cache the wrapper does not, and
+    the fragment gained a builder reading a symbol nothing declared.
+    """
+    decls = _file_scope_decls(reference)
+    out: "list[str]" = []
+    work = [n for n in names if n in decls]
+    while work:
+        for name, _decl in _referenced_file_scope_decls(
+            reference, decls[work.pop(0)]
+        ):
+            if name not in have:
+                have.add(name)
+                out.append(name)
+                work.append(name)
+    return out
+
+
+#: A file-scope ``extern`` prototype: `extern <type>\n<name>(...);`.
+_EXTERN_RE = re.compile(r"^extern\b[^;={]*?\b(\w+)\s*\([^;{]*\)\s*;", re.M)
+
+
+def _extern_decls(text: str) -> "dict[str, str]":
+    """``{name: prototype}`` for each file-scope ``extern`` function
+    prototype in *text* -- what a varargs row binds, whose body is the
+    author's in the core (gh-2918).
+
+    >>> _extern_decls("extern PyObject *\\np_f(PyObject *);\\n")
+    {'p_f': 'extern PyObject *\\np_f(PyObject *);'}
+    """
+    mask = _code_mask(text)
+    return {
+        m.group(1): text[m.start() : m.end()]
+        for m in _EXTERN_RE.finditer(mask)
+    }
+
+
+def _units_of(text: str) -> "dict[str, str]":
+    """Every file-scope unit of *text* a splice anchors on, by name: the
+    statics (`_file_scope_decls`) and the ``extern`` prototypes."""
+    return {**_extern_decls(text), **_file_scope_decls(text)}
+
+
+def _respace(text: str, reference: str, at: int) -> str:
+    """*text* with the whitespace run at *at* spaced as *reference* spaces
+    it, when it separates two units that are neighbours there (gh-2918).
+
+    A splice or a cut leaves the spacing the file had: an empty template
+    slot renders as a blank line a filled one does not, so a unit spliced
+    into it, or the last one cut from it, leaves a blank line too many or
+    too few. Only a run of whitespace is touched, and only between two of
+    jm's units whose order *reference* fixes, so the author's text and its
+    spacing are never moved.
+    """
+    lo = len(text[:at].rstrip())
+    hi = at + len(text[at:]) - len(text[at:].lstrip())
+    units = _units_of(text)
+    left = next((n for n, u in units.items() if text[:lo].endswith(u)), None)
+    right = next((n for n, u in units.items() if text.startswith(u, hi)), None)
+    ref = _units_of(reference)
+    if left not in ref or right not in ref:
+        return text
+    l_end = reference.index(ref[left]) + len(ref[left])
+    r_at = reference.index(ref[right])
+    between = reference[l_end:r_at]
+    if between.strip():
+        # A comment above the right unit, or a unit between them: not
+        # neighbours as bare units, so the gap is not jm's alone.
+        return text
+    return text[:lo] + between + text[hi:]
+
+
+def _splice_units(text: str, reference: str, names: "list[str]") -> str:
+    """*text* with each file-scope unit in *names* spliced in from
+    *reference*, where *reference* puts it (gh-2918).
+
+    A unit is a file-scope static (`_file_scope_decls`): a wrapper, a table,
+    a record's descriptor. Each lands right after the nearest unit before it
+    in *reference* that *text* already defines, carrying the gap that
+    precedes it there -- its blank lines and the comment above it -- so a
+    fragment gaining a member reads as a fresh render does, and anything
+    the author wrote after that unit stays after the new one. With no such
+    unit before it, it goes ahead of the first one after it; with neither,
+    at the end. Every anchor is a unit found exactly once, by name.
+    """
+    ref = _units_of(reference)
+    pos = {n: reference.index(t) for n, t in ref.items()}
+    order = sorted(pos, key=pos.__getitem__)
+    for name in sorted({n for n in names if n in pos}, key=pos.__getitem__):
+        have = _units_of(text)
+        if name in have:
+            continue
+        i = order.index(name)
+        start, end = pos[name], pos[name] + len(ref[name])
+        gap = pos[order[i - 1]] + len(ref[order[i - 1]]) if i else start
+        before = [
+            u for u in order[:i] if u in have and text.count(have[u]) == 1
+        ]
+        after = [
+            u for u in order[i + 1 :] if u in have and text.count(have[u]) == 1
+        ]
+        if before:
+            at = text.index(have[before[-1]]) + len(have[before[-1]])
+            text = text[:at] + reference[gap:end] + text[at:]
+            text = _respace(text, reference, at + len(reference[gap:end]))
+        elif after:
+            nxt = order[i + 1]
+            tail = reference[end : pos[nxt]] if nxt == after[0] else "\n\n"
+            at = _leading_comment_start(text, text.index(have[after[0]]))
+            text = text[:at] + reference[start:end] + tail + text[at:]
+        else:
+            text = text + reference[gap:end]
+    return text
 
 
 def _leading_comment_start(text: str, start: int) -> int:
@@ -3552,17 +3867,10 @@ def transplant_hand_written(
     orphans = [n for n in ex_funcs if n not in ref_funcs]
 
     def _dropped(member: str) -> bool:
-        """*member* is what this command just deleted, or derived from it.
-
-        The suffix match covers the satellites jm generates alongside a
-        method — ``tune`` takes ``tune_max_out`` with it. Without this,
-        `jm remove --method` would delete the method from the manifest and
-        the `.pyi` while the binding it carried lived on forever, which is
-        the mirror image of the bug this function exists to fix.
-        """
-        return any(
-            member == d or member.startswith(f"{d}_") for d in drop_members
-        )
+        # Without this, `jm remove --method` would delete the method from
+        # the manifest and the `.pyi` while the binding it carried lived
+        # on forever: the mirror image of the bug this function fixes.
+        return _is_dropped(member, drop_members)
 
     out = reference
     ex_mask = _code_mask(existing)
@@ -3737,199 +4045,281 @@ def refresh_module_fragment_docs(
             existing = frag.read_text(encoding="utf-8")
             reference = R.render_module_ext_fragment(ctx)
             fb = R.render_module_ext_fragment(fallback[comp])
-            _reclaimed: list[str] = []
-            # gh-1191: a manifest `doc` is the author's declaration of what
-            # this text is, so a fragment slot that disagrees is stale rather
-            # than hand-written. Without this an EDIT to one reached the
-            # `.pyi` and stopped — jm had the corrected text and declined to
-            # write it, and `apply` said nothing.
-            _authored = manifest_documented(cfg, ctx["component"], comp)
-            updated = transplant_docs(
+            _rel = frag.relative_to(root) if frag.is_absolute() else frag
+            updated = reconcile_fragment(
+                cfg,
+                ctx,
+                _rel,
                 existing,
                 reference,
                 fb,
-                _reclaimed,
-                authored=_authored,
-                # gh-2401: the render's own predicate, asked of the
-                # manifest's prose (`_stubs.MANIFEST_CLASS_DOC_INPUTS`),
-                # not a second, narrower reading of the manifest.
-                authored_tp_doc=ctx["tp_doc_declared"],
+                dry_run=dry_run,
+                property_findings=property_findings,
             )
-            # gh-440: a new method/property added to the manifest since this
-            # fragment was last generated is missing entirely -- splice it in
-            # additively rather than requiring delete-and-recreate.
-            updated = transplant_missing_bindings(updated, reference)
-            _rel = frag.relative_to(root) if frag.is_absolute() else frag
-            # gh-767: repair the one class of drifted binding that has no
-            # authoring path (`*_max_out`) before reporting the rest, so a
-            # member jm can and does fix is not also warned about.
-            updated, _fixed = refresh_glue_bindings(updated, reference)
-            for _name in _fixed:
-                print(f"  update  {_rel}: {_name} binding arity")
-            # gh-1273: the `[[enum]]` tables, on the same licence -- jm owns
-            # every byte of them and there is nothing in one to author, so a
-            # frozen table is stale rather than hand-written. Loud for the
-            # same reason the reclaim above is: the diff is right there.
-            updated, _etabs, _emsgs = refresh_enum_tables(updated, reference)
-            for _tab, _old, _new in _etabs:
-                # What changed, not how many: `(3 -> 3 value(s))` is what a
-                # reorder prints, and it reads as a no-op on the one change
-                # that is dangerous.
-                _added = _new[len(_old) :] if _new[: len(_old)] == _old else []
-                _what = (
-                    "+" + ", ".join(_added)
-                    if _added
-                    else "now " + ", ".join(_new)
-                )
-                print(f"  update  {_rel}: enum table {_tab} ({_what})")
-                # A value APPENDED keeps every existing int meaning what it
-                # meant; anything else silently re-numbers data already
-                # written by the C, which the `[[enum]]` contract forbids
-                # (order IS the int) and jm cannot undo by rewriting a table.
-                if _new[: len(_old)] != _old:
-                    _report.warn(
-                        f"{_rel}: {_tab} changed by more than an append "
-                        f"({_old} -> {_new}) -- every C int already stored "
-                        "against the old order now means something else",
-                        # Gating, on the same test `warn_init_kwargs_drift`
-                        # meets: re-numbering a stored discriminant is a
-                        # correctness break jm cannot repair by rewriting the
-                        # table, so `status --check` must fail on it.
-                        gates=True,
-                    )
-            if _emsgs:
-                print(
-                    f"  update  {_rel}: refreshed enum choices in the "
-                    f"refusal for {', '.join(sorted(set(_emsgs)))}"
-                )
-            # gh-871: the reclaim is unconditional now, so it is also loud.
-            # This is the whole safety story for overwriting a docstring
-            # somebody may have hand-edited: it is named, in the same place a
-            # repaired arity is named, and the diff is right there.
-            #
-            # gh-1288 widened the population from glue to every slot whose
-            # text jm cannot prove it wrote, so the wording dropped
-            # "jm-owned" -- it was accurate while only glue could appear here
-            # and would now be a claim about text that may be the author's.
-            # It names the source instead, which is the actionable half: the
-            # header is where the prose has to change.
-            if _reclaimed:
-                print(
-                    f"  update  {_rel}: docstring(s) rewritten from the "
-                    f"header for {', '.join(sorted(set(_reclaimed)))}"
-                )
-            # gh-622: the splice above is additive by name, so a member whose
-            # *signature* changed keeps its old binding while the .pyi takes
-            # the new one. Nothing can re-render it here (the body is the
-            # user's), so report it — after the splice, so a member that was
-            # just added correctly is not also flagged.
-            warn_signature_drift(_rel, updated, reference)
-            # doppler#616: a refresh that loses no member can still rewrite
-            # the constructor's kwlist. Invisible to a member-level audit, so
-            # it gets its own report.
-            # gh-1290: and a record whose `result_fields` changed. Invisible
-            # to the same audit for the same reason -- no member is lost, the
-            # shape of one changed -- and doubly so since gh-1267 refreshes
-            # the descriptor's DOC, so a stale record announces itself as
-            # "DevRec(a, b)" while its arity still says 1.
-            warn_record_drift(_rel, updated, reference)
-            # gh-541: the teardown wrappers are manifest-derived, not
-            # hand-owned, once [<obj>.destroy] exists. transplant_missing_
-            # bindings above is additive by name, so it adds the alias ROW but
-            # leaves a pre-existing `<Obj>_destroy`/`<Obj>_exit` body swallowing
-            # the status — the exact silent revert this feature exists to
-            # prevent. Overwrite those two from the reference. Scoped to
-            # declaring objects, so every other fragment is untouched.
-            # gh-2055: and every record dtype builder, on the same licence
-            # -- it is the declared columns and nothing else, so a kept one
-            # describes the old element while the contract asserts the new.
-            # The one list is `_object.jm_owned_functions`, which the
-            # regenerate path reads too. gh-2187: a teardown jm wrote for
-            # the other lending status is on it, where this struct carries
-            # what the render's body needs -- reconciled just below.
-            # gh-2227: first the struct's jm fields, so every body restored
-            # below -- a parking teardown, the dealloc releasing an owner,
-            # a wrapper transplanted above -- finds the fields it uses.
-            updated, _added, _removed = O.reconcile_struct_fields(
-                updated, reference, ctx["Component"]
-            )
-            if _added or _removed:
-                print(
-                    f"  update  {_rel}: object struct fields"
-                    + (f" +{', +'.join(_added)}" if _added else "")
-                    + (f" -{', -'.join(_removed)}" if _removed else "")
-                )
-            # tp_dealloc releases what those fields hold, and only its
-            # lines that read them are jm's: an older fragment frees its own
-            # buffers there, which its kept wrappers still fill.
-            updated, _freed = O.reconcile_dealloc(
-                updated, reference, ctx["ComponentW"]
-            )
-            if _freed:
-                print(f"  update  {_rel}: {ctx['ComponentW']}_dealloc")
-            # gh-2555 / gh-2827: the kept constructor, through the one
-            # reconcile a member verb runs too (`reconcile_constructor`).
-            updated = reconcile_constructor(_rel, updated, reference)
-            _was = O._extract_c_function_bodies(updated)
-            _own_names = O.jm_owned_functions(
-                cfg, ctx, reference, kept=_was, into=updated
-            )
-            if _own_names:
-                _ref_funcs = O._extract_c_function_bodies(reference)
-                _own = {
-                    n: _ref_funcs[n] for n in _own_names if n in _ref_funcs
-                }
-                if _own:
-                    updated = O._restore_c_function_bodies(updated, _own)
-                # Loud, as the enum tables above are: a builder that moves is
-                # a binding that now accepts different rows. Compared as
-                # tokens, so a formatted fragment is not "changed" by layout.
-                for _n in _record.dtype_builders(reference):
-                    if _n in _was and _n in _own:
-                        if _norm_unit(_was[_n]) != _norm_unit(_own[_n]):
-                            print(f"  update  {_rel}: record dtype {_n}")
-            # gh-2538: a kept property wrapper is the author's, so one that
-            # drops a status the manifest declares -- a getter_status read,
-            # a setter's `error` -- would compile, pass, and never raise.
-            # jm cannot tell its own old render from an edit by reading the
-            # text, so it does not rewrite the wrapper: it refuses, naming
-            # the delete-and-reapply that hands the unit back to jm.
-            _breaks = property_status_breaks(updated, reference)
-            if property_findings is not None:
-                property_findings += [
-                    (Path(_rel).as_posix(), _b) for _b in _breaks
-                ]
-            _breaks = [f"{_rel}: {_b}" for _b in _breaks]
-            if _breaks and not dry_run:
-                raise _report.Refusal(
-                    "\n".join([*_breaks, PROPERTY_STATUS_FIX])
-                )
-            # gh-404: a serializable object whose sacred fragment predates the
-            # flag (or was hand-written) lacks the state triplet — inject it.
-            # (Usually already covered by the general splice above, since the
-            # triplet is part of the same rendered reference; kept as a
-            # redundant, idempotent safety net.)
-            if C.is_serializable(cfg, comp):
-                from ._context._methods import serializable_triplet_parts
-
-                wp = (
-                    f"{ctx['Component']}Obj"
-                    if C.is_no_state(cfg, comp)
-                    else ctx["Component"]
-                )
-                c_funcs, pmd, _ = serializable_triplet_parts(
-                    comp,
-                    ctx["Component"],
-                    wp,
-                    csym=ctx["csym"],
-                    status_errors=C.set_state_status_errors(cfg, comp),
-                )
-                updated = transplant_state_triplet(updated, c_funcs, pmd)
             if updated != existing:
                 if not dry_run:
                     _textio.write_text(frag, updated)
                 changed.append(frag)
     return changed
+
+
+def reconcile_fragment(
+    cfg: dict,
+    ctx: dict,
+    rel: "Path | str",
+    existing: str,
+    reference: str,
+    fb: str,
+    *,
+    dry_run: bool = False,
+    property_findings: "list[tuple[str, str]] | None" = None,
+    released_conditions: "frozenset[str]" = frozenset(),
+) -> str:
+    """Bring a kept fragment on disk to the manifest, in place.
+
+    The author's file is the base, and jm's parts are reconciled into it,
+    each where it stands: the doc slots, a binding the manifest has gained
+    (gh-440), the bindings with no authoring path (gh-767), the enum tables
+    (gh-1273), the object struct's jm fields and the dealloc lines that
+    free them (gh-2227), the constructor (gh-2555), and the functions jm
+    owns outright (`_object.jm_owned_functions`). Everything else in the
+    file -- a static helper, a comment, a ``#define``, a hand-added binding
+    -- is the author's text, and is left byte for byte where it is.
+
+    The one reconcile of a kept fragment: `jm apply` runs it over every
+    fragment (`refresh_module_fragment_docs`), and every member verb over
+    the fragments it touches (`_object._regenerate_module_now`, gh-2918),
+    so the two cannot diverge on what they keep.
+
+    Parameters
+    ----------
+    cfg : dict
+        The project manifest.
+    ctx : dict
+        The fragment's component context (`build_component_ctxs`).
+    rel : Path or str
+        The fragment's path as the messages name it.
+    existing : str
+        The fragment on disk.
+    reference : str
+        A fresh render of the fragment from *ctx*.
+    fb : str
+        The fragment rendered from the fallback context (no header docs),
+        which tells jm's own generic doc text from the author's.
+    dry_run : bool
+        Compute without refusing (`status`), as for
+        `refresh_module_fragment_docs`.
+    property_findings : list, optional
+        Receives each property wrapper that ignores a declared status
+        (gh-2538).
+    released_conditions : frozenset of str
+        The warning conditions this command released (gh-2827), whose
+        constructor block is jm's to drop.
+
+    Returns
+    -------
+    str
+        The reconciled fragment text.
+    """
+    from . import _object as O
+
+    comp = ctx.get("frag_id", ctx["component"])
+    _rel = rel
+    _reclaimed: list[str] = []
+    # gh-1191: a manifest `doc` is the author's declaration of what
+    # this text is, so a fragment slot that disagrees is stale rather
+    # than hand-written. Without this an EDIT to one reached the
+    # `.pyi` and stopped — jm had the corrected text and declined to
+    # write it, and `apply` said nothing.
+    _authored = manifest_documented(cfg, ctx["component"], comp)
+    updated = transplant_docs(
+        existing,
+        reference,
+        fb,
+        _reclaimed,
+        authored=_authored,
+        # gh-2401: the render's own predicate, asked of the
+        # manifest's prose (`_stubs.MANIFEST_CLASS_DOC_INPUTS`),
+        # not a second, narrower reading of the manifest.
+        authored_tp_doc=ctx["tp_doc_declared"],
+    )
+    # gh-440: a new method/property added to the manifest since this
+    # fragment was last generated is missing entirely -- splice it in
+    # additively rather than requiring delete-and-recreate.
+    updated = transplant_missing_bindings(updated, reference)
+    # gh-767: repair the one class of drifted binding that has no
+    # authoring path (`*_max_out`) before reporting the rest, so a
+    # member jm can and does fix is not also warned about.
+    updated, _fixed = refresh_glue_bindings(updated, reference)
+    for _name in _fixed:
+        print(f"  update  {_rel}: {_name} binding arity")
+    # gh-1273: the `[[enum]]` tables, on the same licence -- jm owns
+    # every byte of them and there is nothing in one to author, so a
+    # frozen table is stale rather than hand-written. Loud for the
+    # same reason the reclaim above is: the diff is right there.
+    updated, _etabs, _emsgs = refresh_enum_tables(updated, reference)
+    for _tab, _old, _new in _etabs:
+        # What changed, not how many: `(3 -> 3 value(s))` is what a
+        # reorder prints, and it reads as a no-op on the one change
+        # that is dangerous.
+        _added = _new[len(_old) :] if _new[: len(_old)] == _old else []
+        _what = "+" + ", ".join(_added) if _added else "now " + ", ".join(_new)
+        print(f"  update  {_rel}: enum table {_tab} ({_what})")
+        # A value APPENDED keeps every existing int meaning what it
+        # meant; anything else silently re-numbers data already
+        # written by the C, which the `[[enum]]` contract forbids
+        # (order IS the int) and jm cannot undo by rewriting a table.
+        if _new[: len(_old)] != _old:
+            _report.warn(
+                f"{_rel}: {_tab} changed by more than an append "
+                f"({_old} -> {_new}) -- every C int already stored "
+                "against the old order now means something else",
+                # Gating, on the same test `warn_init_kwargs_drift`
+                # meets: re-numbering a stored discriminant is a
+                # correctness break jm cannot repair by rewriting the
+                # table, so `status --check` must fail on it.
+                gates=True,
+            )
+    if _emsgs:
+        print(
+            f"  update  {_rel}: refreshed enum choices in the "
+            f"refusal for {', '.join(sorted(set(_emsgs)))}"
+        )
+    # gh-871: the reclaim is unconditional now, so it is also loud.
+    # This is the whole safety story for overwriting a docstring
+    # somebody may have hand-edited: it is named, in the same place a
+    # repaired arity is named, and the diff is right there.
+    #
+    # gh-1288 widened the population from glue to every slot whose
+    # text jm cannot prove it wrote, so the wording dropped
+    # "jm-owned" -- it was accurate while only glue could appear here
+    # and would now be a claim about text that may be the author's.
+    # It names the source instead, which is the actionable half: the
+    # header is where the prose has to change.
+    if _reclaimed:
+        print(
+            f"  update  {_rel}: docstring(s) rewritten from the "
+            f"header for {', '.join(sorted(set(_reclaimed)))}"
+        )
+    # gh-622: the splice above is additive by name, so a member whose
+    # *signature* changed keeps its old binding while the .pyi takes
+    # the new one. Nothing can re-render it here (the body is the
+    # user's), so report it — after the splice, so a member that was
+    # just added correctly is not also flagged.
+    warn_signature_drift(_rel, updated, reference)
+    # doppler#616: a refresh that loses no member can still rewrite
+    # the constructor's kwlist. Invisible to a member-level audit, so
+    # it gets its own report.
+    # gh-1290: and a record whose `result_fields` changed. Invisible
+    # to the same audit for the same reason -- no member is lost, the
+    # shape of one changed -- and doubly so since gh-1267 refreshes
+    # the descriptor's DOC, so a stale record announces itself as
+    # "DevRec(a, b)" while its arity still says 1.
+    warn_record_drift(_rel, updated, reference)
+    # gh-541: the teardown wrappers are manifest-derived, not
+    # hand-owned, once [<obj>.destroy] exists. transplant_missing_
+    # bindings above is additive by name, so it adds the alias ROW but
+    # leaves a pre-existing `<Obj>_destroy`/`<Obj>_exit` body swallowing
+    # the status — the exact silent revert this feature exists to
+    # prevent. Overwrite those two from the reference. Scoped to
+    # declaring objects, so every other fragment is untouched.
+    # gh-2055: and every record dtype builder, on the same licence
+    # -- it is the declared columns and nothing else, so a kept one
+    # describes the old element while the contract asserts the new.
+    # The one list is `_object.jm_owned_functions`, which the
+    # regenerate path reads too. gh-2187: a teardown jm wrote for
+    # the other lending status is on it, where this struct carries
+    # what the render's body needs -- reconciled just below.
+    # gh-2227: first the struct's jm fields, so every body restored
+    # below -- a parking teardown, the dealloc releasing an owner,
+    # a wrapper transplanted above -- finds the fields it uses.
+    updated, _added, _removed = O.reconcile_struct_fields(
+        updated, reference, ctx["Component"]
+    )
+    if _added or _removed:
+        print(
+            f"  update  {_rel}: object struct fields"
+            + (f" +{', +'.join(_added)}" if _added else "")
+            + (f" -{', -'.join(_removed)}" if _removed else "")
+        )
+    # tp_dealloc releases what those fields hold, and only its
+    # lines that read them are jm's: an older fragment frees its own
+    # buffers there, which its kept wrappers still fill.
+    updated, _freed = O.reconcile_dealloc(
+        updated, reference, ctx["ComponentW"]
+    )
+    if _freed:
+        print(f"  update  {_rel}: {ctx['ComponentW']}_dealloc")
+    # gh-2555 / gh-2827: the kept constructor, through the one
+    # reconcile a member verb runs too (`reconcile_constructor`).
+    updated = reconcile_constructor(
+        _rel, updated, reference, released_conditions=released_conditions
+    )
+    _was = O._extract_c_function_bodies(updated)
+    _own_names = O.jm_owned_functions(
+        cfg, ctx, reference, kept=_was, into=updated
+    )
+    if _own_names:
+        _ref_funcs = O._extract_c_function_bodies(reference)
+        _own = {n: _ref_funcs[n] for n in _own_names if n in _ref_funcs}
+        if _own:
+            updated = O._restore_c_function_bodies(updated, _own)
+        # gh-2918: a record wrapper jm owns (gh-2889) builds its rows into
+        # the file-scope descriptor beside it, so the descriptor -- its
+        # fields, its arity -- is the same declaration and moves with it;
+        # kept, the new wrapper filled a table of the old columns.
+        for _n in _own:
+            _new_desc = _record.find_descriptor(reference, _n)
+            _old_desc = _record.find_descriptor(updated, _n)
+            if (
+                _new_desc
+                and _old_desc
+                and _old_desc != _new_desc
+                and updated.count(_old_desc) == 1
+            ):
+                updated = updated.replace(_old_desc, _new_desc, 1)
+                print(f"  update  {_rel}: record descriptor {_n}")
+        # Loud, as the enum tables above are: a builder that moves is
+        # a binding that now accepts different rows. Compared as
+        # tokens, so a formatted fragment is not "changed" by layout.
+        for _n in _record.dtype_builders(reference):
+            if _n in _was and _n in _own:
+                if _norm_unit(_was[_n]) != _norm_unit(_own[_n]):
+                    print(f"  update  {_rel}: record dtype {_n}")
+    # gh-2538: a kept property wrapper is the author's, so one that
+    # drops a status the manifest declares -- a getter_status read,
+    # a setter's `error` -- would compile, pass, and never raise.
+    # jm cannot tell its own old render from an edit by reading the
+    # text, so it does not rewrite the wrapper: it refuses, naming
+    # the delete-and-reapply that hands the unit back to jm.
+    _breaks = property_status_breaks(updated, reference)
+    if property_findings is not None:
+        property_findings += [(Path(_rel).as_posix(), _b) for _b in _breaks]
+    _breaks = [f"{_rel}: {_b}" for _b in _breaks]
+    if _breaks and not dry_run:
+        raise _report.Refusal("\n".join([*_breaks, PROPERTY_STATUS_FIX]))
+    # gh-404: a serializable object whose sacred fragment predates the
+    # flag (or was hand-written) lacks the state triplet — inject it.
+    # (Usually already covered by the general splice above, since the
+    # triplet is part of the same rendered reference; kept as a
+    # redundant, idempotent safety net.)
+    if C.is_serializable(cfg, comp):
+        from ._context._methods import serializable_triplet_parts
+
+        wp = (
+            f"{ctx['Component']}Obj"
+            if C.is_no_state(cfg, comp)
+            else ctx["Component"]
+        )
+        c_funcs, pmd, _ = serializable_triplet_parts(
+            comp,
+            ctx["Component"],
+            wp,
+            csym=ctx["csym"],
+            status_errors=C.set_state_status_errors(cfg, comp),
+        )
+        updated = transplant_state_triplet(updated, c_funcs, pmd)
+    return updated
 
 
 #: gh-2538: a property's getter or setter wrapper, by function name.
