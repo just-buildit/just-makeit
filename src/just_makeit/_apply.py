@@ -34,6 +34,7 @@ try:
     import tomllib
 except ModuleNotFoundError:  # Python < 3.11
     import tomli as tomllib
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from . import _config as C
@@ -2261,7 +2262,10 @@ def _include_left_dirs(
 
 
 def _sync_missing(
-    temp_root: Path, root: Path, owned: "set | None" = None
+    temp_root: Path,
+    root: Path,
+    owned: "set | None" = None,
+    held: "Callable[[Path], bool] | None" = None,
 ) -> list[Path]:
     """Copy every file present in *temp_root* but missing from *root*.
 
@@ -2269,6 +2273,10 @@ def _sync_missing(
     content (gh-1448). Those are OVERWRITTEN rather than skipped -- the
     one line that made a module fragment sacred and a standalone object's
     `_ext.c` glue, for the same generated wrapper code.
+
+    *held* (gh-2906) answers whether an existing file is one
+    `C.may_write_module_file` keeps: an owned file it holds is left as it
+    is, with a ``keep`` line when the render differs.
 
     Returns the created paths, relative to *root*."""
     # Stamp newly-created source files 2 s in the future so GNU Make
@@ -2290,6 +2298,12 @@ def _sync_missing(
             continue
         dst = root / rel
         if dst.exists() and not (owned and rel in owned):
+            continue
+        if dst.exists() and held is not None and held(dst):
+            if dst.read_bytes() != src.read_bytes():
+                from ._object import kept
+
+                kept(dst)
             continue
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_bytes(src.read_bytes())
@@ -2787,6 +2801,89 @@ def _merge_module_init_file(
     return rewrapped
 
 
+class Held:
+    """What a :func:`holding` block changed among the files it may write."""
+
+    def __init__(self) -> None:
+        self.changed: "list[Path]" = []
+
+
+@contextlib.contextmanager
+def holding(
+    cfg: dict,
+    root: Path,
+    paths: "list[Path]",
+    honor: bool = True,
+    module: "str | None" = None,
+) -> "Iterator[Held]":
+    """Keep each of *paths* the one write guard holds, across the block.
+
+    gh-2906. `apply` and the verbs rewrite some files by routes other than
+    :func:`_overwrite_if_changed` -- the root CMakeLists splices, the
+    package and module ``__init__.py`` merges, a fragment's doc refresh,
+    the link-check table, the element contract. Each asks the one question
+    a member verb's writes ask, `C.may_write_module_file`, before its block
+    runs: a file that question holds is read first and, when the block
+    changed it, put back byte for byte, mtime included, with a ``keep``
+    line (`_object.kept`); a held file that did not exist (a
+    ``no_generate`` module's) is not left created. Read-modify-write
+    splices answer only "did I change the file", so restoring after is how
+    one guard serves all of them without a second copy of each splice's
+    logic. A ``with`` block, not a callback, so the writer is still called
+    from its caller's frame, which the gates that trace a writer's callers
+    read (gh-1985).
+
+    *honor* is ``apply``'s *honor_status_allow*: `status` replays on a
+    scratch copy with it false, because it needs the real diff (gh-441).
+    The yielded :class:`Held`'s ``changed`` lists the files of *paths* the
+    block changed and may write -- what each caller's ``updated`` list
+    wants, so a kept file is never handed to the formatter as written.
+    """
+    from ._object import kept
+
+    held: "dict[Path, tuple[bytes, os.stat_result] | None]" = {
+        p: ((p.read_bytes(), p.stat()) if p.is_file() else None)
+        for p in paths
+        if honor and not C.may_write_module_file(cfg, module, root, p)
+    }
+    before = {
+        p: p.read_bytes() for p in paths if p.is_file() and p not in held
+    }
+    out = Held()
+    try:
+        yield out
+    finally:
+        for p in paths:
+            if p in held:
+                snap = held[p]
+                if snap is None:
+                    if p.is_file():
+                        p.unlink()
+                    continue
+                data, st = snap
+                if not p.is_file() or p.read_bytes() != data:
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_bytes(data)
+                    os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))
+                    kept(p)
+            elif p.is_file() and before.get(p) != p.read_bytes():
+                out.changed.append(p)
+
+
+def held_writes(
+    cfg: dict,
+    root: Path,
+    paths: "list[Path]",
+    honor: bool,
+    write: "Callable[[], object]",
+    module: "str | None" = None,
+) -> "list[Path]":
+    """:func:`holding` around one call of *write*: the files it changed."""
+    with holding(cfg, root, paths, honor, module) as h:
+        write()
+    return h.changed
+
+
 def _overwrite_if_changed(
     real: Path,
     temp: Path,
@@ -2815,8 +2912,16 @@ def _overwrite_if_changed(
     """
     if not real.exists() or not temp.exists():
         return False
-    if honor_status_allow and cfg is not None and C.status_allowed(cfg, rel):
-        return False
+    # gh-2906: the one question every writer asks (`C.may_write_module_file`).
+    # *rel* names *real* from the project root, so the root is that many
+    # levels up.
+    root = real.parents[len(Path(rel).parts) - 1] if rel else None
+    held = (
+        honor_status_allow
+        and cfg is not None
+        and root is not None
+        and not C.may_write_module_file(cfg, None, root, real)
+    )
     new_bytes = temp.read_bytes()
     if cfg is not None and real.suffix == ".pyi":
         try:
@@ -2829,6 +2934,11 @@ def _overwrite_if_changed(
         except UnicodeDecodeError:
             pass
     if real.read_bytes() == new_bytes:
+        return False
+    if held:
+        from ._object import kept
+
+        kept(real)
         return False
     if real.name == "CMakeLists.txt" and real.parent.parent.name == "src":
         try:
@@ -3140,7 +3250,9 @@ def _refuse_cmake_that_would_lose(
         d = temp.parent.name
         rel = temp.relative_to(temp_root).as_posix()
         real = root / rel
-        if not real.is_file() or C.status_allowed(cfg, rel):
+        if not real.is_file() or not C.may_write_module_file(
+            cfg, None, root, real
+        ):
             continue
         original = real.read_text(encoding="utf-8")
         written = temp.read_text(encoding="utf-8")
@@ -3487,21 +3599,41 @@ def _sync_aggregates(
 
     real_cmake = root / "CMakeLists.txt"
     temp_cmake = temp_root / "CMakeLists.txt"
+
+    # gh-2906: every write below asks `C.may_write_module_file` through
+    # `held_writes`, as the module loop's glue does through
+    # `_overwrite_if_changed`.
+    def _held(path: Path, write: "Callable[[], object]") -> "list[Path]":
+        return held_writes(cfg, root, [path], honor_status_allow, write)
+
     if real_cmake.exists() and temp_cmake.exists():
         if only_comp is not None:
-            if _add_cmake_block_for(real_cmake, temp_cmake, only_comp, cfg):
+            if _held(
+                real_cmake,
+                lambda: _add_cmake_block_for(
+                    real_cmake, temp_cmake, only_comp, cfg
+                ),
+            ):
                 updated.append(real_cmake)
         else:
-            if _splice_cmake_components(real_cmake, temp_cmake, cfg):
+            if _held(
+                real_cmake,
+                lambda: _splice_cmake_components(real_cmake, temp_cmake, cfg),
+            ):
                 updated.append(real_cmake)
     # Maintain the external-deps sentinel block regardless of --only.
     if real_cmake.exists():
-        if _splice_cmake_external_deps(real_cmake, cfg):
+        if _held(
+            real_cmake, lambda: _splice_cmake_external_deps(real_cmake, cfg)
+        ):
             if real_cmake not in updated:
                 updated.append(real_cmake)
     # gh-1589: and the managed install block, likewise.
     if real_cmake.exists() and temp_cmake.exists():
-        if _splice_root_install(real_cmake, temp_cmake, cfg):
+        if _held(
+            real_cmake,
+            lambda: _splice_root_install(real_cmake, temp_cmake, cfg),
+        ):
             if real_cmake not in updated:
                 updated.append(real_cmake)
 
@@ -3509,7 +3641,12 @@ def _sync_aggregates(
     temp_umbrella = INC.path(temp_root, f"{pkg}.h")
     if only_comp is not None:
         if umbrella.exists() and temp_umbrella.exists():
-            if _add_umbrella_include(root, umbrella, temp_umbrella, only_comp):
+            if _held(
+                umbrella,
+                lambda: _add_umbrella_include(
+                    root, umbrella, temp_umbrella, only_comp
+                ),
+            ):
                 updated.append(umbrella)
     else:
         # gh-1985: the replay's umbrella in the one include order, from the
@@ -3523,13 +3660,19 @@ def _sync_aggregates(
                     temp_umbrella.read_text(encoding="utf-8"), cfg
                 ),
             )
-        if _overwrite_if_changed(umbrella, temp_umbrella):
+        if _overwrite_if_changed(
+            umbrella,
+            temp_umbrella,
+            cfg,
+            rel=umbrella.relative_to(root).as_posix(),
+            honor_status_allow=honor_status_allow,
+        ):
             updated.append(umbrella)
 
     pkg_init = root / "src" / pkg / "__init__.py"
     temp_pkg_init = temp_root / "src" / pkg / "__init__.py"
     if pkg_init.exists() and temp_pkg_init.exists():
-        if _merge_pkg_init(pkg_init, temp_pkg_init):
+        if _held(pkg_init, lambda: _merge_pkg_init(pkg_init, temp_pkg_init)):
             updated.append(pkg_init)
 
     for mod in C.modules(cfg):
@@ -3604,14 +3747,21 @@ def _sync_aggregates(
         mod_init = root / "src" / pkg / out_pkg / "__init__.py"
         temp_mod_init = temp_root / "src" / pkg / out_pkg / "__init__.py"
         if mod_init.exists() and temp_mod_init.exists():
-            if _merge_module_init_file(
-                mod_init,
-                mp.leaf,
-                temp_mod_init,
-                C.module_reexports(cfg, mod),
-                siblings=_pkg_siblings(cfg, mod),
-                platforms=_modplatforms.init_platforms(cfg, mod),
-                stale=_stale_reexports(cfg, mod),
+            if held_writes(
+                cfg,
+                root,
+                [mod_init],
+                honor_status_allow,
+                lambda: _merge_module_init_file(
+                    mod_init,
+                    mp.leaf,
+                    temp_mod_init,
+                    C.module_reexports(cfg, mod),
+                    siblings=_pkg_siblings(cfg, mod),
+                    platforms=_modplatforms.init_platforms(cfg, mod),
+                    stale=_stale_reexports(cfg, mod),
+                ),
+                module=mod,
             ):
                 updated.append(mod_init)
         # The rest of the module wiring is pure-generated.
@@ -3670,16 +3820,21 @@ def _sync_aggregates(
             # names (gh-441) -- this one alone was rewritten anyway, so an
             # author keeping their module object's CMakeLists lost it.
             _obj_cml = INC.src_rel(obj, "CMakeLists.txt", cfg)
-            if obj != C.collocated_object(cfg, mod) and not (
-                honor_status_allow and C.status_allowed(cfg, _obj_cml)
-            ):
+            if obj != C.collocated_object(cfg, mod):
                 obj_cmake = root / _obj_cml
                 temp_cmake = temp_root / _obj_cml
-                if _reconcile_object_core_cmake(
-                    obj_cmake,
-                    temp_cmake,
-                    obj,
-                    list(C.component_extra_include_dirs(cfg, obj)),
+                if held_writes(
+                    cfg,
+                    root,
+                    [obj_cmake],
+                    honor_status_allow,
+                    lambda: _reconcile_object_core_cmake(
+                        obj_cmake,
+                        temp_cmake,
+                        obj,
+                        list(C.component_extra_include_dirs(cfg, obj)),
+                    ),
+                    module=mod,
                 ):
                     updated.append(obj_cmake)
 
@@ -3764,11 +3919,16 @@ def _sync_aggregates(
         # same reconcile as a module object's (gh-1301), not a blind
         # overwrite.
         _cml = INC.src_rel(comp, "CMakeLists.txt", cfg)
-        if not (honor_status_allow and C.status_allowed(cfg, _cml)):
-            if _reconcile_object_core_cmake(
+        if held_writes(
+            cfg,
+            root,
+            [root / _cml],
+            honor_status_allow,
+            lambda: _reconcile_object_core_cmake(
                 root / _cml, temp_root / _cml, comp, []
-            ):
-                updated.append(root / _cml)
+            ),
+        ):
+            updated.append(root / _cml)
         for rel in (
             INC.src_rel(comp, f"{comp}_ext.c", cfg),
             f"src/{pkg}/{comp}.pyi",
@@ -4873,10 +5033,30 @@ def _apply_manifest(
             # gh-1899: a Makefile still rendered for the backend the project
             # no longer uses is replaced, so the switch reaches the build.
             # The command's `_undo` guard (gh-1867) puts it back on failure.
-            _backend = reconcile_backend_makefile(root, cfg, temp_root)
+            _backend: "str | None" = None
+
+            def _switch_backend() -> None:
+                nonlocal _backend
+                _backend = reconcile_backend_makefile(root, cfg, temp_root)
+
+            held_writes(
+                cfg,
+                root,
+                [root / "Makefile"],
+                honor_status_allow,
+                _switch_backend,
+            )
             if _backend:
                 print(_backend)
-            created = _sync_missing(temp_root, root, _owned | _scaffolds)
+            created = _sync_missing(
+                temp_root,
+                root,
+                _owned | _scaffolds,
+                held=lambda p: (
+                    honor_status_allow
+                    and not C.may_write_module_file(cfg, None, root, p)
+                ),
+            )
             impl_patched = _patch_step_impls(root, cfg)
             # gh-541: promote an already-scaffolded component's sacred
             # destructor to `int` when the manifest now declares it fallible.
@@ -4960,7 +5140,17 @@ def _apply_manifest(
                     gates=True,
                 )
 
-    bench_updated = _reconcile_bench_cmake(root, cfg)
+    # gh-2906: each component CMakeLists the bench target is appended to.
+    bench_updated = held_writes(
+        cfg,
+        root,
+        [
+            INC.src_path(root, comp, cfg) / "CMakeLists.txt"
+            for comp in C.components(cfg)
+        ],
+        honor_status_allow,
+        lambda: _reconcile_bench_cmake(root, cfg),
+    )
 
     # Refresh runtime __doc__ in per-object binding fragments
     # (<mod>_ext_<obj>.c). _sync_aggregates reconciles the module
@@ -4971,9 +5161,33 @@ def _apply_manifest(
     # every hand-written non-manifest binding is left byte-for-byte identical.
     from . import _docsync
 
-    frag_doc_updated = _docsync.refresh_module_fragment_docs(
-        root, cfg, only_mod=only_mod
-    )
+    # gh-2906: every module's per-object fragment it may refresh.
+    _frags = [
+        f
+        for mod in C.modules(cfg)
+        for f in sorted(
+            INC.src_path(root, C.module_paths(mod).cname, cfg).glob(
+                f"{C.module_paths(mod).cname}_ext_*.c"
+            )
+        )
+    ]
+    _frag_out: "list[Path]" = []
+    _kept_none = {
+        f.resolve()
+        for f in held_writes(
+            cfg,
+            root,
+            _frags,
+            honor_status_allow,
+            lambda: _frag_out.extend(
+                _docsync.refresh_module_fragment_docs(
+                    root, cfg, only_mod=only_mod
+                )
+            ),
+        )
+    }
+    # What it refreshed, less any fragment put back as the author's.
+    frag_doc_updated = [f for f in _frag_out if f.resolve() in _kept_none]
 
     # gh-917: format what was just written into the REAL tree. The pass above
     # (line ~2120) formats the throwaway scaffold, which is the right thing for
@@ -5000,7 +5214,10 @@ def _apply_manifest(
 
     _ci_written, _ci_notes = _pythons.sync_ci(
         root,
-        skip=lambda rel: honor_status_allow and C.status_allowed(cfg, rel),
+        skip=lambda rel: (
+            honor_status_allow
+            and not C.may_write_module_file(cfg, None, root, root / rel)
+        ),
     )
     updated += [root / rel for rel in _ci_written]
     for _note in _ci_notes:
@@ -5114,8 +5331,14 @@ def _apply_manifest(
     from . import _linkcheck
 
     for obj in C.components(cfg):
-        if _linkcheck.write(root, cfg, obj):
-            updated.append(_linkcheck.symbols_file(root, obj, cfg))
+        # gh-2906: the table is held like any file `status_allow` names.
+        updated += held_writes(
+            cfg,
+            root,
+            [_linkcheck.symbols_file(root, obj, cfg)],
+            honor_status_allow,
+            lambda: _linkcheck.write(root, cfg, obj),  # noqa: B023
+        )
 
     # gh-1404: the element contract between a writer and a reader. Beside
     # the link-check table above and for the same reason -- the scaffolded
@@ -5127,10 +5350,13 @@ def _apply_manifest(
 
     _pkg = C.project_name(cfg)
     for obj in C.components(cfg):
-        if _invariants.write(root, cfg, obj, _pkg):
-            updated.append(
-                _invariants.file_for(root, cfg, obj, C.module_of(cfg, obj))
-            )
+        updated += held_writes(
+            cfg,
+            root,
+            [_invariants.file_for(root, cfg, obj, C.module_of(cfg, obj))],
+            honor_status_allow,
+            lambda: _invariants.write(root, cfg, obj, _pkg),  # noqa: B023
+        )
 
     # gh-184: re-materialise the recorded app, not a default one.
     #

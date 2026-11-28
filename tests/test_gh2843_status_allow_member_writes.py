@@ -14,8 +14,9 @@ verb's ``update`` lines. A file the verb creates is nobody's yet, and the
 sacred ``_core.h`` / ``_core.c`` still take the declaration a verb was asked
 to add.
 
-GATE: with every file allowed, each member verb -- module and standalone
-      -- changes no file that `jm apply` of the same manifest leaves alone;
+GATE: with every file allowed, neither a member verb -- module and
+      standalone -- nor `jm apply` of the manifest it leaves changes an
+      existing file but the sacred core (gh-2906);
       the issue's repro keeps each allowed file byte for byte and still
       updates one that is not; a file the verb creates is written; and the
       sacred header still takes a new method's declaration.
@@ -109,10 +110,11 @@ def _manifests(root: Path) -> "dict[str, bytes]":
 
 
 @pytest.mark.parametrize("verb", sorted(VERBS))
-def test_a_verb_keeps_what_apply_keeps(base, tmp_path, verb):
-    """Derived from `apply`, not listed: what the verb changes under
-    ``status_allow = ["*"]`` is a subset of what `apply` changes for the
-    same manifest."""
+def test_no_allowed_file_is_rewritten(base, tmp_path, verb):
+    """Under ``status_allow = ["*"]`` neither the verb nor `jm apply` of the
+    manifest it leaves changes an existing file (gh-2843, gh-2906). The
+    exception is the sacred ``_core.h`` / ``_core.c``, which take the
+    declaration asked for."""
     root = tmp_path / "v"
     shutil.copytree(base, root)
     _allow(root, ["*"])
@@ -126,23 +128,21 @@ def test_a_verb_keeps_what_apply_keeps(base, tmp_path, verb):
     for rel, data in _manifests(root).items():
         (applied / rel).parent.mkdir(parents=True, exist_ok=True)
         (applied / rel).write_bytes(data)
-    _ok(applied, "apply")
+    applied_out = _ok(applied, "apply")
     by_apply = _tree(applied)
 
-    def changed(t: "dict[str, bytes]") -> "set[str]":
-        return {
+    def changed(t: "dict[str, bytes]") -> "list[str]":
+        return sorted(
             k
             for k in before
             if k in t
             and t[k] != before[k]
             and not k.endswith(".toml")
             and not k.endswith(SACRED)
-        }
+        )
 
-    assert changed(after) <= changed(by_apply), (
-        sorted(changed(after) - changed(by_apply)),
-        out,
-    )
+    assert not changed(after), (changed(after), out)
+    assert not changed(by_apply), (changed(by_apply), applied_out)
 
 
 def test_the_issues_repro_keeps_each_allowed_file(base, tmp_path):
@@ -191,3 +191,195 @@ def test_a_new_standalone_objects_files_are_written(base, tmp_path):
     _ok(root, "object", "s")
     assert (root / "native/src/s/s_ext.c").is_file()
     assert (root / "src/p/s.pyi").is_file()
+
+
+# --- gh-2906: every other writer, one case each ---------------------------
+
+
+def _manifest_of(base: Path, tmp: Path, *argv: str) -> "dict[str, bytes]":
+    """The manifest *argv* leaves, run on a scratch copy of *base*."""
+    w = tmp / "scratch"
+    shutil.copytree(base, w)
+    _ok(w, *argv)
+    return _manifests(w)
+
+
+def _put_manifest(root: Path, files: "dict[str, bytes]") -> None:
+    for rel, data in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_bytes(data)
+
+
+def _edit(root: Path, fn) -> None:
+    cfg = C.load(root)
+    fn(cfg)
+    C.save(root, cfg)
+
+
+def _append(root: Path, rel: str, line: str) -> None:
+    p = root / rel
+    _textio.write_text(p, p.read_text(encoding="utf-8") + line)
+
+
+def _drop_lines(root: Path, rel: str, needle: str) -> None:
+    p = root / rel
+    lines = p.read_text(encoding="utf-8").splitlines(keepends=True)
+    keep = [ln for ln in lines if needle not in ln]
+    assert len(keep) < len(lines), f"{needle!r} not in {rel}"
+    _textio.write_text(p, "".join(keep))
+
+
+def _element_pair(root: Path) -> None:
+    """`a` writes and reads a declared element: a contract (gh-1404),
+    which the prep then takes over by hand."""
+    _ok(root, "record", "a", "sample", "--type", "float")
+    _ok(root, "method", "a", "write", "--arg-type", "sample[]",
+        "--return-type", "bool")  # fmt: skip
+    _ok(root, "method", "a", "wait", "--arg-type", "void", "--return-type",
+        "sample", "--borrow", "--param", "n:size_t")  # fmt: skip
+    from just_makeit import _invariants
+
+    out = _invariants.file_for(root, C.load(root), "a")
+    assert out.is_file(), "not vacuous: the pair has a contract"
+    _textio.write_text(out, out.read_text(encoding="utf-8") + "# mine\n")
+
+
+def _drop_classifier(root: Path) -> None:
+    _ok(root, "ci")
+    p = root / "pyproject.toml"
+    lines = p.read_text(encoding="utf-8").splitlines(keepends=True)
+    py = [ln for ln in lines if "Programming Language :: Python :: 3." in ln]
+    assert len(py) > 1, py
+    _textio.write_text(p, "".join(ln for ln in lines if ln != py[0]))
+
+
+def _out_of_order(root: Path) -> None:
+    """Objects z and b, their root CMakeLists blocks and umbrella includes
+    swapped, so `split-objects` would put them back in order."""
+    _ok(root, "object", "z")
+    _ok(root, "object", "b")
+    # One central manifest, as an older project has, for `split-objects`
+    # to split.
+    main = root / C.FILENAME
+    text = "".join(
+        ln
+        for ln in main.read_text(encoding="utf-8").splitlines(keepends=True)
+        if not ln.startswith("include")
+    )
+    for frag in sorted((root / "objects").glob("*.toml")):
+        text += "\n" + frag.read_text(encoding="utf-8")
+    _textio.write_text(main, text)
+    shutil.rmtree(root / "objects")
+    assert "include" not in C.load(root)
+    cml = root / "CMakeLists.txt"
+    text = cml.read_text(encoding="utf-8")
+
+    def block(n: str) -> str:
+        return (
+            f"add_subdirectory(native/src/{n})\n"
+            f"target_sources(p_lib PRIVATE $<TARGET_OBJECTS:{n}_core>)\n"
+            f"target_sources(p_lib_static PRIVATE $<TARGET_OBJECTS:{n}_core>)\n"
+        )
+
+    assert block("z") + block("b") in text, text
+    _textio.write_text(
+        cml, text.replace(block("z") + block("b"), block("b") + block("z"))
+    )
+    h = root / "native/inc/p/p.h"
+    text = h.read_text(encoding="utf-8")
+    b, z = '#include "p/b/b_core.h"', '#include "p/z/z_core.h"'
+    assert text.index(b) < text.index(z), text
+    _textio.write_text(h, text.replace(b, "\0").replace(z, b).replace("\0", z))
+
+
+#: name -> (prep, run before `status_allow` is set; the command then run).
+SCENARIOS = {
+    "apply-only-standalone": (
+        lambda root, tmp, base: _put_manifest(
+            root, _manifest_of(base, tmp, "object", "s")
+        ),
+        ("apply", "--only=s"),
+    ),
+    "apply-only-module": (
+        lambda root, tmp, base: _put_manifest(
+            root, _manifest_of(base, tmp, "object", "b", *_M)
+        ),
+        ("apply", "--only=b"),
+    ),
+    "find-packages": (
+        lambda root, tmp, base: _edit(
+            root,
+            lambda c: c["project"].__setitem__("find_packages", ["Threads"]),
+        ),
+        ("apply",),
+    ),
+    "module-object-depends-on": (
+        lambda root, tmp, base: _edit(
+            root, lambda c: c["k"].__setitem__("depends_on", ["a"])
+        ),
+        ("apply",),
+    ),
+    "bench-target": (
+        lambda root, tmp, base: _drop_lines(
+            root, "native/src/a/CMakeLists.txt", "bench_a_core"
+        ),
+        ("apply",),
+    ),
+    "backend": (
+        lambda root, tmp, base: _edit(
+            root, lambda c: c["project"].__setitem__("build", "make")
+        ),
+        ("apply",),
+    ),
+    "ci-pythons": (
+        lambda root, tmp, base: _drop_classifier(root),
+        ("apply",),
+    ),
+    "contract-apply": (
+        lambda root, tmp, base: _element_pair(root),
+        ("apply",),
+    ),
+    "contract-verb": (
+        lambda root, tmp, base: _element_pair(root),
+        ("property", "a", "gain", "--type", "double"),
+    ),
+    "regenerate-table": (
+        lambda root, tmp, base: _append(
+            root, "native/tests/test_a_symbols.c", "/* mine */\n"
+        ),
+        ("regenerate", "a", "--force"),
+    ),
+    "split-objects": (
+        lambda root, tmp, base: _out_of_order(root),
+        ("split-objects",),
+    ),
+    "install-block": (
+        lambda root, tmp, base: _drop_lines(
+            root, "CMakeLists.txt", "include(CMakePackageConfigHelpers)"
+        ),
+        ("apply",),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(SCENARIOS))
+def test_every_writer_keeps_an_allowed_file(base, tmp_path, name):
+    """gh-2906: each writer `apply` (and a verb beside it) reaches by a
+    route of its own keeps an existing file `status_allow` names."""
+    prep, argv = SCENARIOS[name]
+    root = tmp_path / "p"
+    shutil.copytree(base, root)
+    prep(root, tmp_path, base)
+    _allow(root, ["*"])
+    before = _tree(root)
+    out = _ok(root, *argv)
+    after = _tree(root)
+    changed = sorted(
+        k
+        for k in before
+        if k in after
+        and after[k] != before[k]
+        and not k.endswith(".toml")
+        and not k.endswith(SACRED)
+    )
+    assert not changed, (changed, out)

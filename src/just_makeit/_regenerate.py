@@ -554,8 +554,15 @@ def run(
             f.write_bytes(data)
             kept(f)
         # The link-check table is derived from the binding, which may be
-        # one of the files just put back.
-        _linkcheck.write(root, cfg, component)
+        # one of the files just put back -- unless the table is held too
+        # (gh-2906: the one wrapper `apply` asks for it).
+        _apply.held_writes(
+            cfg,
+            root,
+            [_linkcheck.symbols_file(root, component, cfg)],
+            True,
+            lambda: _linkcheck.write(root, cfg, component),
+        )
 
     # Delete any pre-built extension module so cmake is forced to relink.
     for so in _stale_ext_modules(root, cfg, pkg, component, module):

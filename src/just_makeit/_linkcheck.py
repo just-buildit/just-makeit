@@ -341,6 +341,26 @@ def write(
     return True
 
 
+def write_held(root: Path, cfg: dict, comp: str) -> bool:
+    """:func:`write`, as a member verb asks it: through the one write guard.
+
+    gh-2906. A table the project names in ``[project] status_allow`` is the
+    author's, so a verb keeps it as `apply` does (`_apply.held_writes`,
+    which `apply` calls with its own *honor_status_allow*). Not inside
+    :func:`write` itself: `status` writes a table into its scratch copy to
+    compare, and must compute the real one. True when it changed.
+    """
+    from ._apply import held_writes
+
+    return bool(
+        held_writes(
+            cfg, root, [symbols_file(root, comp, cfg)], True,
+            lambda: write(root, cfg, comp),
+            module=C.module_of(cfg, comp),
+        )
+    )  # fmt: skip
+
+
 def refresh(root: Path, comp: str) -> bool:
     """:func:`write` with the manifest as saved on disk."""
     return write(root, C.load(root), comp)
