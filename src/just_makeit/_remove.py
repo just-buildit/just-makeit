@@ -1237,7 +1237,9 @@ def _remove_warning(
     C.save(root, cfg)
     print(f"  update  {root / C.FILENAME}")
 
-    _regenerate_object_bindings(root, cfg, obj, pkg)
+    _regenerate_object_bindings(
+        root, cfg, obj, pkg, released_conditions=frozenset({name})
+    )
     print()
     print(
         f"Done!  Warning removed.\n"
@@ -1558,7 +1560,12 @@ def _remove_function_core_harness(
 
 
 def _regenerate_object_bindings(
-    root: Path, cfg: dict, obj: str, pkg: str, removed: str = ""
+    root: Path,
+    cfg: dict,
+    obj: str,
+    pkg: str,
+    removed: str = "",
+    released_conditions: "frozenset[str]" = frozenset(),
 ) -> None:
     """Regenerate the glue after a member entry was dropped from the TOML.
 
@@ -1597,6 +1604,7 @@ def _regenerate_object_bindings(
             module,
             pkg,
             frozenset([removed]) if removed else frozenset(),
+            released_conditions,
         )
     else:
         # gh-1978: through the ONE standalone re-render the adders use (`jm
