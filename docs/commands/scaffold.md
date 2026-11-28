@@ -341,6 +341,14 @@ declining leaves every file as it was and exits 1, and `--force` skips the
 question. The rows already in the manifest are kept as written, every key on
 them (`doc`, `opaque`, `no_ctor`, ...); the new ones are appended.
 
+A module object's binding fragment (`<mod>_ext_<obj>.c`) is the exception:
+it is not deleted. `add` updates it in place (gh-2910), the way every verb
+updates a sacred fragment: the constructor -- whose keyword arguments the new
+state moved -- is re-rendered whole, with the class docstring's Parameters
+and Examples, and `add` names it; everything else you wrote in the file stays
+as it was. `jm remove state` does the same in the other direction. See
+[Who owns a module's binding fragment](../configuration.md#who-owns-a-modules-binding-fragment).
+
 **Constraints**
 
 - Each new variable name must be unique within the object's state list,

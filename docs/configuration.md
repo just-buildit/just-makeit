@@ -2516,6 +2516,19 @@ not one of them: when a manifest change leaves one ignoring a status the
 row now declares, `apply` refuses rather than rewrite it -- see
 [Changing how an existing property is read](commands/extend.md#changing-how-an-existing-property-is-read).
 
+Every verb updates a sacred fragment **in place**, through the same
+reconcile `apply` runs (gh-2918): the file on disk is the base, and jm's
+units -- the wrappers and rows of the members the manifest gained, the
+units above, the struct's jm fields -- are spliced into it, each where a
+fresh render puts it. Anything else you wrote there stays byte for byte: a
+static helper, a comment, a `#define`, a hand-added binding and its row.
+Two things a verb does that `apply` does not, because the verb is what
+changed the manifest: a member it removes loses its rows and the wrappers
+only they reach, and when it moves the constructor's keyword arguments
+(`jm add`, `jm remove state`) it re-renders the constructor whole, and the
+class docstring's Parameters and Examples, and names each. `jm regenerate --discard` is the one verb that gives a fragment up: it deletes and
+rebuilds it, and names it among the files it deletes.
+
 `fragment` on the object changes that:
 
 ```toml
