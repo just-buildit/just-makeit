@@ -362,9 +362,8 @@ def _respell_flags(root: Path) -> "list[str]":
     return changed
 
 
-def _report_flag_respell(root: Path) -> None:
-    """Run :func:`_respell_flags` and say what it changed."""
-    fixed = _respell_flags(root)
+def _report_flag_respell(fixed: "list[str]") -> None:
+    """Say what :func:`_respell_flags` changed."""
     if not fixed:
         return
     print(
@@ -990,9 +989,31 @@ def _refuse_prefix_collisions(root: Path, cfg: dict) -> None:
 
 
 def run(root: Path) -> None:
-    """Advance the project at *root* to CURRENT_SCHEMA."""
-    # gh-2120: first, since `load` refuses the spelling it repairs.
-    _report_flag_respell(root)
+    """Advance the project at *root* to CURRENT_SCHEMA.
+
+    Every line the upgrade says -- the flag respell, each migration step,
+    the repairs, whatever a step it calls prints -- goes through ONE
+    buffer, written only once the whole upgrade has succeeded (gh-2840).
+    A refusal after the first write puts the project back (`_undo`), so a
+    line already printed would describe a change that did not happen; a
+    refused upgrade prints nothing but its refusal. Nothing in the path
+    needs registering: the buffer is ``sys.stdout`` for the whole call, so
+    a ``print`` added anywhere under it is held too. (The ``error:`` line
+    for a missing manifest and a refusal go to stderr, unbuffered.)
+    """
+    import contextlib
+    import io
+
+    held = io.StringIO()
+    with contextlib.redirect_stdout(held):
+        # gh-2120: first, since `load` refuses the spelling it repairs.
+        _report_flag_respell(_respell_flags(root))
+        _advance(root)
+    sys.stdout.write(held.getvalue())
+
+
+def _advance(root: Path) -> None:
+    """The steps of :func:`run` after the flag respell (its buffer is held)."""
     cfg = C.load(root)
     if not cfg:
         print("error: no just-makeit.toml found.", file=sys.stderr)

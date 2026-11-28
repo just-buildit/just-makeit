@@ -1810,9 +1810,10 @@ def default_raw_errors(cfg: dict) -> "list[str]":
 #: Every manifest key jm reads as a flag, through :func:`truthy`. Each is
 #: refused at load holding anything but :data:`FLAG_SPELLINGS`
 #: (:func:`flag_errors`), and respelled by ``jm upgrade`` when it holds the
-#: Python spelling an older jm wrote (:data:`PYTHON_SPELLINGS`). Matched by
-#: NAME, in every table, as a scalar (a TABLE of that name is not a flag),
-#: unless :data:`_FLAG_ROW_SCOPE` names the rows it is a flag in.
+#: Python spelling an older jm wrote (:data:`PYTHON_SPELLINGS`). A name is a
+#: flag only on a table whose kind's vocabulary lists it
+#: (:func:`typed_tables`, gh-2840), and `out` only on a param row
+#: (:data:`_FLAG_KIND_SCOPE`).
 #:
 #: `tests/test_gh2120_one_flag_reader.py` holds this set equal to the keys
 #: the source reads through `truthy`, refuses a flag read any other way,
@@ -1924,17 +1925,12 @@ UNTYPED_FLAG_KEYS = frozenset(
         # override of it
         "scalar_collapse",
         # a method or function param: an output buffer (only there:
-        # :data:`_FLAG_ROW_SCOPE`)
+        # :data:`_FLAG_KIND_SCOPE`)
         "out",
     }
 )
 
 FLAG_KEYS = FLAG_KEYS | UNTYPED_FLAG_KEYS
-
-#: Keys that are a flag only in the rows named: by the array the row sits
-#: in. A kind module's getter says ``out = "<C type>"``, where a method's
-#: param says ``out = true``.
-_FLAG_ROW_SCOPE = {"out": frozenset({"params"})}
 
 #: The values a flag may hold: a TOML bool, or the string form jm writes for
 #: the keys it has always written quoted (``perf = "false"``).
@@ -1967,10 +1963,6 @@ BOOL_ONLY_FLAGS = frozenset(
         "parse_why",
     }
 )
-
-#: A table that carries a flag's name and is not a flag: ``[project.bench]``
-#: holds the benchmark settings, where a method's ``bench = false`` opts out.
-_FLAG_NAMED_TABLES = frozenset({("project", "bench")})
 
 
 def truthy(value: object) -> bool:
@@ -2010,15 +2002,190 @@ def is_set(table: dict, key: str) -> bool:
     return truthy(value) if key in FLAG_KEYS else bool(value)
 
 
-def flag_values(tree: object, path: "tuple[str, ...]" = ()):
+#: The flags of the tables :data:`KIND_KEYS` has no vocabulary for: each
+#: scope is a table jm reads flags from that no ``unknown_keys`` walk
+#: checks -- ``[project]``, a ``[codec.X]`` and its entries -- and a plain
+#: (kind-less) module. The one place :func:`typed_tables` takes a flag from
+#: outside :data:`KIND_KEYS`.
+_UNTYPED_SCOPES = {
+    "project": frozenset(
+        {"perf", "pytest", "pytest_benchmark", "strict_examples"}
+    ),
+    "codec": frozenset({"scalar_collapse"}),
+    "codec entry": frozenset({"bytes"}),
+    "object module": _SHARED_MODULE_KEYS,
+}
+
+#: Keys a typed vocabulary does not list that are still a flag on it: a
+#: container property's override of its codec's decode policy.
+_EXTRA_SCOPE_FLAGS = {"property": frozenset({"scalar_collapse"})}
+
+#: Keys that are a flag only on the table kinds named, where another table
+#: kind that lists the key holds text in it: a kind module's getter says
+#: ``out = "<C type>"``, a property's ``out`` is a type, where a method's
+#: param says ``out = true``.
+_FLAG_KIND_SCOPE = {"out": frozenset({"param", "function param"})}
+
+
+def _scope_keys(scope: str) -> frozenset:
+    """The keys that may be a flag on a table of kind *scope*."""
+    vocab = _UNTYPED_SCOPES.get(scope)
+    if vocab is None:
+        vocab = KIND_KEYS[scope]
+    return (vocab | _EXTRA_SCOPE_FLAGS.get(scope, frozenset())) & FLAG_KEYS
+
+
+def _rows(path: "tuple[str, ...]", table: object, key: str):
+    """``(path, row)`` for each table in the array ``table[key]``.
+
+    A row is named by its ``name`` when it has one, else by its index
+    (``o.init_params[w]``). A non-table row, or a *key* that holds no
+    array, yields nothing: the key walk names those.
+    """
+    rows = table.get(key) if isinstance(table, dict) else None
+    if not isinstance(rows, list):
+        return
+    for i, row in enumerate(rows):
+        if isinstance(row, dict):
+            name = row.get("name")
+            tag = name if isinstance(name, str) and name else str(i)
+            yield (*path, f"{key}[{tag}]"), row
+
+
+def _method_tables(path, owner):
+    """A method row and its params, for every ``methods`` row of *owner*."""
+    for mpath, m in _rows(path, owner, "methods"):
+        yield mpath, m, "method"
+        for ppath, p in _rows(mpath, m, "params"):
+            yield ppath, p, "param"
+
+
+def _object_tables(path, body):
+    """An object's table, and every row table it can hold flags in."""
+    yield path, body, "object"
+    for key, scope in (
+        ("state", "state"),
+        ("init_params", "init_param"),
+        ("properties", "property"),
+        ("extra_methods", "extra_method"),
+    ):
+        for rpath, row in _rows(path, body, key):
+            yield rpath, row, scope
+    yield from _method_tables(path, body)
+    for vpath, view in _rows(path, body, "views"):
+        yield vpath, view, "view"
+        for key, scope in (
+            ("init_params", "init_param"),
+            ("properties", "property"),
+        ):
+            for rpath, row in _rows(vpath, view, key):
+                yield rpath, row, scope
+        yield from _method_tables(vpath, view)
+
+
+def _module_tables(path, data):
+    """A module's table, and every sub-table it can hold flags in.
+
+    The shapes are the ones the key walk reads -- :data:`KIND_TABLE_VOCAB`,
+    :data:`KIND_DICT_TABLE_VOCAB`, :data:`KIND_NESTED_VOCAB` -- so a table
+    that walk checks is a table this one reads.
+    """
+    kind = data.get("kind")
+    face = f"{kind} module" if f"{kind} module" in KIND_KEYS else None
+    yield path, data, face or "object module"
+    for fpath, fn in _rows(path, data, "functions"):
+        yield fpath, fn, "function"
+        for ppath, p in _rows(fpath, fn, "params"):
+            yield ppath, p, "function param"
+    if face is None:
+        return
+    for (k, tbl), scope in KIND_TABLE_VOCAB.items():
+        if k != kind:
+            continue
+        for rpath, row in _rows(path, data, tbl):
+            yield rpath, row, scope
+            for nested, nscope in (
+                ("args", "kind method arg"),
+                ("fields", "kind getter field"),
+                ("init_params", "kind init_param"),
+                ("params", "function param"),
+            ):
+                for ipath, item in _rows(rpath, row, nested):
+                    yield ipath, item, nscope
+    for (k, tbl), scope in KIND_DICT_TABLE_VOCAB.items():
+        body = data.get(tbl)
+        if k != kind or not isinstance(body, dict):
+            continue
+        tpath = (*path, tbl)
+        yield tpath, body, scope
+        for (k2, outer, inner), nscope in KIND_NESTED_VOCAB.items():
+            if (k2, outer) != (kind, tbl):
+                continue
+            val = body.get(inner)
+            if isinstance(val, dict):
+                yield (*tpath, inner), val, nscope
+            else:
+                for rpath, row in _rows(tpath, body, inner):
+                    yield rpath, row, nscope
+
+
+def typed_tables(tree: object):
+    """Yield ``(path, table, scope)`` for every table that can hold a flag.
+
+    The one typed walk of a manifest's flags (gh-2840): *scope* names the
+    table's kind -- a :data:`KIND_KEYS` key, or one of
+    :data:`_UNTYPED_SCOPES` -- and a key is a flag only where its scope's
+    vocabulary lists it (:func:`flag_values`). A manifest is walked by what
+    each table IS, not by what a key is called: ``why`` is a bool on a
+    method and prose in a composer field's ``exclusive`` row, ``single`` a
+    flag on a method and an enumerator's name. *tree* is a merged manifest,
+    one fragment, or a ``tomlkit`` document; a component is every top-level
+    table that is not a reserved section (`_config.NOT_COMPONENTS`).
+
+    Examples
+    --------
+    >>> cfg = {"project": {"perf": "true"}, "o": {"state": [
+    ...     {"name": "g"}], "methods": [{"name": "m", "params": [
+    ...     {"name": "p"}]}]}, "enum": [{"name": "e"}]}
+    >>> [(".".join(p), s) for p, _t, s in typed_tables(cfg)]
+    ... # doctest: +NORMALIZE_WHITESPACE
+    [('project', 'project'), ('o', 'object'), ('o.state[g]', 'state'),
+     ('o.methods[m]', 'method'), ('o.methods[m].params[p]', 'param')]
+    """
+    from ._config import NOT_COMPONENTS
+
+    if not isinstance(tree, dict):
+        return
+    for top, body in tree.items():
+        if not isinstance(body, dict):
+            continue
+        if top == "project":
+            yield ("project",), body, "project"
+        elif top == "codec":
+            for name, cdc in body.items():
+                if isinstance(cdc, dict):
+                    cpath = ("codec", str(name))
+                    yield cpath, cdc, "codec"
+                    for epath, e in _rows(cpath, cdc, "entries"):
+                        yield epath, e, "codec entry"
+        elif top == "module":
+            for mid, data in body.items():
+                if isinstance(data, dict):
+                    yield from _module_tables(("module", str(mid)), data)
+        elif top not in NOT_COMPONENTS:
+            yield from _object_tables((str(top),), body)
+
+
+def flag_values(tree: object):
     """Yield ``(path, table, key)`` for every flag key in *tree*.
 
     The one walk of the manifest's flags, shared by the load refusal
     (:func:`flag_errors`) and the ``jm upgrade`` respell, so the two cannot
-    disagree about which keys are flags. *tree* is a manifest dict -- or a
-    ``tomlkit`` document, whose tables and arrays are a dict and a list --
-    and *path* names where *table* sits: a row is named by its ``name``
-    when it has one, else by its index.
+    disagree about which keys are flags. It walks :func:`typed_tables`, and
+    a key is a flag only on a table whose kind's vocabulary lists it
+    (gh-2840): by name alone, an enum's ``enumerators = { single = 0 }``
+    was refused as a flag and a prose ``why`` in a composer row would have
+    been respelled.
 
     Examples
     --------
@@ -2027,49 +2194,28 @@ def flag_values(tree: object, path: "tuple[str, ...]" = ()):
     >>> [(".".join(p), k) for p, _t, k in flag_values(cfg)]
     [('o', 'streamable'), ('o.init_params[w]', 'optional')]
 
-    A table named like a flag is walked, not taken for one, and ``out`` is
-    a flag only on a param row:
+    A name that is not a flag where it sits is not one, and ``out`` is a
+    flag only on a param row:
 
-    >>> cfg = {"stream": {"no_state": "true"}, "module": {"m": {
-    ...     "getters": [{"fn": "g", "out": "g_t"}],
-    ...     "methods": [{"name": "r", "params": [{"name": "o", "out": True}]}]}}}
+    >>> cfg = {"enum": [{"name": "m", "enumerators": {"single": 0}}],
+    ...     "module": {"m": {"functions": [{"name": "f", "params": [
+    ...     {"name": "o", "out": True}]}]}}}
     >>> [(".".join(p), k) for p, _t, k in flag_values(cfg)]
-    [('stream', 'no_state'), ('module.m.methods[r].params[o]', 'out')]
+    [('module.m.functions[f].params[o]', 'out')]
 
     A row's flag holding a list or an inline table is a flag (with a value
-    :func:`flag_errors` refuses), not a container to walk:
+    :func:`flag_errors` refuses):
 
     >>> cfg = {"o": {"init_params": [{"name": "w", "optional": {}}],
     ...        "mutable": []}}
     >>> [(".".join(p), k) for p, _t, k in flag_values(cfg)]
-    [('o.init_params[w]', 'optional'), ('o', 'mutable')]
+    [('o', 'mutable'), ('o.init_params[w]', 'optional')]
     """
-    if isinstance(tree, dict):
-        row_tag = path[-1] if path else ""
-        row = row_tag.split("[", 1)[0]
-        for key, value in tree.items():
-            here = (*path, str(key))
-            is_flag = (
-                key in FLAG_KEYS
-                and tuple(here) not in _FLAG_NAMED_TABLES
-                and row in _FLAG_ROW_SCOPE.get(key, (row,))
-                # A TABLE named like a flag -- a component, a library, a
-                # module -- is not one, and is walked. Only a row (an
-                # array's element) never names a table: there an inline
-                # table, like a list anywhere, is a flag holding a value
-                # that is not one, and is refused (gh-2705).
-                and not (isinstance(value, dict) and "[" not in row_tag)
-            )
-            if is_flag:
-                yield path, tree, key
-            elif isinstance(value, (dict, list)):
-                yield from flag_values(value, here)
-    elif isinstance(tree, list):
-        for i, row in enumerate(tree):
-            name = row.get("name") if isinstance(row, dict) else None
-            tag = name if isinstance(name, str) and name else str(i)
-            *head, last = path or ("",)
-            yield from flag_values(row, (*head, f"{last}[{tag}]"))
+    for path, table, scope in typed_tables(tree):
+        flags = _scope_keys(scope)
+        for key in table:
+            if key in flags and scope in _FLAG_KIND_SCOPE.get(key, (scope,)):
+                yield path, table, key
 
 
 def flag_errors(cfg: dict) -> "list[str]":

@@ -209,6 +209,7 @@ def test_respell_reaches_every_table_and_keeps_comments(tmp_path):
         'optional = "False"\n'
         "\n"
         "[module.m]\n"
+        'kind = "composer"\n'
         'json = { enabled = "True" }\n',
         encoding="utf-8",
     )
@@ -448,7 +449,7 @@ _RAW_READ_OK = {
     ("_context/_parse.py", "required_errors", "p[REQUIRED_KEY]"): 1,
     ("_retain.py", "errors", "p[KEY]"): 1,
     # `[project.bench]` is the benchmark settings TABLE, not a method's
-    # `bench = false` opt-out (`_keys._FLAG_NAMED_TABLES`).
+    # `bench = false` opt-out (`[project]` lists no `bench`: `_keys._UNTYPED_SCOPES`).
     ("_apply.py", "_replay", "cfg.get('project', {}).get('bench')"): 1,
     (
         "_config.py",
@@ -474,7 +475,7 @@ _RAW_READ_OK = {
     # the replay, never a manifest spelling.
     ("_method.py", "run", "_args[k]"): 2,
     # A kind module's getter names its result struct, `out = "<C type>"`;
-    # `out` is a flag only on a param row (`_keys._FLAG_ROW_SCOPE`).
+    # `out` is a flag only on a param row (`_keys._FLAG_KIND_SCOPE`).
     ("_handle.py", "_scalar_out", "g.get('out', '')"): 1,
     ("_handle.py", "render_getsets", "g['out']"): 1,
     ("_handle.py", "render_type", "g['out']"): 1,
