@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 
+from _cmake import PYTHON3_ARG
 from _jmrun import run_cli
 from just_makeit import _config as C
 from just_makeit import _csym as CSYM
@@ -61,7 +62,15 @@ def test_a_built_object_reads_every_default_back(tmp_path):
     root = tmp_path / "p"
     _ok(root, "object", "o", "--arg-type", "float", "--return-type", "float",
         *(a for f in _FIELDS for a in ("--state", ":".join(f))))  # fmt: skip
-    _ok(root, "build")
+    # cmake itself, not `jm build`: that goes on to package a wheel, whose
+    # repair step needs patchelf, and nothing here is about the wheel. The
+    # extension lands in `src/p/`, where the program below imports it.
+    for cmd in (
+        ["cmake", "-S", str(root), "-B", str(root / "build"), PYTHON3_ARG],
+        ["cmake", "--build", str(root / "build"), "--parallel"],
+    ):
+        built = subprocess.run(cmd, capture_output=True, text=True)
+        assert built.returncode == 0, (cmd, built.stdout + built.stderr)
     cfg = C.load(root)
     assert C.state_vars(cfg, "o"), CSYM.stem(cfg, "o")
     prog = "\n".join(
