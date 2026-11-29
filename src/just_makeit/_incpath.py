@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Union
 
 from ._perprocess import per_process
+from . import _links as LK
 
 #: The ``-I`` directory, relative to a project root: every generated
 #: ``#include`` resolves from here, in the build tree and (as ``include/``)
@@ -96,7 +97,7 @@ def manifest(owner: Owner) -> dict:
         raise TypeError(
             "_incpath owner is None: pass the project's root or manifest"
         )
-    here = Path(owner).resolve()
+    here = LK.lexical(Path(owner))
     for d in (here, *here.parents):
         toml = d / "just-makeit.toml"
         if toml.is_file():
@@ -934,7 +935,11 @@ def native_sources(root: Path, tree: str, owner: Owner) -> "list[Path]":
     base = Path(root) / tree
     if not base.is_dir():
         return []
-    found = base.rglob("*.c") if mirrors(owner) else base.glob("*.c")
+    found = (
+        LK.rglob(base, "*.c", why=LK.check("the native sources by name"))
+        if mirrors(owner)
+        else LK.files(base, "*.c", why=LK.check("the native sources by name"))
+    )
     return sorted(p for p in found if p.is_file())
 
 
@@ -1025,7 +1030,12 @@ def misplaced(root: Path, cfg: dict) -> "list[tuple[str, str, str]]":
                 # name, and named only when its content is the component's
                 # -- advice, never a place jm moves from.
                 fname = now.rsplit("/", 1)[-1]
-                for p in sorted(Path(root).glob(f"native/**/{name}/{fname}")):
+                found = LK.rglob(
+                    Path(root) / "native",
+                    fname,
+                    why=LK.check("where a component's header is"),
+                )
+                for p in sorted(p for p in found if p.parent.name == name):
                     if p.is_file() and owns(p):
                         out.append((name, p.relative_to(root).as_posix(), now))
                         break
@@ -1130,17 +1140,26 @@ def relocations_by_name(owner: Owner) -> "dict[str, list[tuple[str, str]]]":
                 and old_abs.is_dir()
                 and not any(d.startswith(old_dir + "/") for d in new_dirs)
             ):
-                files |= {f.name for f in old_abs.iterdir() if f.is_file()}
+                files |= {
+                    f.name
+                    for f in LK.files(
+                        old_abs,
+                        "*",
+                        why=LK.writes("the files a layout move relocates"),
+                    )
+                }
             for f in sorted(files):
                 add((rel(f"{old_dir}/{f}", cfg), rel(f"{new_dir}/{f}", cfg)))
         old, new = src_dir(name, was), src_dir(name, cfg)
         old_abs = Path(root) / old if root is not None else None
         if old != new and old_abs is not None and old_abs.is_dir():
             shared = any(d.startswith(old + "/") for d in new_src)
-            for f in sorted(old_abs.iterdir()):
-                if f.is_file() and (
-                    not shared or _named_source(f.name, name, cfg)
-                ):
+            for f in LK.files(
+                old_abs,
+                "*",
+                why=LK.writes("the files a layout move relocates"),
+            ):
+                if not shared or _named_source(f.name, name, cfg):
                     add((f"{old}/{f.name}", f"{new}/{f.name}"))
     return {n: pairs for n, pairs in by_name.items() if pairs}
 
@@ -1220,8 +1239,12 @@ def occupied(root: Path, cfg: dict, name: str) -> "list[str]":
         # it would write over.
         out += [
             f.relative_to(root).as_posix()
-            for f in sorted(d.iterdir())
-            if f.is_file() and not f.name.endswith(KEPT_SUFFIXES)
+            for f in LK.files(
+                d,
+                "*",
+                why=LK.absent("that a new component's directory is free"),
+            )
+            if not f.name.endswith(KEPT_SUFFIXES)
         ]
     # The header directory: jm writes only the headers it names there, so a
     # header of the author's beside them (a foreign type's) is left as it

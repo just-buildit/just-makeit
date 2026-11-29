@@ -62,6 +62,7 @@ from typing import NamedTuple
 from . import _config as C
 from . import _csym
 from . import _incpath as INC
+from . import _links as LK
 
 
 @dataclass(frozen=True)
@@ -594,7 +595,15 @@ def order_drift(root: Path, tree: Path, cfg: dict) -> "list[OrderDrift]":
     """
     rendered: "dict[str, Signature]" = {}
     hdrs = INC.header_root(tree, cfg)
-    for h in sorted(hdrs.rglob("*.h")) if hdrs.is_dir() else ():
+    for h in (
+        sorted(
+            LK.rglob(
+                hdrs, "*.h", why=LK.check("the constructor parameter order")
+            )
+        )
+        if hdrs.is_dir()
+        else ()
+    ):
         text = h.read_text(encoding="utf-8", errors="replace")
         for sig in signatures(text):
             rendered.setdefault(sig.name, sig)
@@ -721,7 +730,11 @@ def why_drift(root: Path, tree: Path, cfg: dict) -> "list[CtorDrift]":
         for sig in signatures(_read(INC.core_h(tree, comp, cfg))):
             want.setdefault(sig.name, sig)
         header = INC.core_h(root, comp, cfg)
-        sources = [header] + sorted(INC.src_path(root, comp, cfg).glob("*.c"))
+        sources = [header] + LK.files(
+            INC.src_path(root, comp, cfg),
+            "*.c",
+            why=LK.check("the constructors' failure reasons"),
+        )
         for path in sources:
             found: "dict[str, Signature]" = {}
             for sig in signatures(_read(path)):

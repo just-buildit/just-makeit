@@ -18,6 +18,7 @@ from . import _textio
 
 import ast as _ast
 import copy
+import os
 import posixpath
 import re
 import sys
@@ -85,6 +86,8 @@ from ._context._destroy import PARK_FIELD
 from . import _inflight
 from ._perprocess import Bounded, per_process
 from ._keys import truthy
+from ._links import lexical
+from . import _links as LK
 
 # When `jm apply` regenerates glue, it replays the scaffold into a throwaway
 # temp tree whose headers carry only template Doxygen. Docstring derivation
@@ -168,7 +171,9 @@ def _resolve_quoted_include(
     # An absolute *rel* makes `base / rel` that path, so the one containment
     # test below refuses it as it refuses a `../` that climbs out.
     for base in ([here] if here is not None else []) + [root]:
-        path = (base / rel).resolve()
+        # gh-2947: contained by name, so a header the project links from
+        # elsewhere is still its own.
+        path = lexical(base / rel)
         if path.is_relative_to(root) and path.is_file():
             return path
     return None
@@ -198,23 +203,31 @@ def include_closure(inc_root: Path, first: Path) -> IncludeClosure:
     """The project headers *first* reads, found as the compiler finds them.
 
     The one include follower: a quoted include is looked for beside the
-    including file then under the ``-I`` root (*inc_root*, resolved); an
-    angle one under the root alone. Each file is read once, breadth first,
-    so the ``includer`` chain is the shortest. An unreadable *first* is an
-    empty closure.
+    including file then under the ``-I`` root (*inc_root*); an angle one
+    under the root alone. Each file is read once, breadth first, so the
+    ``includer`` chain is the shortest. An unreadable *first* is an empty
+    closure.
+
+    gh-2947: a file is named, and its own includes looked for, where the
+    project has it, so a header linked from elsewhere is still the
+    project's; two names of one file are that file, under the first.
 
     >>> include_closure(Path("/no/inc"), Path("/no/inc/x.h")).files
     {}
     """
     files: "dict[Path, tuple[Path | None, str]]" = {}
     opaque: "set[str]" = set()
-    todo: "list[tuple[Path, Path | None]]" = [(first.resolve(), None)]
+    inc_root = lexical(inc_root)
+    todo: "list[tuple[Path, Path | None]]" = [(lexical(first), None)]
+    seen: "set[str]" = set()
     at = 0
     while at < len(todo):
         path, via = todo[at]
         at += 1
-        if path in files:
+        real = os.path.realpath(path)
+        if real in seen:
             continue
+        seen.add(real)
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -276,7 +289,7 @@ def _included_member_docs(
     structs: dict[str, dict[str, str]] = {}
     blocks: dict[str, str] = {}
     seen: set[Path] = set()
-    root = inc_root.resolve()
+    root = lexical(inc_root)
     pending: list[tuple[str, Path | None]] = [(text, origin)]
     while pending:
         body_text, here = pending.pop()
@@ -2019,10 +2032,16 @@ def orphan_fragments(root: Path, cfg: dict) -> "list[str]":
         }
         texts = {
             p.name: p.read_text(encoding="utf-8", errors="replace")
-            for p in d.glob("*.c")
+            for p in LK.files(
+                d, "*.c", why=LK.check("the fragments no binding owns")
+            )
             if p.is_file()
         }
-        for f in sorted(d.glob(f"{cname}_ext_*.c")):
+        for f in LK.files(
+            d,
+            f"{cname}_ext_*.c",
+            why=LK.check("the fragments no binding owns"),
+        ):
             if f.name in owned or f.name.endswith(HOOK_SUFFIXES):
                 continue
             if any(

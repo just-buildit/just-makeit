@@ -279,10 +279,8 @@ def _header_closure(root: Path, spelling: str) -> str:
     """
     from ._object import include_closure
 
-    inc = INC.inc_dir(root).resolve()
-    first = INC.resolve(root, spelling)
-    files = include_closure(inc, first).files
-    return "\n".join(text for _, text in files.values())
+    read = include_closure(INC.inc_dir(root), INC.resolve(root, spelling))
+    return "\n".join(text for _, text in read.files.values())
 
 
 def discarded_kind_setter_status(root: Path, cfg: dict) -> "list[str]":

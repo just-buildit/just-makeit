@@ -34,6 +34,7 @@ import ast
 from pathlib import Path
 
 import _compilers
+import _norepair
 import _pyfloor
 
 TESTS = Path(__file__).parent
@@ -214,6 +215,26 @@ def compiler_lookups(tree: ast.Module) -> "list[int]":
     return sorted(out)
 
 
+#: What a test writes into a scaffold's ``[tool.just-buildit]`` to turn the
+#: wheel's repair step off (auditwheel needs patchelf, which a CI image may
+#: not have). `_norepair.no_repair` writes it; nobody else does (gh-2947:
+#: four tests had a private copy of the edit, each added when the one before
+#: was not known).
+REPAIR_OFF = _norepair.OFF
+
+
+def repair_switches(tree: ast.Module) -> "list[int]":
+    """Lines whose code is the text of the repair switch itself. A docstring
+    that mentions it holds more than the line, so it never equals it."""
+    return [
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and node.value.strip() == REPAIR_OFF
+    ]
+
+
 def _scan(arm, owner: str) -> "dict[str, list]":
     """Each test file but *owner* that *arm* finds something in."""
     found = {}
@@ -241,6 +262,15 @@ def test_no_private_python_floor_reader():
         f"these read `{FLOOR_KEY}` themselves; use "
         "`_pyfloor.python_floor()`, and extend it there if another file's "
         f"floor is needed: {found}"
+    )
+
+
+def test_no_private_wheel_repair_switch():
+    found = _scan(repair_switches, "_norepair.py")
+    assert not found, (
+        "these turn the wheel's repair step off themselves; call "
+        "`_norepair.no_repair(project)`, so one helper decides where the "
+        f"switch goes: {found}"
     )
 
 
@@ -306,3 +336,12 @@ def test_every_arm_sees_the_shape_it_refuses():
     assert replayers(private) == ["_replay"]
     assert floor_readers(private) == [8]
     assert compiler_lookups(private) == [9, 9, 10, 14]
+
+    norepair = ast.parse((TESTS / "_norepair.py").read_text(encoding="utf-8"))
+    assert repair_switches(norepair), "the helper's own line is unseen"
+    copy = ast.parse(
+        '"""Sets repair = false, the way the helper does."""\n'
+        "def _no_repair(root):\n"
+        '    body = body.replace(old, old + "repair = false\\n")\n'
+    )
+    assert repair_switches(copy) == [3]

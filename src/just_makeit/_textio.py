@@ -86,6 +86,16 @@ def write_text(path: Path, text: str) -> int:
     >>> p.read_bytes()
     b'a\nb\n'
     """
+    # gh-2947: a render that matches what a link out of the project already
+    # holds is no write, so it is not one to refuse.
+    from . import _links
+
+    if _links.outside(Path(path)) is not None:
+        try:
+            if Path(path).read_bytes() == text.encode("utf-8"):
+                return len(text)
+        except OSError:
+            pass
     # Counted before the write, so one that fails half-way still counts.
     if Path(path).suffix == ".toml":
         wrote_toml()
