@@ -1,0 +1,1 @@
+- **A `test_only` link library that reaches no target is warned about (gh-2983).** On a plain `[module.<m>]` with no functions and no object of its own name, the module has no C test, so the row linked nothing and nothing said so.
