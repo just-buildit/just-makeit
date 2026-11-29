@@ -1113,13 +1113,14 @@ def _build_no_state_init_ctx(
 
     # ── kwlist / locals / parse format ────────────────────────────────────
 
-    kwlist_items = (
-        [f'"{name}"' for name, _ in _aa]
-        + [f'"{name}"' for _, name in required_entries]
-        + [f'"{name}"' for _, name in optional_entries]
-        + ["NULL"]
-    )
-    init_kwlist = ", ".join(kwlist_items)
+    # gh-2992: the one list of the constructor's keywords, in order. The
+    # kwlist is built from it, and so is the class docstring's `Parameters`.
+    ctor_names = [
+        *(name for name, _ in _aa),
+        *(name for _, name in required_entries),
+        *(name for _, name in optional_entries),
+    ]
+    init_kwlist = ", ".join([*(f'"{n}"' for n in ctor_names), "NULL"])
 
     local_lines: list[str] = [
         f"    PyObject *{name}_obj = NULL;" for name, _ in _aa
@@ -1999,6 +2000,7 @@ def _build_no_state_init_ctx(
         # scaffold declares and stubs one at a time (`_view.ctors_of`).
         "alt_create_params": {fn: c[0] for fn, c in alt_ctors.items()},
         "init_kwlist": init_kwlist,
+        "ctor_names": ctor_names,
         "init_locals": init_locals,
         "init_post_parse": init_post_parse,
         "init_parse_fmt": init_parse_fmt,
@@ -3206,6 +3208,7 @@ def make_state_ctx(
             "destroy_impl": "    /* <<IMPLEMENT: free resources >> */\n",
             "getter_setter_impls": "",
             "init_kwlist": "NULL",
+            "ctor_names": [],
             "init_locals": "",
             "init_post_parse": "",
             "init_parse_fmt": "|",
@@ -3546,12 +3549,13 @@ def make_state_ctx(
 
     # ── EXT_C: init parse block ─────────────────────────────────────────
 
-    kwlist_items = (
-        [f'"{name}"' for name, _ in _aa]
-        + [f'"{name}"' for name, _, __ in ctor_scalars]
-        + ["NULL"]
-    )
-    init_kwlist = ", ".join(kwlist_items)
+    # gh-2992: as in `_build_no_state_init_ctx` -- the kwlist, the stub's
+    # `__init__` and the class docstring's `Parameters` read this one list.
+    ctor_names = [
+        *(name for name, _ in _aa),
+        *(name for name, _, __ in ctor_scalars),
+    ]
+    init_kwlist = ", ".join([*(f'"{n}"' for n in ctor_names), "NULL"])
 
     local_lines = [f"    PyObject *{name}_obj = NULL;" for name, _ in _aa]
     post_lines = []
@@ -3838,9 +3842,16 @@ def make_state_ctx(
     # the numpy dtype. Annotating `np.float64 = 1.0` was both wrong and a mypy
     # error. Arrays keep NDArray[np.<dtype>] below. This matches the module
     # generator (`_stubs._py`) and the runtime.
+    # gh-2992: the `--array-arg`s lead, as they lead the kwlist.
     init_params_pyi = ", ".join(
-        f"{name}: {scalar_py_annotation(ct)} = {_py_default(ct, dflt)}"
-        for name, ct, dflt in ctor_scalars
+        [
+            f"{name}: {T.array_param_annotation(ct + '[]')}"
+            for (name, _), (ct, __) in zip(_aa, _aa_ctypes)
+        ]
+        + [
+            f"{name}: {scalar_py_annotation(ct)} = {_py_default(ct, dflt)}"
+            for name, ct, dflt in ctor_scalars
+        ]
     )
 
     # gh-1488: a header constant is documented by its C name. The signature
@@ -4090,6 +4101,7 @@ def make_state_ctx(
         "destroy_impl": "",
         "getter_setter_impls": getter_setter_impls,
         "init_kwlist": init_kwlist,
+        "ctor_names": ctor_names,
         "init_locals": init_locals,
         "init_post_parse": init_post_parse,
         "init_parse_fmt": init_parse_fmt,
@@ -4217,6 +4229,7 @@ def make_state_ctx(
             "alt_create_impls",
             "alt_create_params",
             "init_kwlist",
+            "ctor_names",
             "init_locals",
             "init_post_parse",
             "init_parse_fmt",
@@ -4280,7 +4293,10 @@ def make_state_ctx(
             ("reset_test_py_pure", "    "),
         ):
             _v = result.get(_k, "")
-            _stale = f"{_ind}obj = {Component}()"
+            # gh-2992: the state half's line passes its own arguments, the
+            # `--array-arg`s: matching `Obj()` alone left those tests calling
+            # the constructor without its required init-params.
+            _stale = py_new(f"{_ind}obj = {Component}(", py_create_parts)
             if _v.startswith(_stale):
                 result[_k] = (
                     py_new(f"{_ind}obj = {Component}(", _parts)

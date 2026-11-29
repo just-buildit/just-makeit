@@ -344,6 +344,8 @@ def component_ctx(
         enum_choices=_cls_enums,
         csym=ctx["csym"],
         readback_vars=_S.class_state_vars(cfg, object_name),
+        ctor_names=ctx["ctor_names"],
+        array_args=C.array_args(cfg, object_name),
     )
     ctx["class_docstring"] = _S.class_docstring_block(
         *_doc_args, custom_reset=_reset, **_doc_kw
