@@ -672,6 +672,35 @@ def _exit_body(
     )
 
 
+def handle_teardown(dfn: str, *, fallible: bool) -> str:
+    """``tp_dealloc``'s teardown of the handle: its guard and destroy call.
+
+    The one emitter of every form jm renders -- the plain one, and under
+    ``[<obj>.destroy] returns = "int"`` the status-discarding block (gh-541)
+    -- so the kept-fragment reconcile can recognise jm's own teardown by
+    asking for each, rather than guessing from what a line mentions
+    (`_object.reconcile_dealloc`, gh-2918).
+
+    >>> print(handle_teardown("p_destroy", fallible=False), end="")
+        if (self->handle)
+            p_destroy(self->handle);
+    """
+    if fallible:
+        # gh-541: the one path that must NOT raise. Stated in the generated C
+        # so a reader does not "fix" it into a leak of the status.
+        return (
+            "    if (self->handle) {\n"
+            "        /* gh-541: tp_dealloc has no exception context — there\n"
+            "           is no caller to raise to, and an in-flight exception\n"
+            "           must not be clobbered. Discarding the status is the\n"
+            "           only correct choice here; the explicit teardown and\n"
+            "           __exit__ paths do report it. */\n"
+            f"        (void){dfn}(self->handle);\n"
+            "    }\n"
+        )
+    return f"    if (self->handle)\n        {dfn}(self->handle);\n"
+
+
 def make_destroy_ctx(
     component: str,
     ComponentW: str,
@@ -783,21 +812,7 @@ def make_destroy_ctx(
         releases = any(truthy(m.get("nogil")) for m in (methods or []))
     waits = releases and not lends
 
-    if fallible:
-        # gh-541: the one path that must NOT raise. Stated in the generated C
-        # so a reader does not "fix" it into a leak of the status.
-        dealloc = (
-            "    if (self->handle) {\n"
-            "        /* gh-541: tp_dealloc has no exception context — there\n"
-            "           is no caller to raise to, and an in-flight exception\n"
-            "           must not be clobbered. Discarding the status is the\n"
-            "           only correct choice here; the explicit teardown and\n"
-            "           __exit__ paths do report it. */\n"
-            f"        (void){dfn}(self->handle);\n"
-            "    }\n"
-        )
-    else:
-        dealloc = f"    if (self->handle)\n        {dfn}(self->handle);\n"
+    dealloc = handle_teardown(dfn, fallible=fallible)
 
     # gh-2187: an object that LENDS views (`_borrow.lends`) must not free
     # under them. Each view pins this object, not its memory, so an explicit
@@ -863,8 +878,8 @@ def make_destroy_ctx(
             "    /* gh-2187: destroy() parks the state here instead of\n"
             f"       freeing it under {_lent_phrase(lends)[1]}\n"
             "       gone now, so the free is now. */\n"
-            f"    if (self->handle)\n        {dfn}(self->handle);\n"
-            f"    if (self->{PARK_FIELD})\n"
+            + handle_teardown(dfn, fallible=False)
+            + f"    if (self->{PARK_FIELD})\n"
             f"        {dfn}(self->{PARK_FIELD});\n"
         )
 
