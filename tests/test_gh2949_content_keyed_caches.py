@@ -93,3 +93,31 @@ def test_a_repeated_stub_is_split_once():
     first = _stubs._line_starts(text)
     assert _stubs._line_starts(text) is first
     assert list(_stubs._LINE_STARTS) == [text]
+
+
+def test_each_cache_holds_its_bound_and_stays_right():
+    """A pytest worker calls these directly, never between commands, so a
+    cache must not grow with every text it has seen; past its bound the
+    oldest answer goes, and every answer is still the text's own."""
+    from just_makeit._perprocess import Bounded
+
+    for cache in (_object._FUNCTION_BODIES, _stubs._LINE_STARTS):
+        assert isinstance(cache, Bounded) and 0 < cache.maxsize <= 256
+
+    _object._FUNCTION_BODIES.clear()
+    n = _object._FUNCTION_BODIES.maxsize + 5
+    texts = [_c(str(i)) for i in range(n)]
+    for i, text in enumerate(texts):
+        got = _object._extract_c_function_bodies(text)["foo"]
+        assert f"return {i};" in got, (i, got)
+    assert len(_object._FUNCTION_BODIES) == _object._FUNCTION_BODIES.maxsize
+    assert (texts[0], True) not in _object._FUNCTION_BODIES
+    assert "return 0;" in _object._extract_c_function_bodies(texts[0])["foo"]
+
+    _stubs._LINE_STARTS.clear()
+    for i in range(_stubs._LINE_STARTS.maxsize + 5):
+        text = _stub(f"m{i}")
+        node = ast.parse(text).body[0].body[0]
+        start, end = _stubs._node_span(text, node)
+        assert text[start:end].startswith(f"def m{i}("), text
+    assert len(_stubs._LINE_STARTS) == _stubs._LINE_STARTS.maxsize

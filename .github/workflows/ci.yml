@@ -219,8 +219,10 @@ jobs:
           MIDDLE: ubuntu-latest
           # Each OS's budget and shards (gh-2949), declared here once: a
           # leg's `timeout` is its job's `timeout-minutes` AND the budget
-          # its margin step holds it to (`make ci-leg-margin`), and the
-          # planner refuses a leg without one. Measured on run 46251045230
+          # its margin step holds it to (`make ci-leg-margin`). The planner
+          # gives it to every leg of the OS -- one another include appends,
+          # the pre-release `next`, too -- and refuses a leg left without
+          # one. Measured on run 46251045230
           # (full matrix, 2026-11-29), suite wall per unsharded leg:
           # ubuntu-latest 26-40 min on an EPYC 9V45/9V74, 41-51 on a 7763;
           # macOS 45-55 on a 3-core runner, 21 on a 5-core one; arm

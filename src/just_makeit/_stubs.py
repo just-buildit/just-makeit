@@ -29,7 +29,7 @@ import textwrap
 from typing import Sequence
 
 from . import _borrow
-from ._perprocess import per_process
+from ._perprocess import Bounded, per_process
 from . import _codec as _codec
 from . import _coerce
 from . import _config as C
@@ -208,8 +208,13 @@ MANUAL_STUB_DOC = (
 
 
 #: `_line_starts`'s answers, keyed by the text itself (gh-2949). For one
-#: command: `run_cli` empties it between commands.
-_LINE_STARTS: "dict[str, tuple[list[str], list[int]]]" = per_process({})
+#: command: `run_cli` empties it between commands. Bounded at 16 for a
+#: process that is not (a pytest worker calling this directly): its callers
+#: ask about one stub at a time, member after member, so the one in hand is
+#: the newest entry and never the one evicted.
+_LINE_STARTS: "dict[str, tuple[list[str], list[int]]]" = per_process(
+    Bounded(16)
+)
 
 
 def _line_starts(text: str) -> "tuple[list[str], list[int]]":
