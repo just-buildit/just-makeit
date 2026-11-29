@@ -440,9 +440,7 @@ def init_param_optional_errors(cfg: dict) -> "list[str]":
 
     rows: "list[tuple[str, dict]]" = []
     for comp in components(cfg):
-        body = cfg[comp]
-        if not isinstance(body, dict):
-            continue
+        body = cfg[comp]  # gh-2974: tables only
         rows += [
             (f"[[{comp}.init_params]]", p)
             for p in body.get("init_params") or []

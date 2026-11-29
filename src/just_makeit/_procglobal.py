@@ -97,13 +97,8 @@ def module_cores(cfg: dict) -> "dict[str, tuple[str, ...]]":
     for comp in C.components(cfg):
         if comp in owned:
             continue  # counted under its module below
-        if not isinstance(cfg.get(comp), dict):
-            # `components` is "top-level keys that are not reserved", which on
-            # a real manifest also catches array-of-table sections a reader
-            # would never call components. Same guard `_keys` uses, and found
-            # the same way: by running this over doppler rather than over a
-            # fixture jm wrote itself.
-            continue
+        # gh-2974: `components` yields tables only, so an array-of-tables
+        # section (found by running this over doppler) no longer reaches here.
         out[comp] = tuple(_for_components([comp]))
 
     for mod in C.modules(cfg):

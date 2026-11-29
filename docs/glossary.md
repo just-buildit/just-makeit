@@ -109,7 +109,8 @@ ______________________________________________________________________
 **`just-makeit.toml`**
 The project manifest — the source of truth for all subsequent commands.
 `just-makeit.toml` holds `[project]` (name, version, `c_prefix`, schema) and
-top-level tables such as `[[enum]]`; each object's and module's sections live
+top-level tables such as `[[enum]]` (a top-level key that is not a table is
+refused, gh-2974); each object's and module's sections live
 in the `objects/<name>.toml` / `modules/<name>.toml` fragments it includes
 (`jm new --no-fragments` keeps everything in one file). Every flag (`--perf`,
 `--arg-type`, `--return-type`, etc.) is recorded so that `just-makeit add` and

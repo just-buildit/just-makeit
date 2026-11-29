@@ -1693,6 +1693,15 @@ ______________________________________________________________________
 
 ## Schema reference
 
+The manifest's root -- and an included fragment's -- holds only tables:
+the reserved sections (`[project]`, `[module.<name>]`, `[[enum]]`,
+`[codec.<name>]`, `[[app]]`, `[[group]]`, `[template.<name>]`), the
+`include` list, and
+one `[<object>]` table per component. Any other top-level key -- a bare
+`record_name = "..."` above the first table, or a `[[widget]]` array of
+tables -- declares nothing, and every command refuses it, naming the key
+(gh-2974). Put the key in the table it belongs to.
+
 ### `[project]`
 
 | Key                | Type                             | Default                          | Set by                                             |
