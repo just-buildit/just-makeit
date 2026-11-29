@@ -39,44 +39,91 @@ def _status(root: Path) -> "tuple[int, str, dict]":
     return s.returncode, s.stdout, json.loads(js.stdout)["gating"]
 
 
-@pytest.fixture
-def beside_extra_sources(tmp_path) -> Path:
-    """A core compiling a vendor source beside it, and a method declared in
-    the manifest that no source defines."""
+def _with_extra_source(tmp_path, source: str, text: "str | None") -> Path:
+    """`o`'s core library also compiling *source* -- written, at that path
+    in the project, with *text* when given -- and a method `m2` declared in
+    the manifest, then applied."""
     assert run_cli("new", "p", "--no-c-prefix", cwd=tmp_path).returncode == 0
     root = tmp_path / "p"
     assert run_cli("object", "o", cwd=root).returncode == 0
     assert _status(root)[0] == 0, "the control must be clean"
     cmake = root / "native" / "src" / "o" / "CMakeLists.txt"
-    text = cmake.read_text(encoding="utf-8")
-    lib = re.search(r"add_library\(\s*o_core\s+OBJECT\s+[^)]*\)", text)
-    assert lib, text
+    lists = cmake.read_text(encoding="utf-8")
+    lib = re.search(r"add_library\(\s*o_core\s+OBJECT\s+[^)]*\)", lists)
+    assert lib, lists
     cmake.write_text(
-        text.replace(
-            lib.group(0), lib.group(0).replace("o_core.c", "o_core.c vendor.c")
+        lists.replace(
+            lib.group(0),
+            lib.group(0).replace("o_core.c", f"o_core.c {source}"),
         ),
         encoding="utf-8",
     )
-    (root / "native" / "src" / "o" / "vendor.c").write_text(
-        "int o_vendor_helper(void) { return 1; }\n", encoding="utf-8"
-    )
+    if text is not None:
+        # Where CMake resolves it: from the project root under
+        # ${CMAKE_SOURCE_DIR}, else from the component's directory.
+        top = "${CMAKE_SOURCE_DIR}/"
+        path = (
+            root / source[len(top) :]
+            if source.startswith(top)
+            else cmake.parent / source
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
     cfg = C.load(root)
     cfg["o"]["methods"] = [
         {"name": "m2", "arg_type": "void", "return_type": "float"}
     ]
     C.save(root, cfg)
-    apply = run_cli("apply", cwd=root)
-    assert "does not define o_m2()" in apply.stderr, apply.stderr
     return root
 
 
-def test_a_definition_missing_beside_extra_sources_gates(beside_extra_sources):
-    code, out, gating = _status(beside_extra_sources)
+def test_a_definition_missing_beside_unreadable_sources_gates(tmp_path):
+    """A source jm cannot read -- a CMake variable it cannot resolve --
+    may define the symbol, so jm appends nothing; the tree does not link,
+    and status says so."""
+    root = _with_extra_source(tmp_path, "${GENERATED_DIR}/gen.c", None)
+    apply = run_cli("apply", cwd=root)
+    assert "does not define o_m2()" in apply.stderr, apply.stderr
+    code, out, gating = _status(root)
     assert code == 1, out
     section = out[out.index("UNDEFINED (") :].split("\n\n")[0]
     assert "native/src/o/o_core.c: o_m2()" in section, section
-    assert "vendor.c" in section, section
+    assert "${GENERATED_DIR}/gen.c" in section, section
     assert gating.get("UNDEFINED") == 1, gating
+
+
+def _definitions(root: Path) -> int:
+    core = (root / "native" / "src" / "o" / "o_core.c").read_text("utf-8")
+    return len(re.findall(r"\bo_m2\s*\([^;{}]*\)\s*\{", core))
+
+
+def test_a_definition_in_a_listed_project_file_is_found(tmp_path):
+    """The source the build lists is read, wherever in the project it is:
+    a definition there is not missing, and nothing is appended beside it."""
+    root = _with_extra_source(
+        tmp_path,
+        "${CMAKE_SOURCE_DIR}/vendor/m2.c",
+        '#include "o/o_core.h"\nfloat\no_m2(o_state_t *state)\n'
+        "{\n    (void)state;\n    return 0.0f;\n}\n",
+    )
+    apply = run_cli("apply", cwd=root)
+    assert "does not define" not in apply.stderr, apply.stderr
+    assert _definitions(root) == 0, "a second definition was appended"
+    code, out, gating = _status(root)
+    assert "UNDEFINED" not in out and "UNDEFINED" not in gating, out
+
+
+def test_with_every_listed_source_read_the_body_is_appended(tmp_path):
+    """Every listed source read and none defines it: nothing can, so the
+    missing body is appended as for any core (gh-1294), and no UNDEFINED."""
+    root = _with_extra_source(
+        tmp_path, "vendor.c", "int o_vendor_helper(void) { return 1; }\n"
+    )
+    apply = run_cli("apply", cwd=root)
+    assert "does not define" not in apply.stderr, apply.stderr
+    assert _definitions(root) == 1, "the missing body was not appended"
+    code, out, gating = _status(root)
+    assert "UNDEFINED" not in out and "UNDEFINED" not in gating, out
 
 
 def _family(tmp_path, edit) -> Path:
