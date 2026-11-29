@@ -7,4 +7,11 @@
     `_enumval_…`, reverse lookups `_enumstr_…`, the lookup `_enumfind`.
     `apply` (and a member verb) renames them in kept fragments; a hand-written
     `*_extra.c` / `*_prologue.c` spelling an old name is refused, naming the
-    new one.
+    new one. An enum edited under a kept fragment now moves its constants,
+    reverse lookup and range check with its strings (they were left behind,
+    reading past an array), and an edit a body cannot follow is refused. Two
+    `[[enum]]` rows one extension would publish as one attribute (names
+    differing only in case, or one name twice with other choices) are
+    refused. Behaviour change: a project already declaring such a pair is
+    refused as it loads, `status` and `upgrade` included, until one is
+    renamed.

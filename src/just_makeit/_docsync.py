@@ -35,6 +35,7 @@ from __future__ import annotations
 from . import _textio
 from . import _incpath as INC
 
+import functools
 import re
 from pathlib import Path
 from typing import NamedTuple
@@ -2114,12 +2115,6 @@ def refresh_glue_bindings(existing: str, reference: str) -> tuple[str, list]:
 #: A C string literal's contents, escapes kept whole.
 _C_STR_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
 
-#: jm's own refusal wording for a string enum, as `_enumc.validate_c` emits
-#: it. The choices list is a verbatim projection of the manifest, so it goes
-#: stale with the table; the rest of the line is what says the message is
-#: still jm's and not something the author reworded.
-_CHOICES_RE = re.compile(r"invalid (\w+) '%s' \(choices: ([^)\"]*)\)")
-
 #: The enum tables `_enumc.render_tables` emits, and only those: no other
 #: name it derives starts so (gh-2948).
 _ENUM_TABLE_PREFIX = "_enum_"
@@ -2138,8 +2133,198 @@ def _table_values(decl: str) -> list:
     return _C_STR_RE.findall(decl)
 
 
+def _array_items(decl: str) -> list:
+    """The entries of one ``static const int …[] = {…};``, as names."""
+    mask = _code_mask(decl)
+    body = decl[mask.index("{") + 1 : mask.rindex("}")]
+    return [x.strip() for x in body.split(",") if x.strip()]
+
+
+@functools.cache
+def _enum_blocks() -> "dict[str, tuple[str, ...]]":
+    """jm's blocks that hold a count of choices, as token shapes.
+
+    gh-2948. Read off the emitters (`_enumc.decode_c`, `validate_c`,
+    `render_tables`), so what is rewritten is only what jm writes. A token
+    beginning ``?`` stands for any one token, which the match records.
+
+    - ``read``: a getter's range check, message and indexed return;
+    - ``refuse``: a lookup and the refusal naming the choices;
+    - ``reverse``: the loop of a reverse lookup, braces left out, since a
+      formatter may add them;
+    - ``name``: a getter's call of a reverse lookup and the check after it.
+
+    >>> " ".join(_enum_blocks()["read"][:8])
+    'if ( _v < 0 | | _v'
+    """
+    from . import _config as C
+
+    plain = {"E": ["a"]}
+    bound = {"E": C.EnumChoices(["a"], ["K"])}
+
+    def shape(code: str, first: str, subs: "dict[str, str]") -> tuple:
+        toks = _c_tokens(code)
+        return tuple(
+            subs.get(t, "?MSG" if t[0] == '"' else t)
+            for t in toks[toks.index(first) :]
+        )
+
+    find, table = _enumc.symbols("", "E")
+    read = shape(
+        _enumc.decode_c("P", "E", "A", plain),
+        "if",
+        {table: "?T", "1": "?N"},
+    )
+    refuse = _c_tokens(_enumc.validate_c("P", "E", plain))
+    # From the lookup's own assignment to the message; what follows it is
+    # each face's.
+    at = refuse.index(find) - 2
+    end = next(i for i, t in enumerate(refuse) if t[0] == '"')
+    subs = {find: "?F", table: "?T", "P": "?A", "_arg_P": "?X"}
+    refuse_shape = tuple(
+        "?MSG" if i == end - at else subs.get(t, t)
+        for i, t in enumerate(refuse[at : end + 1])
+    )
+    tables = _enumc.render_tables(["E"], bound)
+    toks = [t for t in _c_tokens(tables) if t not in ("{", "}")]
+    # The reverse lookup's loop, not the lookup's above it.
+    start = toks.index("for", toks.index(_enumc.reverse_name("", "E")))
+    stop = toks.index(";", toks.index("return", start))
+    reverse = tuple(
+        {table: "?T", _enumc.family(table)[0]: "?V", "1": "?N"}.get(t, t)
+        for t in toks[start : stop + 1]
+    )
+    decoded = shape(
+        _enumc.decode_c("P", "E", "A", bound),
+        "const",
+        {_enumc.reverse_name("", "E"): "?R"},
+    )
+    name = decoded[: decoded.index("{")]
+    return {
+        "read": read,
+        "refuse": refuse_shape,
+        "reverse": reverse,
+        "name": name,
+    }
+
+
+def _find_block(
+    spans: "list[tuple[str, int, int]]", name: str
+) -> "list[dict]":
+    """Every occurrence of the :func:`_enum_blocks` shape *name* in
+    *spans*: each ``?`` token's ``(token, start, end)``, and ``"at"``, the
+    block's own extent."""
+    shape = _enum_blocks()[name]
+    out: "list[dict]" = []
+    for i in range(len(spans) - len(shape) + 1):
+        got: dict = {}
+        for want, (tok, start, end) in zip(shape, spans[i:]):
+            if want.startswith("?"):
+                if got.setdefault(want[1:], (tok, start, end))[0] != tok:
+                    break
+            elif want != tok:
+                break
+        else:
+            got["at"] = (spans[i][1], spans[i + len(shape) - 1][2])
+            out.append(got)
+    return out
+
+
+_RANGE_MESSAGE_RE = re.compile(
+    r'"[^"]* holds out-of-range \w+ value %ld \(valid: 0\.\.(-?\d+)\)"'
+)
+
+
+def _read_blocks(body: str, table: str) -> "list[dict]":
+    """jm's range-checked reads of *table* in *body*: the whole block, its
+    bound and its stated range agreeing as jm writes them."""
+    out = []
+    for hit in _find_block(_c_spans(body), "read"):
+        stated = _RANGE_MESSAGE_RE.fullmatch(hit["MSG"][0])
+        if (
+            hit["T"][0] == table
+            and hit["N"][0].isdigit()
+            and stated
+            and int(stated.group(1)) == int(hit["N"][0]) - 1
+        ):
+            out.append(hit)
+    return out
+
+
+def _reverse_loops(body: str, table: str) -> "list[dict]":
+    """jm's loop over *table*'s choices in its reverse lookup."""
+    spans = [s for s in _c_spans(body) if s[0] not in ("{", "}")]
+    values = _enumc.family(table)[0]
+    return [
+        hit
+        for hit in _find_block(spans, "reverse")
+        if hit["T"][0] == table
+        and hit["V"][0] == values
+        and hit["N"][0].isdigit()
+    ]
+
+
+def _replace_spans(text: str, edits: "list[tuple[int, int, str]]") -> str:
+    """*text* with each ``(start, end, new)`` applied."""
+    for start, end, new in sorted(edits, reverse=True):
+        text = text[:start] + new + text[end:]
+    return text
+
+
+def _in_message(
+    body: str, token: "tuple[str, int, int]", pattern: str, new: str
+) -> "tuple[int, int, str]":
+    """The edit putting *new* for group 1 of *pattern* in the literal
+    *token* of *body*: in place, or, where a formatter split the literal
+    through the match, with the literal written whole."""
+    text, start, end = token
+    m = re.search(pattern, body[start:end])
+    if m:
+        return (start + m.start(1), start + m.end(1), new)
+    m = re.search(pattern, text)
+    assert m, (text, pattern)
+    return (start, end, text[: m.start(1)] + new + text[m.end(1) :])
+
+
+def _settle_count(body: str, table: str, reverse: bool, n: int) -> str:
+    """*body* with jm's one block over *table* counting *n* choices.
+
+    Nothing changes unless the body holds exactly one: a bound the author
+    wrote, or a block that is no longer jm's, is the author's."""
+    hits = (_reverse_loops if reverse else _read_blocks)(body, table)
+    if len(hits) != 1 or int(hits[0]["N"][0]) == n:
+        return body
+    hit = hits[0]
+    edits = [(hit["N"][1], hit["N"][2], str(n))]
+    if not reverse:
+        edits.append(
+            _in_message(
+                body, hit["MSG"], r"\(valid: 0\.\.(-?\d+)\)", str(n - 1)
+            )
+        )
+    return _replace_spans(body, edits)
+
+
+def _settle_choices(body: str, table: str, choices: str) -> "tuple[str, list]":
+    """*body* with every one of jm's refusals after a lookup in *table*
+    naming *choices*; the names whose message changed."""
+    edits, names = [], []
+    for hit in _find_block(_c_spans(body), "refuse"):
+        if hit["T"][0] != table or not hit["F"][0].startswith("_enumfind"):
+            continue
+        m = re.fullmatch(
+            r'"invalid (\w+) \'%s\' \(choices: ([^)"]*)\)"', hit["MSG"][0]
+        )
+        if m and m.group(2) != choices:
+            edits.append(
+                _in_message(body, hit["MSG"], r"\(choices: ([^)]*)\)", choices)
+            )
+            names.append(m.group(1))
+    return _replace_spans(body, edits), names
+
+
 def refresh_enum_tables(existing: str, reference: str) -> tuple:
-    """Re-render the ``_enum_*`` tables whose ``[[enum]]`` gained values.
+    """Bring each enum's family in a kept fragment to the manifest, whole.
 
     gh-1273. A sacred fragment's wrapper bodies are the author's and jm never
     re-renders them (gh-767). **A string-enum table is not a wrapper body**:
@@ -2147,23 +2332,31 @@ def refresh_enum_tables(existing: str, reference: str) -> tuple:
     there is nothing in it to author. Leaving it frozen is what made adding a
     third value to an existing ``[[enum]]`` a NULL dereference --
     ``jm apply`` moved the ``.pyi`` to ``Literal["none", "timecode",
-    "sigmf"]`` while the table kept two entries, so the getter's
-    ``PyUnicode_FromString(<table>[2])`` read the terminator.
-    Only for the value that was just added, which is precisely the case a
-    smoke test does not reach.
+    "sigmf"]`` while the table kept two entries.
 
-    The refusal message moves with the table, because it carries the same
-    projection: a setter that accepted the new value would still have
-    printed ``(choices: none, timecode)``. It is rewritten **only** where the
-    line is otherwise byte-identical to what `_enumc.validate_c` emits -- an
-    author who reworded it has said the text is theirs, and no match means no
-    clobber. Same licence `_is_reclaimable_glue` takes, asked of the wording
-    rather than of the name.
+    gh-2948: and the table is one of several things that say how many choices
+    there are, which must move together or a read goes past one of them:
+
+    - the choice strings;
+    - the C constants of an ``enumerators`` enum, which stayed short when a
+      choice was added (``_c[2]`` read past the array) and stale when one
+      was reordered or renamed (C was handed the old constant);
+    - the reverse lookup's loop bound;
+    - a getter's range check and the range its message states, which kept
+      admitting the index of a choice that had been removed -- the table's
+      ``NULL`` -- and refusing one that had been added;
+    - the choices a refusal names.
+
+    The two arrays are jm's declarations and are replaced by name. The rest
+    stands inside function bodies, where only the whole block jm emits for
+    that table is touched (:func:`_enum_blocks`), however a formatter has
+    laid it out: the author's own bounds and messages are left as written,
+    and each table's block takes its own table's count. A count is written
+    only into a body holding exactly one such block for the table;
+    :func:`enum_blockers` refuses where leaving it would read past the table.
 
     The standalone face was never affected: ``native/src/<comp>/<comp>_ext.c``
-    is re-rendered whole, so its table and message have always been correct.
-    That is the peer to compare against, and the reason the two disagreed for
-    as long as they did is that nothing compared them.
+    is re-rendered whole.
 
     Parameters
     ----------
@@ -2176,8 +2369,8 @@ def refresh_enum_tables(existing: str, reference: str) -> tuple:
     -------
     tuple
         ``(text, changed, rewritten)``. *changed* is one
-        ``(table, old_values, new_values)`` per table reconciled; *rewritten*
-        names the enums whose refusal message was rewritten with it.
+        ``(table, old_values, new_values)`` per family brought up to date;
+        *rewritten* names the enums whose refusal message was rewritten.
 
     Examples
     --------
@@ -2193,6 +2386,7 @@ def refresh_enum_tables(existing: str, reference: str) -> tuple:
     ex = _file_scope_decls(existing)
     out = existing
     changed: list = []
+    rewritten: list = []
     for name, decl in ref.items():
         if not name.startswith(_ENUM_TABLE_PREFIX):
             continue
@@ -2200,38 +2394,251 @@ def refresh_enum_tables(existing: str, reference: str) -> tuple:
         if cur is None:
             continue
         old, new = _table_values(cur), _table_values(decl)
-        if old == new:
-            continue
-        out = out.replace(cur, decl, 1)
-        changed.append((name, old, new))
-    if not changed:
-        return out, [], []
-    out, rewritten = _refresh_choice_messages(out, reference)
+        before = out
+        if old != new:
+            out = out.replace(cur, decl, 1)
+        values, reverse = _enumc.family(name)
+        if values in ex and values in ref:
+            if _array_items(ex[values]) != _array_items(ref[values]):
+                out = out.replace(ex[values], ref[values], 1)
+        for fn, body in _static_functions(out).items():
+            settled = _settle_count(body, name, fn == reverse, len(new))
+            if old != new:
+                settled, names = _settle_choices(settled, name, ", ".join(new))
+                rewritten += names
+            if settled != body:
+                out = out.replace(body, settled, 1)
+        if out != before:
+            changed.append((name, old, new))
     return out, changed, rewritten
 
 
-def _refresh_choice_messages(existing: str, reference: str) -> tuple:
-    """Carry `_enumc`'s ``(choices: …)`` suffix over from *reference*.
+def _indexes_by_hand(body: str, table: str, reverse: bool) -> bool:
+    """Whether *body* subscripts *table*'s family some way jm does not.
 
-    Keyed by the declared name the message already carries, and applied only
-    where the rest of the line is jm's own wording -- see
-    :func:`refresh_enum_tables` for why that is the whole safety story.
+    jm's own are the one range-checked read (:func:`_read_blocks`), the one
+    loop of its reverse lookup (*reverse*), and the constant at an index its
+    lookup answered."""
+    code = _code_mask(body)
+    values = _enumc.family(table)[0]
+    hits = (_reverse_loops if reverse else _read_blocks)(body, table)
+    if reverse:
+        return len(hits) != 1
+    inside = hits[0]["at"] if len(hits) == 1 else (0, 0)
+    for m in re.finditer(rf"\b{table}\s*\[", code):
+        if not inside[0] <= m.start() < inside[1]:
+            return True
+    for m in re.finditer(rf"\b{values}\s*\[\s*([^\]]*?)\s*\]", code):
+        looked_up = rf"\b{re.escape(m.group(1))}\s*=\s*_enumfind\w*\s*\("
+        if not re.search(looked_up, code):
+            return True
+    return False
 
-    Returns ``(text, names_rewritten)``.
+
+def enum_unfollowed(existing: str, reference: str) -> "list[tuple[str, str]]":
+    """``(function, table)`` for each read of a table that grew which jm
+    could not bring along: not holding its one range check as written.
+
+    gh-2948. Nothing is read past a longer table, so the body is left as it
+    is; it may still refuse the choices just added, which `apply` says.
+
+    >>> had = ('static const char *const _enum_k[] = {"x", NULL};\\n'
+    ...        'static int\\nf(int i)\\n{\\n    return _enum_k[i][0];\\n}\\n')
+    >>> enum_unfollowed(had, had.replace('"x",', '"x", "y",'))
+    [('f', '_enum_k')]
+    >>> enum_unfollowed(had, had)
+    []
     """
-    want = {m.group(1): m.group(2) for m in _CHOICES_RE.finditer(reference)}
-    if not want:
-        return existing, []
-    rewritten: list = []
+    ref = _file_scope_decls(reference)
+    ex = _file_scope_decls(existing)
+    grown = [
+        name
+        for name, decl in ref.items()
+        if name.startswith(_ENUM_TABLE_PREFIX)
+        and name in ex
+        and len(_table_values(decl)) > len(_table_values(ex[name]))
+    ]
+    out = [
+        (f"line {line}", name)
+        for name in grown
+        for line in _outside_functions(existing, name)
+    ]
+    for fn, body in _static_functions(existing).items():
+        code = _code_mask(body)
+        for name in grown:
+            reverse = fn == _enumc.family(name)[1]
+            hits = (_reverse_loops if reverse else _read_blocks)(body, name)
+            if len(hits) != 1 and re.search(rf"\b{name}\s*\[", code):
+                out.append((fn, name))
+    return out
 
-    def _sub(m):
-        new = want.get(m.group(1))
-        if new is None or new == m.group(2):
-            return m.group(0)
-        rewritten.append(m.group(1))
-        return f"invalid {m.group(1)} '%s' (choices: {new})"
 
-    return _CHOICES_RE.sub(_sub, existing), rewritten
+#: How to have jm render a member of a kept fragment again.
+ENUM_KEPT_FIX = (
+    "jm never rewrites a body in a kept fragment. Delete each function named"
+    " above together with its table row (or the whole file, if nothing in it"
+    " is yours), then run `jm apply`, which renders them again, until"
+    " `jm status --check` passes (a published enum attribute can take a"
+    " second `apply`). A body that is right as it is: name the fragment in"
+    " `[project] status_allow`, and jm leaves the whole file alone."
+)
+
+
+def _lookups(body: str) -> "dict[str, set]":
+    """``{value: tables}`` for each of jm's choice lookups in *body*.
+
+    >>> from just_makeit import _enumc
+    >>> _lookups(_enumc.validate_c("kind", "e", {"e": ["a"]}))
+    {'kind': {'_enum_e'}}
+    """
+    out: "dict[str, set]" = {}
+    for hit in _find_block(_c_spans(body), "refuse"):
+        if hit["F"][0].startswith("_enumfind"):
+            out.setdefault(hit["A"][0], set()).add(hit["T"][0])
+    return out
+
+
+def _decoded(body: str, tables: "set[str]") -> "set[str]":
+    """The *tables* jm's own block in *body* turns an int back into a name
+    through: a range-checked read, or a reverse lookup's call."""
+    out = {t for t in tables if _read_blocks(body, t)}
+    reverses = {_enumc.family(t)[1]: t for t in tables}
+    for hit in _find_block(_c_spans(body), "name"):
+        if hit["R"][0] in reverses:
+            out.add(reverses[hit["R"][0]])
+    return out
+
+
+def _moved(body: str, rendered: str, tables: "set[str]") -> "tuple":
+    """``(table, instead)`` where jm's blocks in *body* use a *table* the
+    same function's *rendered* form does not, *instead* naming jm's one or
+    ``None`` when it has none there; ``(None, None)`` when they agree.
+
+    Only jm's own blocks are compared (gh-2948): a table the author reads
+    or checks by hand beside them is theirs, and a body holding no block is
+    one written before the member had an enum.
+    """
+    had, now = _decoded(body, tables), _decoded(rendered, tables)
+    if had and now - had:
+        return min(had - now or had), min(now - had)
+    if had and not now:
+        return min(had), None
+    asked, given = _lookups(body), _lookups(rendered)
+    code = _code_mask(rendered)
+    for value, used in sorted(asked.items()):
+        want = given.get(value, set())
+        if want - used:
+            return min(used - want or used), min(want - used)
+        # jm looks nothing up here any more, or not this parameter of its.
+        if not want and (
+            not given or re.search(rf"\b{re.escape(value)}\b", code)
+        ):
+            return min(used), None
+    return None, None
+
+
+def enum_blockers(existing: str, reference: str) -> "list[str]":
+    """Why a kept fragment's enum bodies cannot follow the manifest.
+
+    gh-2948. :func:`refresh_enum_tables` updates what is jm's. Three edits
+    change what a *body* has to say, which jm does not rewrite, and updating
+    the declarations alone would compile and mean something else:
+
+    - jm's own block in a function jm renders by that name uses a table
+      the render no longer gives it, or looks a value up in another one: its
+      member was given another enum or none (a renamed enum included),
+      whether or not the file already holds the new one's table. A body with
+      no such block, one kept from before the member had an enum (gh-2344),
+      is left as it is, and so is what the author reads beside jm's blocks;
+    - the enum gained or lost ``enumerators``: the body converts a choice to
+      its position where it must give C the constant, or the reverse;
+    - the enum lost choices and its table is subscripted some way jm cannot
+      bound: by hand in a body, or outside any function jm reads.
+
+    Parameters
+    ----------
+    existing : str
+        The on-disk fragment, its names already current (`_enumc.migrate`).
+    reference : str
+        The fragment jm would render now.
+
+    Returns
+    -------
+    list of str
+        One sentence per function, or line.
+
+    Examples
+    --------
+    >>> had = ('static const char *const _enum_k[] = {"x", NULL};\\n'
+    ...        'static int\\nf(int i)\\n{\\n    return _enum_k[i][0];\\n}\\n')
+    >>> want = had.replace('"x", NULL', 'NULL')
+    >>> enum_blockers(had, want)[0].split(" -- ")[0]
+    '`f` subscripts `_enum_k`'
+    >>> enum_blockers(had, had)
+    []
+    """
+    ref = _file_scope_decls(reference)
+    ex = _file_scope_decls(existing)
+    ref_fns = _static_functions(reference)
+    declared = _enumc.jm_tables(ex, ref)
+    shrunk = {
+        name
+        for name, decl in ref.items()
+        if name.startswith(_ENUM_TABLE_PREFIX)
+        and name in ex
+        and len(_table_values(decl)) < len(_table_values(ex[name]))
+    }
+    out: "list[str]" = [
+        f"line {line} subscripts `{table}` outside any function jm reads --"
+        " the [[enum]] lost choices"
+        for table in sorted(shrunk)
+        for line in _outside_functions(existing, table)
+    ]
+    for fn, body in _static_functions(existing).items():
+        code = _code_mask(body)
+        used = _enumc.tables_used(code, declared)
+        if fn.startswith("_enum"):
+            # jm's own helpers: only a reverse lookup an author has edited
+            # can be left reading past a shorter table.
+            for table in sorted(used & shrunk):
+                if fn == _enumc.family(table)[1] and _indexes_by_hand(
+                    body, table, True
+                ):
+                    out.append(
+                        f"`{fn}` subscripts `{table}` -- the [[enum]] lost"
+                        " choices, and jm's loop is not in it as written"
+                    )
+            continue
+        converted: "set[str]" = set()
+        if fn in ref_fns:
+            gone, instead = _moved(body, ref_fns[fn], declared)
+            if gone:
+                said = (
+                    f"the manifest now gives it `{instead}`"
+                    if instead
+                    else "the manifest no longer gives it that enum"
+                )
+                out.append(f"`{fn}` reads `{gone}` -- {said}")
+                continue
+            converted = _decoded(body, declared).union(
+                *_lookups(body).values()
+            )
+        for table in sorted(used):
+            if table not in ref or table not in ex:
+                continue
+            values = _enumc.family(table)[0]
+            if table in converted and (values in ex) != (values in ref):
+                how = "gained" if values in ref else "lost"
+                out.append(
+                    f"`{fn}` converts `{table}` -- its [[enum]] {how}"
+                    " `enumerators`, which changes what C is handed"
+                )
+            elif table in shrunk and _indexes_by_hand(body, table, False):
+                out.append(
+                    f"`{fn}` subscripts `{table}` -- the [[enum]] lost"
+                    " choices, and jm's range check is not its only read"
+                )
+    return out
 
 
 _KWLIST_RE = re.compile(
@@ -2636,14 +3043,26 @@ def _c_tokens(text: str) -> "list[str]":
     >>> _c_tokens('f( "a" /* x */ "b" , 1);')
     ['f', '(', '"ab"', ',', '1', ')', ';']
     """
-    out: list[str] = []
-    for tok in _C_TOKEN_STR_RE.findall(text):
+    return [tok for tok, _, _ in _c_spans(text)]
+
+
+def _c_spans(text: str) -> "list[tuple[str, int, int]]":
+    """:func:`_c_tokens` with where each token stands in *text*; a joined
+    literal runs from its first part's start to its last part's end.
+
+    >>> _c_spans('"a" "b";')
+    [('"ab"', 0, 7), (';', 7, 8)]
+    """
+    out: "list[tuple[str, int, int]]" = []
+    for m in _C_TOKEN_STR_RE.finditer(text):
+        tok = m.group(0)
         if tok.startswith(("/*", "//")):
             continue
-        if tok[0] == '"' and out and out[-1][0] == '"':
-            out[-1] = out[-1][:-1] + tok[1:]
+        if tok[0] == '"' and out and out[-1][0][0] == '"':
+            had, start, _ = out[-1]
+            out[-1] = (had[:-1] + tok[1:], start, m.end())
             continue
-        out.append(tok)
+        out.append((tok, m.start(), m.end()))
     return out
 
 
@@ -3327,6 +3746,55 @@ def _file_scope_decls(text: str) -> "dict[str, str]":
         if end != -1:
             out.setdefault(m.group(1), text[m.start() : end + 1])
     return out
+
+
+def _static_functions(text: str) -> "dict[str, str]":
+    """``{name: definition}`` for each ``static`` function of *text* at the
+    left margin, however its signature is laid out.
+
+    gh-2948. `_object._extract_c_function_bodies` wants the return type on a
+    line of its own, as jm writes it. A body it does not see is one whose
+    reads of an enum table nothing settles or refuses, so the enum paths
+    find functions here instead.
+
+    >>> list(_static_functions("static int f(void)\\n{\\n  return 0;\\n}\\n"
+    ...                        "static int\\ng (int x) { return x; }\\n"))
+    ['f', 'g']
+    """
+    mask = _code_mask(text)
+    out: "dict[str, str]" = {}
+    for m in _FILE_SCOPE_FN_RE.finditer(mask):
+        end = _match_brace(mask, m.end() - 1)
+        if end != -1:
+            out.setdefault(m.group(1), text[m.start() : end + 1])
+    return out
+
+
+def _outside_functions(text: str, table: str) -> "list[int]":
+    """The lines of *text* whose code subscripts *table*'s family and which
+    :func:`_static_functions` does not read: a macro, a function that is not
+    ``static`` or not at the margin. The arrays' own declarations apart.
+
+    >>> had = ('static const char *const _enum_k[] = {"x", NULL};\\n'
+    ...        '#define FIRST _enum_k[0]\\n')
+    >>> _outside_functions(had, "_enum_k")
+    [2]
+    """
+    mask = _code_mask(text)
+    names = (table, _enumc.family(table)[0])
+    seen = [
+        (m.start(), m.end())
+        for m in _FILE_SCOPE_RE.finditer(mask)
+        if m.group(1) in names
+    ]
+    for body in _static_functions(text).values():
+        at = text.find(body)
+        seen.append((at, at + len(body)))
+    return [
+        text.count("\n", 0, m.start()) + 1
+        for m in re.finditer(rf"\b(?:{'|'.join(names)})\s*\[", mask)
+        if not any(a <= m.start() < b for a, b in seen)
+    ]
 
 
 def _referenced_file_scope_decls(
@@ -4090,6 +4558,7 @@ def refresh_module_fragment_docs(
                 dry_run=dry_run,
                 property_findings=property_findings,
                 unit=unit,
+                held=not C.may_write_module_file(cfg, mod, root, frag),
             )
             if updated != existing:
                 if not dry_run:
@@ -4110,6 +4579,7 @@ def reconcile_fragment(
     property_findings: "list[tuple[str, str]] | None" = None,
     released_conditions: "frozenset[str]" = frozenset(),
     unit: str = "",
+    held: bool = False,
 ) -> str:
     """Bring a kept fragment on disk to the manifest, in place.
 
@@ -4155,6 +4625,9 @@ def reconcile_fragment(
         Every fragment of the module as jm renders it
         (`_object.module_enum_c`), whose enum names this one follows
         (`_enumc.migrate`, gh-2948). *reference* alone when omitted.
+    held : bool, optional
+        jm may not write this file (`status_allow`), so what the text here
+        would be is computed and thrown away: nothing is refused.
 
     Returns
     -------
@@ -4162,6 +4635,8 @@ def reconcile_fragment(
         The reconciled fragment text.
     """
     from . import _object as O
+
+    from . import _config as C
 
     comp = ctx.get("frag_id", ctx["component"])
     _rel = rel
@@ -4172,6 +4647,17 @@ def reconcile_fragment(
             f"  update  {_rel}: enum names "
             + ", ".join(f"{o} -> {n}" for o, n in _renamed)
         )
+    # gh-2948: asked of the file as it was, before a splice can add what a
+    # body that changes shape would be read against. A `generated` fragment
+    # is rendered whole, so none of it is the author's to protect.
+    if ctx.get("fragment_kind") != C.FRAGMENT_GENERATED and not held:
+        _blocked = enum_blockers(existing, reference)
+        if _blocked and not dry_run:
+            raise _report.Refusal(
+                "\n".join(
+                    [f"{_rel}: {_b}" for _b in _blocked] + [ENUM_KEPT_FIX]
+                )
+            )
     _reclaimed: list[str] = []
     # gh-1191: a manifest `doc` is the author's declaration of what
     # this text is, so a fragment slot that disagrees is stale rather
@@ -4200,6 +4686,14 @@ def reconcile_fragment(
     updated, _fixed = refresh_glue_bindings(updated, reference)
     for _name in _fixed:
         print(f"  update  {_rel}: {_name} binding arity")
+    # gh-2948: asked before the refresh, while the table is the old size.
+    for _fn, _tab in enum_unfollowed(updated, reference):
+        _report.warn(
+            f"{_rel}: `{_fn}` reads `{_tab}`, which gained choices, and jm's"
+            " range check is not in it as jm wrote it -- it is left as it"
+            " is, so it may refuse them",
+            gates=False,
+        )
     # gh-1273: the `[[enum]]` tables, on the same licence -- jm owns
     # every byte of them and there is nothing in one to author, so a
     # frozen table is stale rather than hand-written. Loud for the
@@ -4211,12 +4705,17 @@ def reconcile_fragment(
         # that is dangerous.
         _added = _new[len(_old) :] if _new[: len(_old)] == _old else []
         _what = "+" + ", ".join(_added) if _added else "now " + ", ".join(_new)
+        if _old == _new:
+            _what = "constants and bounds"  # gh-2948
         print(f"  update  {_rel}: enum table {_tab} ({_what})")
         # A value APPENDED keeps every existing int meaning what it
         # meant; anything else silently re-numbers data already
         # written by the C, which the `[[enum]]` contract forbids
         # (order IS the int) and jm cannot undo by rewriting a table.
-        if _new[: len(_old)] != _old:
+        # With `enumerators` the int is the constant, not the position.
+        if _new[: len(_old)] != _old and _enumc.family(_tab)[0] not in (
+            _file_scope_decls(reference)
+        ):
             _report.warn(
                 f"{_rel}: {_tab} changed by more than an append "
                 f"({_old} -> {_new}) -- every C int already stored "
