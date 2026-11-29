@@ -248,6 +248,38 @@ def constants_of(
     return getattr((enums or {}).get(name), "constants", None)
 
 
+def table_names(
+    used: "list[str]",
+    enums: "dict[str, list[str]]",
+    *,
+    decoded: "list[str] | None" = None,
+    prefix: str = "",
+) -> "list[tuple[str, str]]":
+    """``(enum, C name)`` for each file-scope name :func:`render_tables`
+    defines for the enums in *used*: the table, and for a constant-bound
+    enum its ``_c`` values and, where decoded, its ``_name`` lookup.
+
+    gh-2926: what a kind's member table lists, so a name it derives from an
+    enum is one it declares. The arguments are :func:`render_tables`'s own.
+
+    >>> from just_makeit._config import EnumChoices
+    >>> reg = {"k": EnumChoices(["a"], constants=["K_A"]), "j": ["b"]}
+    >>> [n for _, n in table_names(["k", "j"], reg)]
+    ['_enum_k', '_enum_k_c', '_enum_k_name', '_enum_j']
+    >>> [n for _, n in table_names(["k"], reg, decoded=[])]
+    ['_enum_k', '_enum_k_c']
+    """
+    out: "list[tuple[str, str]]" = []
+    for name in used:
+        _, table = symbols(prefix, name)
+        out.append((name, table))
+        if constants_of(enums, name):
+            out.append((name, f"{table}_c"))
+            if decoded is None or name in decoded:
+                out.append((name, f"{table}_name"))
+    return out
+
+
 def py_name(ename: str) -> str:
     """The module attribute an ``[[enum]]``'s choices are published under.
 

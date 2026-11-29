@@ -15,6 +15,9 @@ them equal each name the kind's render already defines. Where the render then
 defines a name twice, ``duplicate_name_errors`` must refuse it. A list or a
 template a kind grows later is held without being listed.
 
+gh-2926: the render is read whole, so a helper spelled any way at all is in
+the table or fails.
+
 gh-2908: that only sees what a fixture's render defines, so a member written
 under a key no fixture set was held by its hand-written table row alone.
 ``_VARIANTS`` switches every conditional member on, with one more variant per
@@ -53,8 +56,9 @@ from test_gh2804_kind_member_duplicates import (
     _with_members,
 )
 
-from just_makeit import _capsule, _composer, _handle
+from just_makeit import _capsule, _composer, _csym, _handle
 from just_makeit import _config as C
+from just_makeit._docsync import _code_mask
 
 _SENTINEL = "zqzqzq"
 
@@ -67,11 +71,6 @@ _DEF = re.compile(r"^(?:static\s+)?[A-Za-z_][\w \*]*\n(\w+)\(", re.M)
 #: A file-scope object with an initializer: the method, getset and mapping
 #: tables. A function named for one of them is a redefinition too.
 _OBJECT = re.compile(r"^static\s+[A-Za-z_]\w*\s+(\w+)(?:\[\])?\s*=", re.M)
-
-
-#: A type: its struct typedef, and its type object's definition.
-_STRUCT = re.compile(r"typedef struct \{[^{}]*\}\s*(\w+Object);")
-_TYPE = re.compile(r"^static PyTypeObject (\w+)Type = ", re.M)
 
 
 def _symbols(text: str) -> "list[str]":
@@ -107,7 +106,19 @@ def _composer_full() -> dict:
         {"name": "sr", "type": "double", "default": "0.0"},
     ]
     sec["segment"]["ranged"] = [{"name": "sr", "flag": "WC_RANGE_R"}]
+    # A constant-bound enum has a values table and, decoded, a reverse one.
+    cfg["enum"][0]["enumerators"] = ["WC_TONE", "WC_NOISE"]
     src = sec["source"]
+    # A host's own str grammar for a bytes run: one `_coerce_<fn>`.
+    src["fields"].append(
+        {
+            "name": "zqj",
+            "type": "uint8_t*",
+            "bytes": True,
+            "coerce": "bit_pattern",
+            "coerce_str_fn": "wc_pat",
+        }
+    )
     src["check_fn"] = "wc_check"
     # One field of each kind: complex, owned pointer, a host-read bytes
     # run, and a scalar through the project's get_fn / set_fn.
@@ -194,6 +205,11 @@ def _handle_full() -> dict:
     sec["serializable"] = True
     sec["capsule"] = "hb_handle"
     sec["getters"][1]["fields"][0]["writable_fn"] = "hb_set_gain"
+    # A constant-bound enum a getter decodes: its values and reverse tables.
+    cfg["enum"][0]["enumerators"] = ["HB_A", "HB_B"]
+    sec["getters"][0]["fields"].append(
+        {"name": "zqe", "type": "int", "enum": cfg["enum"][0]["name"]}
+    )
     return cfg
 
 
@@ -257,30 +273,77 @@ def _listed(kind: str, cfg: dict) -> "tuple[set, set]":
     return ({f"_fn_{n}" for n in names}, {("the module", n) for n in names})
 
 
+#: The file-scope names a render writes that no manifest name goes into:
+#: each translation unit's own tables and helpers. A name not here and not in
+#: the member table fails, so a definition is classified when it is added.
+_FIXED = {
+    "capsule": {"_CAPS", "_get_wrap", "_methods", "_moduledef"}
+    | {"_wrap_destructor", "_wrap_t"},
+    "handle": {"_enum_index", "_moduledef"},
+    "composer": {"_enum_index", "_jm_bit_text", "_jm_parse_range"}
+    | {"_json_add_source", "_json_num", "_json_parse_source", "_json_ull"}
+    | {"_json_ull_item", "_methods", "_moduledef", "_pop_flag"},
+}
+
+#: The runtime helpers every kind shares, spelled in jm's own namespace,
+#: and the switches the includes read.
+_SHARED = ("jm_", "JM_", "PY_SSIZE_T_CLEAN", "NPY_NO_DEPRECATED_API")
+
+
+def _definitions(text: str) -> "set[str]":
+    """Every name the C *text* defines or declares at file scope: functions,
+    variables, tables, typedefs and macros. Bodies, initializers, comments,
+    strings and parameter lists are not read."""
+    scope = _csym._file_scope(_code_mask(text))
+    outside, depth = [], 0
+    for ch in scope:
+        depth -= ch == ")"
+        if depth == 0:
+            outside.append(ch)
+        depth += ch == "("
+    names = set(
+        re.findall(r"\b([A-Za-z_]\w*)\s*(?=\(|=|\[|;)", "".join(outside))
+    )
+    names |= set(re.findall(r"^[ \t]*#[ \t]*define[ \t]+(\w+)", text, re.M))
+    return names - {"__attribute__"}
+
+
+def _derived(kind: str, cfg: dict, text: str) -> "set[str]":
+    """The definitions of *text* that a member's row can derive: all of them
+    but jm's fixed ones, the module's ``PyInit_`` (CPython's name for it)
+    and an ``extra_methods`` row's function, which is the author's."""
+    module = _KINDS[kind][2]
+    theirs = {f"PyInit_{C.module_paths(module).leaf}"}
+    theirs |= {
+        r["fn"] for r in cfg["module"][module].get("extra_methods") or []
+    }
+    return {
+        n
+        for n in _definitions(text) - theirs - _FIXED[kind]
+        if not n.startswith(_SHARED)
+    }
+
+
 def _rendered(kind: str, cfg: dict) -> "tuple[set, set]":
     """The same two sets, read off the rendered C.
 
-    The C names are every definition a member's row can derive a name
-    like: a type's ``<Type>_*``, a handle's ``<leaf>_*``, a capsule's
-    ``_fn_*``, a composer's ``_attach_*`` and ``_factory_*``, and every
-    ``<T>Object`` struct and ``<T>Type`` type object, with the ``<T>_*``
-    of a type the module keeps to itself (the stream iterator). The Python
-    members are the rows of every method and getset table, plus what the
-    module is given with ``PyModule_AddObject``.
+    The C names are every file-scope definition (:func:`_derived`), with no
+    filter on how it is spelled: reading only ``<Type>_*``, ``_attach_*``
+    and the like is how ``_<Segment>_sources_c`` and its siblings stayed
+    off the table (gh-2926). The Python members are the rows of every method
+    and getset table, plus what the module is given with
+    ``PyModule_AddObject``.
     """
     module = _KINDS[kind][2]
     text = _render(kind, cfg)
     if kind == "composer":
         types = _composer._type_names(cfg, module)
-        prefixes = (*(f"{t}_" for t in types), "_attach_", "_factory_")
         module_table = "_methods"
     elif kind == "handle":
         types = [C.handle_type_name(cfg, module)]
-        leaf = C.module_paths(module).leaf
-        prefixes = (f"{types[0]}_", f"{leaf}_")
-        module_table = f"{leaf}_functions"
+        module_table = f"{C.module_paths(module).leaf}_functions"
     else:
-        types, prefixes, module_table = [], ("_fn_",), "_methods"
+        types, module_table = [], "_methods"
     tables = {module_table: "the module"}
     for t in types:
         tables.update({f"{t}_methods": t, f"{t}_getset": t})
@@ -298,11 +361,16 @@ def _rendered(kind: str, cfg: dict) -> "tuple[set, set]":
             (tables[name], row)
             for row in re.findall(r'^\s*\{"(\w+)",', body, re.M)
         }
-    defined = _TYPE.findall(text)
-    prefixes += tuple(f"{t}_" for t in defined)
-    made = {s for s in _symbols(text) if s.startswith(prefixes)}
-    made |= {f"{t}Type" for t in defined} | set(_STRUCT.findall(text))
-    return made, py
+    return _derived(kind, cfg, text), py
+
+
+@pytest.mark.parametrize("kind", sorted(_VARIANTS))
+def test_every_fixed_name_is_still_rendered(kind) -> None:
+    """A stale entry in ``_FIXED`` would excuse a name nothing writes."""
+    made: "set[str]" = set()
+    for make in _VARIANTS[kind]:
+        made |= _definitions(_render(kind, make()))
+    assert _FIXED[kind] - made == set()
 
 
 @pytest.mark.parametrize("kind, make", _CASES)

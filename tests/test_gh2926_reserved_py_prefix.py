@@ -19,21 +19,25 @@ functions they are the verbs, run with the refusal off and then on.
 from __future__ import annotations
 
 import copy
+import inspect
 import re
+import shutil
+import sysconfig
+from pathlib import Path
 
 import pytest
 from _jmrun import run_cli
 from test_gh2838_member_collisions import (
     _CASES,
-    _STRUCT,
-    _TYPE,
+    _definitions,
+    _lines_run,
+    _lines_that_add,
     _listed,
     _render,
-    _symbols,
 )
 
 from just_makeit import _config as C
-from just_makeit import _csym
+from just_makeit import _csym, _textio
 from just_makeit._docsync import _code_mask
 
 #: A reserved spelling CPython will never declare, so any reserved name
@@ -81,10 +85,46 @@ def _replaced(node, old: str, new: str):
 
 def _defined(kind: str, cfg: dict) -> "set[str]":
     """Every name the kind's member table or render defines in C."""
-    text = _render(kind, cfg)
-    names = set(_listed(kind, cfg)[0])
-    names |= set(_symbols(text)) | set(_STRUCT.findall(text))
-    return names | {f"{t}Type" for t in _TYPE.findall(text)}
+    return _listed(kind, cfg)[0] | _definitions(_render(kind, cfg))
+
+
+def _header_names() -> "tuple[set[str], list[Path]]":
+    """Every ``Py*`` / ``_Py*`` identifier in the C of this interpreter's own
+    headers, and the headers read.
+
+    ``include`` and ``platinclude`` both, since ``pyconfig.h`` may sit in
+    either (and is Windows's own file there); CPython's own directories
+    only, not what a package installs beside them. Comments and strings are
+    not C, and neither is the file an ``#include`` names.
+    """
+    paths = sysconfig.get_paths()
+    headers = sorted(
+        {
+            h
+            for key in ("include", "platinclude")
+            for sub in ("*.h", "cpython/*.h", "internal/*.h")
+            for h in Path(paths[key]).glob(sub)
+        }
+    )
+    names: "set[str]" = set()
+    for h in headers:
+        mask = _code_mask(h.read_text(encoding="utf-8", errors="replace"))
+        mask = re.sub(r"^\s*#\s*include.*$", "", mask, flags=re.M)
+        names |= set(re.findall(r"\b_?Py\w*", mask))
+    return names, headers
+
+
+def test_no_name_python_h_declares_escapes_the_rule() -> None:
+    """The boundary is measured, on the interpreter running the suite: every
+    ``Py*`` / ``_Py*`` name its headers use is one the rule refuses. A
+    CPython that adds ``Pyfoo`` fails here. Never skipped: a suite that
+    builds extensions has the headers."""
+    names, headers = _header_names()
+    assert "Python.h" in {h.name for h in headers}, headers
+    assert {"PyObject", "PyListObject", "Py_ssize_t"} <= names, "not read"
+    assert len(names) > 1000, len(names)
+    escaped = sorted(n for n in names if not _csym.is_reserved(n))
+    assert escaped == []
 
 
 @pytest.mark.parametrize("kind, make", _CASES)
@@ -156,6 +196,146 @@ def test_a_type_name_is_refused_naming_the_key_and_the_c_name(
     assert re.search(r"derives the C name 'PyList\w+'", errors[0])
 
 
+# ── each refusal names the edit that clears it ────────────────────────────
+
+#: A backticked table, and the key in it unless the table is to be renamed.
+_SPEC = re.compile(r"`\[\[?([^`\]]+)\]\]?(?: (\w+))?`")
+
+
+def _alternatives(error: str) -> "list[list[tuple[list[str], str | None]]]":
+    """The edits *error* offers after its ``--``: each a list of
+    ``(table path, key)``, any one of which is said to be enough."""
+    fixes = error.rsplit(" -- ", 1)[1].split(", or ")
+    out = []
+    for fix in fixes:
+        specs = [
+            ([a or b for a, b in re.findall(r'"([^"]*)"|([^."]+)', t)], k)
+            for t, k in _SPEC.findall(fix)
+        ]
+        assert specs, f"no key to change in: {error}"
+        out.append([(path, key or None) for path, key in specs])
+    return out
+
+
+def _follow(cfg: dict, edits, tag: int) -> dict:
+    """*cfg* after making *edits*, the way a reader of the message would: a
+    clean name written at the key, or the table renamed."""
+    cfg = copy.deepcopy(cfg)
+    for path, key in edits:
+        clean = f"Zqclean{tag}"
+        at = cfg
+        for step in path[:-1]:
+            at = at[step]
+        if key is None:
+            at[clean.lower()] = at.pop(path[-1])
+            continue
+        node = at[path[-1]] if path[-1] in at else at.setdefault(path[-1], {})
+        if isinstance(node, list):
+            for i, row in enumerate(node):
+                if _csym.is_reserved(str(row.get(key))):
+                    row[key] = f"{clean}{i}"
+        else:
+            node[key] = clean
+    return cfg
+
+
+def _assert_each_refusal_can_be_followed(cfg: dict) -> int:
+    """Every edit a refusal of *cfg* names removes that refusal, and making
+    them all leaves none. Returns how many refusals there were."""
+    errors = _csym.reserved_errors(cfg)
+    for error in errors:
+        for n, edits in enumerate(_alternatives(error)):
+            after = _csym.reserved_errors(_follow(cfg, edits, n))
+            assert error not in after, f"{edits} does not clear: {error}"
+    rest, tag = cfg, 0
+    while _csym.reserved_errors(rest):
+        tag += 1
+        assert tag <= len(errors), _csym.reserved_errors(rest)
+        edits = _alternatives(_csym.reserved_errors(rest)[0])[0]
+        rest = _follow(rest, edits, tag)
+    return len(errors)
+
+
+_HANDLE = {"kind": "handle", "backing": "hb"}
+_COMPOSER = {
+    "kind": "composer",
+    "backing": "PyB",
+    "source": {"type_name": "PyS"},
+    "segment": {"type_name": "PyG"},
+    "timeline": {"type_name": "PyT"},
+    "oo": {"composer_type_name": "PyC"},
+}
+
+#: One manifest per way a name is refused; the line test below holds it to
+#: running every line of the check.
+_REFUSED = {
+    "project": {"project": {"name": "PyD", "c_prefix": "PyD"}},
+    "project-unprefixed": {"project": {"name": "PyD"}},
+    "c_prefix": {"project": {"name": "p", "c_prefix": "Py"}, "o": {}},
+    "object-class": {"py_list": {}},
+    "object-class_name": {"o": {"class_name": "PyList"}},
+    "object-stem": {"PyList": {}},
+    "object-both": {"PyList": {"class_name": "PyOther"}},
+    "view": {"o": {"views": [{"class_name": "PyV"}]}},
+    "function": {"module": {"m": {"functions": [{"name": "PyF"}]}}},
+    "dotted-function": {"module": {"a.b": {"functions": [{"name": "PyF"}]}}},
+    "module": {"module": {"PyM": {}}},
+    "handle-default": {"module": {"h": {**_HANDLE, "backing": "py_x"}}},
+    "handle-type_name": {"module": {"h": {**_HANDLE, "type_name": "PyR"}}},
+    "handle-name": {
+        "module": {
+            "PyH": {
+                **_HANDLE,
+                "type_name": "R",
+                "factories": [{"name": "f"}],
+            }
+        }
+    },
+    "composer": {"module": {"c": _COMPOSER}},
+    "capsule": {"module": {"c": {"kind": "capsule", "backing": "PyB"}}},
+}
+
+
+@pytest.mark.parametrize("case", sorted(_REFUSED))
+def test_each_refusal_names_the_key_that_clears_it(case) -> None:
+    found = _assert_each_refusal_can_be_followed(_REFUSED[case])
+    assert (found > 0) == (case != "capsule"), case
+
+
+@pytest.mark.parametrize("kind, make", _CASES)
+def test_a_kind_refusal_names_the_key_that_clears_it(kind, make) -> None:
+    """The same, over every place the kind fixtures take a name."""
+    base = make()
+    armed = 0
+    for key, old in sorted(set(_strings(base["module"]))):
+        if _author_key(key):
+            continue
+        cfg = copy.deepcopy(base)
+        cfg["module"] = _replaced(cfg["module"], old, _MARK)
+        try:
+            if not _csym.reserved_errors(cfg):
+                continue
+        except (ValueError, KeyError, SystemExit):
+            continue
+        armed += _assert_each_refusal_can_be_followed(cfg)
+    assert kind == "capsule" or armed >= 1, f"{kind}: not armed"
+
+
+def test_the_refused_cases_run_every_line_of_the_check() -> None:
+    """A way of refusing no case reaches is one nothing has followed."""
+    for fn in (_csym.reserved_errors, _csym._ask_module_names):
+        run = _lines_run(
+            fn,
+            lambda: [_csym.reserved_errors(c) for c in _REFUSED.values()],
+        )
+        source, first = inspect.getsourcelines(fn)
+        unrun = [
+            f"{n}: {source[n - first].strip()}"
+            for n in sorted(_lines_that_add(fn) - run)
+        ]
+        assert not unrun, "add a case to _REFUSED:\n  " + "\n  ".join(unrun)
+
+
 # ── objects, views, plain modules and functions: the verbs ────────────────
 
 #: Each place a verb takes a name: the commands that build a project with
@@ -187,6 +367,8 @@ _VERBS = {
         (*_NEW, "--module", "m", "--no-c-prefix"),
         ("function", "{n}", "--module", "m", *_FN),
     ],
+    "new-object": [(*_NEW, "--object", "{n}")],
+    "new-module": [(*_NEW, "--module", "{n}", "--no-c-prefix")],
     # The names that stay behind a stem, so none is refused.
     "method": [_NEW, ("object", "o"), ("method", "o", "{n}")],
     "property": [
@@ -213,6 +395,26 @@ def _run(tmp_path, slot: str, name: str):
     return r, root
 
 
+@pytest.fixture
+def writes(monkeypatch) -> "list[str]":
+    """Every file jm writes, as it writes it: the one writer, `_textio`
+    (gh-1368), and the one copy of a fragment (`apply <path>`)."""
+    seen: "list[str]" = []
+
+    def watch(module, name, at):
+        real = getattr(module, name)
+
+        def spy(*args, **kwargs):
+            seen.append(str(args[at]))
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(module, name, spy)
+
+    watch(_textio, "write_text", 0)
+    watch(shutil, "copy2", 1)
+    return seen
+
+
 def _c_names(root) -> "set[str]":
     """Every identifier in the project's C, comments and strings apart.
 
@@ -229,7 +431,7 @@ def _c_names(root) -> "set[str]":
 @pytest.mark.parametrize("name", [_MARK, "py_zz"])
 @pytest.mark.parametrize("slot", sorted(_VERBS))
 def test_a_verb_is_refused_where_its_c_takes_the_prefix(
-    tmp_path, monkeypatch, slot, name
+    tmp_path, monkeypatch, writes, slot, name
 ) -> None:
     (tmp_path / "off").mkdir()
     (tmp_path / "on").mkdir()
@@ -238,18 +440,36 @@ def test_a_verb_is_refused_where_its_c_takes_the_prefix(
         r, root = _run(tmp_path / "off", slot, name)
         assert r.returncode == 0, r.stderr
         made = _marked(_c_names(root))
+        written = C.load(root)
     if slot in _AUTHOR_SPELLED:
         made -= {name}
         assert not made, f"{slot} derives {made}; refuse it"
-    r, root = _run(tmp_path / "on", slot, name)
-    if made:
-        assert r.returncode == 1, f"accepted, and the C defines {made}"
-        assert "derives the C name" in r.stderr, r.stderr
-        assert name in r.stderr
-        # Nothing of the refused name is left behind (gh-1867, gh-2111).
-        assert not (root.is_dir() and _marked(_c_names(root)))
-    else:
+    # The manifest these verbs write, refused by every later command, can
+    # be edited out of the refusal as the messages say.
+    assert bool(_assert_each_refusal_can_be_followed(written)) == bool(made)
+    if not made:
+        r, _root = _run(tmp_path / "on", slot, name)
         assert r.returncode == 0, r.stderr
+        return
+    # The verbs before the one taking the name write; that one must not.
+    at = next(i for i, argv in enumerate(_VERBS[slot]) if "{n}" in argv)
+    setup, refused = _VERBS[slot][:at], _VERBS[slot][at]
+    root = tmp_path / "on" / "p"
+    for argv in setup:
+        r = run_cli(*argv, cwd=tmp_path / "on" if argv[0] == "new" else root)
+        assert r.returncode == 0, r.stderr
+    writes.clear()
+    r = run_cli(
+        *(a.replace("{n}", name) for a in refused),
+        cwd=tmp_path / "on" if refused[0] == "new" else root,
+    )
+    assert r.returncode == 1, f"accepted, and the C defines {made}"
+    errors = [ln for ln in r.stderr.splitlines() if "error:" in ln]
+    assert len(errors) == 1, r.stderr
+    assert "derives the C name" in errors[0] and name in errors[0], errors
+    assert writes == [], "written before it was refused"
+    if refused[0] == "new":
+        assert not root.exists()
 
 
 def test_the_verbs_reach_the_prefix_where_this_expects(
@@ -298,6 +518,28 @@ def test_a_hand_written_manifest_is_refused_by_apply(tmp_path) -> None:
     assert "handle module 'h': type_name 'PyList'" in r.stderr, r.stderr
     assert "'PyListObject'" in r.stderr
     assert not (root / "native" / "src" / "h").exists()
+
+
+def test_a_refused_fragment_is_never_copied(tmp_path, writes) -> None:
+    r = run_cli("new", "p", "p", cwd=tmp_path)
+    assert r.returncode == 0, r.stderr
+    frag = tmp_path / "py_zz.toml"
+    frag.write_text("[py_zz]\n", encoding="utf-8")
+    writes.clear()
+    r = run_cli("apply", str(frag), cwd=tmp_path / "p")
+    assert r.returncode == 1, r.stdout
+    assert "'PyZzObject'" in r.stderr, r.stderr
+    assert writes == []
+
+
+def test_a_reserved_project_name_is_one_refusal(tmp_path) -> None:
+    """`jm new PyDsp`: the default `c_prefix` is the name, said once."""
+    r = run_cli("new", "PyDsp", cwd=tmp_path)
+    errors = [ln for ln in r.stderr.splitlines() if "error:" in ln]
+    assert r.returncode == 1 and len(errors) == 1, r.stderr
+    assert "[project] name 'PyDsp'" in errors[0], errors
+    assert "c_prefix, by default the same" in errors[0], errors
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_bind_is_refused_for_an_undeclared_component(

@@ -298,6 +298,21 @@ def run(
     if _stranded:
         _fail("\n".join(_stranded))
 
+    # gh-2926: a class whose wrapper struct would be CPython's, refused
+    # before the constructor is scaffolded.
+    CSYM.refuse_reserved(
+        {
+            **cfg,
+            object_name: {
+                **cfg.get(object_name, {}),
+                "views": [
+                    *C.views(cfg, object_name),
+                    {"class_name": class_name},
+                ],
+            },
+        }
+    )
+
     prop_names = {p["name"] for p in C.properties(cfg, object_name)}
     exclude_properties = list(exclude_properties or [])
     for ep in exclude_properties:
