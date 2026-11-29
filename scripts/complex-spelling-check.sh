@@ -43,7 +43,8 @@ src/just_makeit/_upgrade.py|the gh-1248 migration -- it must name the spelling i
 tests/test_gh1248_upgrade_complex_spelling.py|builds a pre-gh-1246 tree in order to migrate it
 tests/test_gh1647_complex_respell_manifest.py|builds a pre-gh-1246 manifest body in order to migrate it
 tests/test_gh1684_manifest_c_reader.py|builds a pre-gh-1246 replace table in order to migrate it
-src/just_makeit/examples/stale_project/tree/*|a project frozen at jm 0.33.14 (gh-1443); jm upgrade respells it in the example'
+src/just_makeit/examples/stale_project/tree/*|a project frozen at jm 0.33.14 (gh-1443); jm upgrade respells it in the example
+src/just_makeit/examples/stale_project/tree2/*|the second project frozen at jm 0.33.14 (gh-2109); jm upgrade respells it in the example'
 
 allowed_reason() {
     why=$(printf '%s\n' "$ALLOWED" | while IFS='|' read -r pat reason; do
