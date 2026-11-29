@@ -3355,6 +3355,33 @@ def _referenced_file_scope_decls(
     return [(n, d) for n, d in decls.items() if n in names]
 
 
+def replace_method_rows(
+    existing: str, reference: str, names: "list[str]"
+) -> str:
+    """*existing*'s ``PyMethodDef`` row for each of *names* as *reference*
+    writes it: its flags, function and docstring (gh-1951).
+
+    A name either table lacks is left alone.
+
+    Examples
+    --------
+    >>> have = ('static PyMethodDef T[] = {\\n    {"reset", (PyCFunction)F,'
+    ...         ' METH_NOARGS, "a"},\\n    {NULL}\\n};\\n')
+    >>> want = have.replace("METH_NOARGS", "METH_VARARGS")
+    >>> replace_method_rows(have, want, ["reset"]) == want
+    True
+    >>> replace_method_rows(have, want, ["absent"]) == have
+    True
+    """
+    for name in names:
+        cur = _array_names(existing, _code_mask(existing), _METHODS_RE)
+        new = _array_names(reference, _code_mask(reference), _METHODS_RE)
+        if name in cur and name in new:
+            (s, e), (rs, re_) = cur[name], new[name]
+            existing = existing[:s] + reference[rs:re_] + existing[e:]
+    return existing
+
+
 def transplant_missing_bindings(existing: str, reference: str) -> str:
     """Additively splice manifest-derived methods/properties missing from
     *existing* in from *reference* (gh-440).

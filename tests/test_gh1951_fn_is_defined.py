@@ -793,3 +793,159 @@ def test_an_authored_builtin_keeps_its_member(tmp_path: Path) -> None:
     ext = _read(proj, "native/src/fir/fir_ext.c")
     assert len(re.findall(r'^\s*\{"reset",', ext, re.M)) == 1, ext
     assert "rq_fir_reset(self->handle);" in ext, ext
+
+
+# -- a kept fragment, updated in place (gh-2918) ----------------------------
+
+_AUTHORS = "\n/* the author wrote this */\n#define MINE_OWN 1\n"
+
+
+@pytest.mark.parametrize("kind", ["", "generated"])
+def test_a_replaced_builtin_is_reglued(tmp_path: Path, kind: str) -> None:
+    """The wrapper and the table row of a built-in a method replaced are
+    taken from the render, by both writers of a verb's fragment: the
+    in-place update of a kept one, where the author's text stays, and the
+    re-render of a generated one."""
+    proj = _module(tmp_path)
+    if kind:
+        manifest = proj / "objects/eng.toml"
+        text = manifest.read_text(encoding="utf-8")
+        assert "[eng]\n" in text
+        manifest.write_text(
+            text.replace("[eng]\n", f'[eng]\nfragment = "{kind}"\n', 1),
+            encoding="utf-8",
+        )
+    frags = [proj / f"native/src/m/m_ext_{f}.c" for f in ("eng", "engv")]
+    for frag in frags:
+        frag.write_text(
+            frag.read_text(encoding="utf-8") + _AUTHORS, encoding="utf-8"
+        )
+    _ok(
+        "method", "eng", "steps", "--module", "m", "--arg-type", "float[]",
+        "--variable-output", cwd=proj,
+    )  # fmt: skip
+    _ok(
+        "method", "eng", "reset", "--module", "m", "--return-type", "void",
+        "--param", "start:size_t", cwd=proj,
+    )  # fmt: skip
+    for frag in frags:
+        text = frag.read_text(encoding="utf-8")
+        # Kept, so updated where it stands: only that path keeps these.
+        assert (_AUTHORS in text) is not bool(kind), frag.name
+        assert "rq_eng_reset(self->handle, start);" in text, frag.name
+        assert "rq_eng_steps_max_out(" in text, frag.name
+        for name in ("reset", "steps"):
+            rows = re.findall(
+                rf'^\s*\{{"{name}",(.*?)\}},?$', text, re.M | re.S
+            )
+            assert len(rows) == 1, (frag.name, name, rows)
+            assert "METH_VARARGS | METH_KEYWORDS" in rows[0], rows[0]
+        assert "reset(start) -> None" in text, frag.name
+    _ok("status", "--check", cwd=proj)
+    if not shutil.which("cmake"):
+        pytest.skip("cmake not found")
+    probe = (
+        "import sys; sys.path[:0]=['src']\n"
+        "import numpy as np\n"
+        "from rq.m import Eng\n"
+        "e = Eng(); e.reset(3); e.reset(start=3)\n"
+        "e.steps(np.zeros(4, np.float32))\n"
+    )
+    for cmd in (
+        ["cmake", "-S", ".", "-B", "build", PYTHON3_ARG],
+        # Not the C benchmark, the author's: it times the old `steps`.
+        ["cmake", "--build", "build", "--target", "m"],
+        [sys.executable, "-c", probe],
+    ):
+        r = subprocess.run(cmd, cwd=proj, capture_output=True, text=True)
+        assert r.returncode == 0, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("kind", ["", "generated"])
+def test_removing_the_method_gives_the_builtin_its_binding_back(
+    tmp_path: Path, kind: str
+) -> None:
+    """`reset` and `steps` are the built-in's again once nothing replaces
+    them: wrapper, flags and call, on the object and a view's own."""
+    proj = _module(tmp_path)
+    frag = proj / "native/src/m/m_ext_eng.c"
+    if kind:
+        manifest = proj / "objects/eng.toml"
+        manifest.write_text(
+            manifest.read_text(encoding="utf-8").replace(
+                "[eng]\n", f'[eng]\nfragment = "{kind}"\n', 1
+            ),
+            encoding="utf-8",
+        )
+    frag.write_text(
+        frag.read_text(encoding="utf-8") + _AUTHORS, encoding="utf-8"
+    )
+    view = ["--module", "m", "--view", "EngV"]
+    _ok(
+        "method", "eng", "reset", *view, "--return-type", "void",
+        "--fn", "my_reset", cwd=proj,
+    )  # fmt: skip
+    _ok(
+        "remove", "method", "reset", "--object", "eng", "--view", "EngV",
+        "--force", cwd=proj,
+    )  # fmt: skip
+    engv = _read(proj, "native/src/m/m_ext_engv.c")
+    assert "rq_eng_reset(self->handle);" in engv, engv
+    assert "my_reset(" not in engv, engv
+
+    _ok(
+        "method", "eng", "reset", "--module", "m", "--return-type", "void",
+        "--param", "start:size_t", cwd=proj,
+    )  # fmt: skip
+    out = _ok(
+        "remove", "method", "reset", "--object", "eng", "--force", cwd=proj
+    )
+    assert "binds the built-in reset() again" in out, out
+    assert "delete it by hand" not in out, out
+    for name in ("eng", "engv"):
+        text = _read(proj, f"native/src/m/m_ext_{name}.c")
+        rows = re.findall(r'^\s*\{"reset",(.*?)\},?$', text, re.M | re.S)
+        assert len(rows) == 1 and "METH_NOARGS" in rows[0], (name, rows)
+        assert "rq_eng_reset(self->handle);" in text, name
+    assert (_AUTHORS in _read(proj, "native/src/m/m_ext_eng.c")) is not bool(
+        kind
+    )
+
+
+def _edit_wrapper(path: Path, name: str) -> None:
+    """An author's line inside the wrapper *name*."""
+    text = path.read_text(encoding="utf-8")
+    new, n = re.subn(
+        rf"^({name}\([^\n]*\n\{{\n)",
+        r"\1    /* mine */\n",
+        text,
+        flags=re.M,
+    )
+    assert n == 1, (name, text)
+    path.write_text(new, encoding="utf-8")
+
+
+def test_removing_a_views_member_leaves_the_parents_wrapper(
+    tmp_path: Path,
+) -> None:
+    """The parent's class does not change with it, so what its author wrote
+    in the wrapper stays."""
+    proj = _module(tmp_path)
+    eng = proj / "native/src/m/m_ext_eng.c"
+    _ok(
+        "method", "eng", "reset", "--module", "m", "--return-type", "void",
+        "--param", "start:size_t", cwd=proj,
+    )  # fmt: skip
+    _ok(
+        "method", "eng", "reset", "--module", "m", "--view", "EngV",
+        "--return-type", "void", "--fn", "my_reset", cwd=proj,
+    )  # fmt: skip
+    _edit_wrapper(eng, "Eng_reset")
+    _ok(
+        "remove", "method", "reset", "--object", "eng", "--view", "EngV",
+        "--force", cwd=proj,
+    )  # fmt: skip
+    assert "/* mine */" in eng.read_text(encoding="utf-8")
+    engv = _read(proj, "native/src/m/m_ext_engv.c")
+    assert "my_reset(" not in engv, engv
+    assert "rq_eng_reset(self->handle, start);" in engv, engv

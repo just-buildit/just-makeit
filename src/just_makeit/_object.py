@@ -3415,6 +3415,36 @@ def dropped_members(
     )
 
 
+def _reglued_members(cfg: dict, ctx: dict) -> "list[str]":
+    """The members of *ctx*'s class whose binding a member verb takes from
+    the fresh render, wrapper and table row, whatever the fragment holds.
+
+    - gh-1951: a built-in a verb's method replaced, or one a removed
+      method gives back. Kept, the wrapper goes on calling the other's
+      function under its flags. ``_reglue`` names it and, when only one
+      view's class changes, that view.
+    - gh-1012: a view's signature override, which reuses a name the
+      fragment already binds for the old signature.
+
+    One list for both writers of a verb's fragment, the in-place update and
+    the re-render.
+    """
+    comp = ctx["component"]
+    out = []
+    name, only = cfg.get(comp, {}).get("_reglue", ("", ""))
+    # Every class of the object inherits the member, so each takes its own
+    # render's; a view's removal changes that view's class alone.
+    if name and (not only or ctx.get("frag_id") == only.lower()):
+        out.append(name)
+    # A view is found by frag_id (the lowercased class_name), the only
+    # thing tying a fragment back to its view.
+    if ctx.get("frag_id") and ctx["frag_id"] != comp:
+        for v in C.views(cfg, comp):
+            if v.get("class_name", "").lower() == ctx["frag_id"]:
+                out += C.view_signature_override_members(cfg, comp, v)
+    return out
+
+
 def _fragment_in_place(
     cfg: dict,
     ctx: dict,
@@ -3439,9 +3469,10 @@ def _fragment_in_place(
       whole from *reference*, and named (gh-2827): the verb that moved them
       is jm's, so the old kwlist under any body would bind the wrong
       variables;
-    - a view's signature override reuses a wrapper name the fragment
-      already holds, so that body is jm's glue for the old signature and
-      is taken from *reference* (gh-1012).
+    - a name the fragment already binds for another call, a view's
+      signature override or a replaced built-in (`_reglued_members`), has
+      its wrapper and its table row taken from *reference* (gh-1012,
+      gh-1951).
 
     Parameters
     ----------
@@ -3487,15 +3518,12 @@ def _fragment_in_place(
         text, _doc = _docsync.refresh_constructor_doc(text, reference)
         if _doc:
             print(f"  update  {rel}: class docstring's Parameters/Examples")
-    if ctx.get("frag_id") and ctx["frag_id"] != ctx["component"]:
-        for v in C.views(cfg, ctx["component"]):
-            if v.get("class_name", "").lower() != ctx["frag_id"]:
-                continue
-            for m in C.view_signature_override_members(
-                cfg, ctx["component"], v
-            ):
-                if m in ref_funcs:
-                    forced[m] = ref_funcs[m]
+    reglued = _reglued_members(cfg, ctx)
+    for m in reglued:
+        wrapper = f"{ctx['ComponentW']}_{m}"
+        if wrapper in ref_funcs:
+            forced[wrapper] = ref_funcs[wrapper]
+    text = _docsync.replace_method_rows(text, reference, reglued)
     if forced:
         text = replace_functions(text, forced)
     return _docsync.reconcile_fragment(
@@ -3666,25 +3694,10 @@ def _regenerate_module_now(
             _force = jm_owned_functions(
                 cfg, ctx, frag, kept=preserved, into=frag
             )
-            # gh-1951: and the wrapper of a built-in this command's method
-            # replaced, still the built-in's call in the preserved body.
-            _replaced = cfg.get(ctx["component"], {}).get("_replaced_builtin")
-            if _replaced:
-                _force += (f"{ctx['Component']}_{_replaced}",)
-            # gh-1012: same reasoning one feature over — a view's signature
-            # override reuses a wrapper name the fragment already has, and
-            # that existing body is jm's own glue for the OLD signature. The
-            # view is found by frag_id (the lowercased class_name) because
-            # that is the only thing tying a fragment back to its view here.
-            if ctx.get("frag_id") and ctx["frag_id"] != ctx["component"]:
-                _force += tuple(
-                    m
-                    for v in C.views(cfg, ctx["component"])
-                    if v.get("class_name", "").lower() == ctx["frag_id"]
-                    for m in C.view_signature_override_members(
-                        cfg, ctx["component"], v
-                    )
-                )
+            # gh-1012, gh-1951: and the wrappers a verb re-glues.
+            _force += tuple(
+                f"{ctx['ComponentW']}_{m}" for m in _reglued_members(cfg, ctx)
+            )
             frag = _restore_c_function_bodies(
                 frag, preserved, force_regen=_force
             )

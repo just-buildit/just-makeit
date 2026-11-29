@@ -33,6 +33,7 @@ from ._init import _to_title
 from ._object import _regenerate_module
 from ._report import Refusal
 from ._keys import truthy
+from ._builtins import absorbable_members
 
 
 _STUB_MARKER = "/* TODO: implement"
@@ -1135,6 +1136,14 @@ def _remove_method(
     C.save(root, cfg)
     print(f"  update  {root / C.FILENAME}")
 
+    # gh-1951: `reset` and `steps` are bound again by the built-in once no
+    # method replaces them, so a kept fragment takes the built-in's wrapper
+    # and row; left, it still bound the removed method.
+    builtin = name in ("reset", "steps") and name in absorbable_members(
+        cfg, obj
+    )
+    if builtin:
+        cfg.setdefault(obj, {})["_reglue"] = (name, view_class)
     _regenerate_object_bindings(root, cfg, obj, pkg, _before)
     # gh-1951: a varargs method's function is in its own file, not _core.c.
     varargs = truthy(entry.get("varargs"))
@@ -1153,6 +1162,12 @@ def _remove_method(
             f"\n  note: {sym}() is in {home} and '{others[0]}' still calls "
             "it — keep its definition"
             + (", in a source the build lists." if varargs else ".")
+        )
+    elif builtin and sym == C.method_c_symbol(csym, {"name": name}):
+        note = (
+            f"\n  note: the class binds the built-in {name}() again, which"
+            f" calls {sym}() -- keep it in {home}, with the built-in's"
+            " signature."
         )
     else:
         note = (

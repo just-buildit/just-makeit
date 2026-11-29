@@ -9,3 +9,6 @@
     A declared `doc` on a method naming a built-in is on both faces: where
     the built-in keeps the member (`step`, `destroy`, `get_`/`set_`) it
     carries the text, and `reset` keeps its own wrapper and `doc`.
+    A verb updating a kept fragment in place takes a replaced built-in's
+    wrapper and table row from the render, and removing that method gives
+    the built-in its binding back.
