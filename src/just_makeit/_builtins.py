@@ -45,6 +45,7 @@ from ._types import _CTYPE_META
 __all__ = [
     "absorbable_members",
     "builtin_method_names",
+    "builtin_member_docs",
     "builtin_owned_members",
     "class_builtin_members",
     "member_name_errors",
@@ -55,6 +56,7 @@ __all__ = [
     "require_scope_names",
     "reserved_python_members",
     "result_local",
+    "unowned_slots",
 ]
 
 #: For each built-in that a declared method can genuinely *replace*, the
@@ -373,7 +375,11 @@ def absorbable_members(cfg, component: str) -> "frozenset[str]":
 
 
 def builtin_owned_members(
-    root, cfg, component: str, methods: "list[dict] | None" = None
+    root,
+    cfg,
+    component: str,
+    ctx: dict,
+    methods: "list[dict] | None" = None,
 ) -> "frozenset[str]":
     """Declared methods whose C symbol a built-in kept (gh-994).
 
@@ -415,9 +421,106 @@ def builtin_owned_members(
         if name not in builtins or name not in members:
             continue
         c_fn = _derived_symbol(cfg, component, m)
-        if already_provides(root, component, c_fn, builtins):
+        if name in _DECL_SLOT:
+            # gh-1951: `reset` and `steps` are the two a method replaces,
+            # glue and all (`_OVERRIDE_SLOTS`; `reset` by its name alone).
+            # Its own wrapper, and its `doc`, is then the member. The
+            # built-in keeps them only while the tree still defines it
+            # beside a method that differs -- one jm could not withdraw.
+            if overridden_builtin_slots(component, [m], ctx):
+                if _tree_keeps_builtin(root, component, c_fn, name, ctx):
+                    owned.add(name)
+        elif already_provides(root, component, c_fn, builtins):
             owned.add(name)
     return frozenset(owned)
+
+
+def builtin_member_docs(cfg, component: str, blocks: dict) -> dict:
+    """*blocks* with each manifest ``doc`` that only a built-in can carry.
+
+    gh-1951. A method naming ``step`` or a ``get_``/``set_`` accessor adds
+    no member (`builtin_owned_members`), so its ``doc`` was read by nothing.
+    It becomes the summary of the block the built-in's faces already read,
+    keyed at its C name, as a manifest ``doc`` is on any method (gh-1493).
+    ``reset`` and ``steps`` are left out: their method's own wrapper is the
+    member. ``destroy``'s docs are jm's glue (`_context._destroy`).
+
+    Examples
+    --------
+    >>> cfg = {"project": {"name": "p"}, "o": {
+    ...     "methods": [{"name": "step", "doc": "One tick."}]}}
+    >>> builtin_member_docs(cfg, "o", {})["o_step"].brief
+    'One tick.'
+    """
+    from . import _config as C
+    from ._docstring import dc_replace, verbatim_block
+
+    declared = [m for m in C.methods(cfg, component) if m.get("doc")]
+    if not declared:
+        return blocks
+    carried = (
+        absorbable_members(cfg, component) - set(_DECL_SLOT) - {"destroy"}
+    )
+    out = dict(blocks)
+    for m in declared:
+        if m["name"] not in carried or m.get("fn"):
+            continue
+        key = _derived_symbol(cfg, component, m)
+        doc = str(m["doc"])
+        out[key] = (
+            dc_replace(out[key], brief=doc)
+            if key in out
+            else verbatim_block(doc)
+        )
+    return out
+
+
+def unowned_slots(slots: "list[str]", owned: "frozenset[str]") -> list:
+    """*slots* (`overridden_builtin_slots`) less those of a built-in that
+    kept its member (`builtin_owned_members`): its glue stays, since no
+    method wrapper takes its place (gh-1951: the class lost the member).
+
+    Examples
+    --------
+    >>> unowned_slots(["builtin_reset_pmd"], frozenset({"reset"}))
+    []
+    """
+    kept = {s for name in owned for s in _OVERRIDE_SLOTS.get(name, ())}
+    return [s for s in slots if s not in kept]
+
+
+def _tree_keeps_builtin(
+    root, component: str, c_fn: str, name: str, ctx: dict
+) -> bool:
+    """Whether *component*'s C still DEFINES *c_fn* with the return type and
+    parameters of the built-in *name*, as *ctx* renders it.
+
+    The definition, in ``_core.c`` or inline in ``_core.h``: a verb renders
+    the binding before it rewrites the header's prototype, but withdraws or
+    appends the body first. An author's body for the method that replaced
+    the built-in has the method's signature, so it does not answer.
+    """
+    from ._ctorsig import _norm, signatures
+    from ._init import _blank_comments, _decl_start
+
+    def shapes(text: str, kind: str) -> "set[tuple[str, str]]":
+        out = set()
+        for s in signatures(text):
+            if s.name != c_fn or s.kind != kind:
+                continue
+            head = text[: s.at]
+            ret = _blank_comments(head)[_decl_start(head)[1] :]
+            out.add((" ".join(ret.split()), _norm(s.params)))
+        return out
+
+    slot = ctx.get(_DECL_SLOT[name], "")
+    want = shapes(slot, "decl")
+    core_c = INC.src_path(root, component) / f"{component}_core.c"
+    return any(
+        want & shapes(path.read_text(encoding="utf-8"), "def")
+        for path in (core_c, INC.core_h(root, component))
+        if path.is_file()
+    )
 
 
 def class_builtin_members(cfg, component: str) -> "frozenset[str]":
