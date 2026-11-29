@@ -441,7 +441,7 @@ def _object_kwargs(cfg: dict, comp: str) -> dict:
         # gh-2401: manifest-only too; a module's `.pyi` renders from the
         # replayed manifest, which had no state doc without it.
         "state_docs": C.state_docs(cfg, comp),
-        "extra_link_libs": C.component_extra_link_libs(cfg, comp),
+        "extra_link_libs": C.component_link_entries(cfg, comp),
         "extra_include_dirs": C.component_extra_include_dirs(cfg, comp),
         # gh-541/gh-544: the destructor contract is manifest-only (no CLI
         # flag), so the replay has to carry it explicitly — without this the
@@ -1175,7 +1175,7 @@ def _replay(cfg: dict, temp_root: Path, project_root: Path) -> None:
             temp_root,
             mod,
             extra_include_dirs=C.extra_include_dirs(cfg, mod),
-            extra_link_libs=C.extra_link_libs(cfg, mod),
+            extra_link_libs=C.module_link_entries(cfg, mod),
             extra_types=C.extra_types(cfg, mod),
             functions_in_core=C.functions_in_core(cfg, mod),
             package=C.module_package(cfg, mod),
