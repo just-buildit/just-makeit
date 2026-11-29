@@ -24,6 +24,7 @@ from ._docstring import class_import_line
 from ._builtins import overridden_builtin_slots, require_param_names
 from . import _docstring
 from . import _incpath as INC
+from . import _links as LK
 from . import _csym as CSYM
 from ._docstring import scaffold_doc_block
 
@@ -1004,8 +1005,8 @@ def reached_texts(path: Path) -> "list[str]":
     inc = INC.inc_dir_containing(path)
     if inc is None or not path.is_file():
         return []
-    files = include_closure(inc.resolve(), path).files
-    first = path.resolve()
+    files = include_closure(inc, path).files
+    first = LK.lexical(path)
     return [text for f, (_, text) in files.items() if f != first]
 
 
@@ -1576,9 +1577,12 @@ def _cycle_through(root: Path, core_h: Path, inc: str) -> "list[Path] | None":
     from ._object import include_closure
 
     top = INC.resolve(root, inc)
-    files = include_closure(INC.inc_dir(root).resolve(), top).files
-    here: "Path | None" = core_h.resolve()
-    if here not in files:
+    files = include_closure(INC.inc_dir(root), top).files
+    # gh-2947: the same file, whatever name the chain reached it by.
+    here: "Path | None" = next(
+        (f for f in files if core_h.exists() and f.samefile(core_h)), None
+    )
+    if here is None:
         return None
     chain = []
     while here is not None:
@@ -1620,7 +1624,7 @@ def _cycle_verdict(root: Path, core_h: Path, ctypes: "list[str]") -> str:
     }
     if need <= declared and tags <= tagged:
         return "have"
-    closure = include_closure(INC.inc_dir(root).resolve(), core_h)
+    closure = include_closure(INC.inc_dir(root), core_h)
     unseen = {
         i
         for i in closure.opaque
@@ -1652,12 +1656,9 @@ def _guard_cycle(
     verdict = _cycle_verdict(root, core_h, ctypes)
     if verdict == "have":
         return False
-    base = root.resolve()
-    cycle = " -> ".join(
-        [p.relative_to(base).as_posix() for p in chain]
-        + [chain[0].relative_to(base).as_posix()]
-    )
-    rel = core_h.resolve().relative_to(base).as_posix()
+    names = [LK.name_in(p, root) or p.as_posix() for p in chain]
+    cycle = " -> ".join([*names, names[0]])
+    rel = LK.name_in(core_h, root) or core_h.as_posix()
     named = ", ".join(f"`{t}`" for t in ctypes) or "its types"
     cut = (
         f"Break the cycle: forward-declare the type in {rel}"

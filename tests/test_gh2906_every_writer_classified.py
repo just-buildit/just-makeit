@@ -102,6 +102,7 @@ WRITERS = {
     "_config.py:_drop_empty_table": _MANIFEST,
     "_config.py:_set_table_key": _MANIFEST,
     "_config.py:_write_doc": _MANIFEST,
+    "_config.py:save": _MANIFEST + " (a linked fragment, emptied)",
     "_config.py:stamp_jm_version": _MANIFEST,
     "_docsync.py:refresh_module_fragment_docs": (
         "caller:_apply.py:_apply_manifest"
@@ -135,6 +136,9 @@ WRITERS = {
         "caller:_init.py:run|_object.py:run|_object.py:_regenerate_module_now"
         "|_remove.py:_rewire_dependents"
     ),
+    "_links.py:copytree": _SCRATCH
+    + " (the snapshot `status` takes; the links it keeps point inside the copy)",
+    "_links.py:put_back": "restores: writes through a link the bytes another writer just put at its name; whether to write there was that writer's question",
     "_linkcheck.py:write": "caller:_apply.py:_apply_manifest"
     "|_linkcheck.py:write_held|_regenerate.py:run",
     "_method.py:_append_to_core_c": _CORE,
