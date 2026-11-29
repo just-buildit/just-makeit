@@ -53,13 +53,32 @@ def _fail(msg: str) -> None:
     sys.exit(1)
 
 
-def create_params_of(cfg: dict, object_name: str, view: dict) -> str:
-    """The C parameter list of *view*'s ``create_fn``, from the manifest.
+def ctors_of(
+    cfg: dict, object_name: str, view: dict
+) -> "list[tuple[str, str]]":
+    """``(name, C parameter list)`` of every constructor *view* calls.
 
-    The one rendering of it: `run` injects it into the sacred header and
-    stubs it in ``_core.c``, and `_ctorsig.drift` compares the header's
-    declaration against it, as it does an object's ``create()`` (gh-1076).
-    A view's own ``create_why`` (gh-2552) is the trailing parameter.
+    The view's ``create_fn`` first, then the ones its init-params pick per
+    call: a dtype dispatch's ``real_create_fn`` and an ``optional`` array's
+    ``create_fn``. An object's are declared and stubbed beside ``create()``
+    (gh-1827); a view's were not, so its binding called a function nothing
+    declared and the extension did not compile (gh-2951).
+
+    The one rendering of them: `run` injects each into the sacred header
+    and stubs it in ``_core.c``, `apply` and `remove` name them, and
+    `_ctorsig.drift` compares the ``create_fn`` one against the header
+    (gh-1076). A view's own ``create_why`` (gh-2552) is the trailing
+    parameter of each.
+
+    Examples
+    --------
+    >>> view = {"class_name": "V", "create_fn": "o_v", "init_params": [
+    ...     {"name": "x", "type": "float[]", "optional": True,
+    ...      "create_fn": "o_v_with"}]}
+    >>> for ctor in ctors_of({"project": {"name": "p"}, "o": {}}, "o", view):
+    ...     print(ctor)
+    ('o_v', 'void')
+    ('o_v_with', 'size_t x_len, const float *x')
     """
     vctx = Ctx.make_state_ctx(
         object_name,
@@ -72,7 +91,10 @@ def create_params_of(cfg: dict, object_name: str, view: dict) -> str:
         # gh-1882: the parent's reset(); only `create_params` is read here.
         reset_impl=bool(Ctx.declared_reset_impl(cfg, object_name)),
     )
-    return vctx["create_params"]
+    return [
+        (view["create_fn"], vctx["create_params"]),
+        *vctx.get("alt_create_params", {}).items(),
+    ]
 
 
 def stranded_ctors(root: Path, cfg: dict) -> "list[str]":
@@ -96,28 +118,28 @@ def stranded_ctors(root: Path, cfg: dict) -> "list[str]":
             home = C.view_create_core(cfg, parent, v)
             if home == parent:
                 continue
-            fn = v["create_fn"]
             files = (
                 INC.core_h(root, parent, cfg),
                 INC.src_path(root, parent, cfg) / f"{parent}_core.c",
             )
-            for f in files:
-                if not f.is_file():
-                    continue
-                text = f.read_text(encoding="utf-8", errors="replace")
-                # A declaration or definition, never a mention: headers
-                # cross-reference constructors in their Doxygen prose
-                # ("built by fn()"), and that is not a copy to move.
-                if any(s.name == fn for s in _ctorsig.signatures(text)):
-                    out.append(
-                        f"{f.relative_to(root).as_posix()} still names "
-                        f"`{fn}`, the constructor of view "
-                        f"'{v['class_name']}', which create_core = "
-                        f"{home!r} puts in {home}'s core. Move its "
-                        f"declaration to {home}_core.h and its body to "
-                        f"{home}_core.c (or delete jm's stub), then apply "
-                        "again"
-                    )
+            for fn, _params in ctors_of(cfg, parent, v):
+                for f in files:
+                    if not f.is_file():
+                        continue
+                    text = f.read_text(encoding="utf-8", errors="replace")
+                    # A declaration or definition, never a mention: headers
+                    # cross-reference constructors in their Doxygen prose
+                    # ("built by fn()"), and that is not a copy to move.
+                    if any(s.name == fn for s in _ctorsig.signatures(text)):
+                        out.append(
+                            f"{f.relative_to(root).as_posix()} still names "
+                            f"`{fn}`, the constructor of view "
+                            f"'{v['class_name']}', which create_core = "
+                            f"{home!r} puts in {home}'s core. Move its "
+                            f"declaration to {home}_core.h and its body to "
+                            f"{home}_core.c (or delete jm's stub), then "
+                            "apply again"
+                        )
     return out
 
 
@@ -277,6 +299,14 @@ def run(
                 f'  depends_on = [{{ name = "{object_name}", link = true }}]'
             )
 
+    # Normalise init_params (CLI tuples or apply-replay dicts) to stored dicts.
+    ip_dicts: list[dict] = []
+    for p in init_params or []:
+        if isinstance(p, dict):
+            ip_dicts.append(dict(p))
+        else:
+            ip_dicts.append(C.init_param_tuple_to_dict(p))
+
     # gh-2681: a constructor the parent's core still holds, from before
     # the view named create_core, would be defined twice.
     _stranded = stranded_ctors(
@@ -290,6 +320,8 @@ def run(
                         "class_name": class_name,
                         "create_fn": create_fn,
                         "create_core": create_core,
+                        # gh-2951: its dispatch constructors too.
+                        "init_params": ip_dicts,
                     }
                 ],
             },
@@ -330,14 +362,6 @@ def run(
                 f"--exclude-method '{em}' is not a method of "
                 f"'{object_name}'. Known: {sorted(method_names)}"
             )
-
-    # Normalise init_params (CLI tuples or apply-replay dicts) to stored dicts.
-    ip_dicts: list[dict] = []
-    for p in init_params or []:
-        if isinstance(p, dict):
-            ip_dicts.append(dict(p))
-        else:
-            ip_dicts.append(C.init_param_tuple_to_dict(p))
 
     # gh-1983: a fragment a removed view of this name left is kept, and
     # would bind the new class through the old one's C.
@@ -397,7 +421,7 @@ def run(
 
     # gh-1591: the view constructs the PARENT's state, named by its stem.
     csym = CSYM.stem(cfg, object_name)
-    create_params = create_params_of(cfg, object_name, view_entry)
+    ctors = ctors_of(cfg, object_name, view_entry)
 
     # gh-2681: declared and defined by the core that owns it -- the
     # parent's, or the `create_core` named above, whose header first gains
@@ -413,31 +437,33 @@ def run(
         root=root,
     ):
         print(f"  update  {core_h}")
-    proto = f"{csym}_state_t *{create_fn}({create_params});"
+    protos = [f"{csym}_state_t *{fn}({params});" for fn, params in ctors]
     if _inject_decls_into_core_h(
-        core_h, home, [proto], family=C.core_family(cfg, home)
+        core_h, home, protos, family=C.core_family(cfg, home)
     ):
         print(f"  update  {core_h}")
 
     core_c = INC.src_path(root, home, cfg) / f"{home}_core.c"
-    if core_c.exists():
+    for fn, params in ctors if core_c.exists() else []:
         core_text = core_c.read_text(encoding="utf-8")
-        # Idempotent: _append_to_core_c blindly appends, so only add the stub
-        # when this constructor is not already defined (re-run / apply replay).
-        if not re.search(r"\b" + re.escape(create_fn) + r"\s*\(", core_text):
-            # gh-1857: every parameter waits for the author, and says so.
-            unread = _ctorsig.suppress_unread(create_params)
-            stub = (
-                f"{csym}_state_t *\n"
-                f"{create_fn}({create_params})\n"
-                f"{{\n"
-                f"    /* <<IMPLEMENT>>: build the state for the "
-                f"{class_name} view. */\n"
-                f"{unread + chr(10) if unread else ''}"
-                f"    return NULL;\n"
-                f"}}\n"
-            )
-            _append_to_core_c(core_c, stub)
+        # Idempotent: _append_to_core_c blindly appends, so only add the
+        # stub when this constructor is not already defined (re-run / apply
+        # replay).
+        if re.search(r"\b" + re.escape(fn) + r"\s*\(", core_text):
+            continue
+        # gh-1857: every parameter waits for the author, and says so.
+        unread = _ctorsig.suppress_unread(params)
+        stub = (
+            f"{csym}_state_t *\n"
+            f"{fn}({params})\n"
+            f"{{\n"
+            f"    /* <<IMPLEMENT>>: build the state for the "
+            f"{class_name} view. */\n"
+            f"{unread + chr(10) if unread else ''}"
+            f"    return NULL;\n"
+            f"}}\n"
+        )
+        _append_to_core_c(core_c, stub)
 
     C.add_view(cfg, object_name, view_entry)
     C.save(root, cfg)

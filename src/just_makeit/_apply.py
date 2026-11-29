@@ -4195,10 +4195,13 @@ def _declared_method_decls(cfg: dict, comp: str, temp_root: Path) -> list[str]:
     # that name this one. Only `jm view` declared them, so a view added by
     # editing the manifest got a call and a stub but no prototype: an
     # implicit declaration, an error from gcc 14 / clang 16 on.
+    from ._view import ctors_of
+
     for parent in C.components(cfg):
         for v in C.views(cfg, parent):
             if C.view_create_core(cfg, parent, v) == comp:
-                want.add(v["create_fn"])
+                # gh-2951: its dispatch constructors beside it.
+                want.update(fn for fn, _ in ctors_of(cfg, parent, v))
     out = []
     for d in _core_h_decl_lines(temp_h.read_text(encoding="utf-8")):
         m = re.search(r"(\w+)\s*\(", d)

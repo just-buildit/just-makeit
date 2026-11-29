@@ -1976,7 +1976,8 @@ Every constructor the binding can call is declared in `<component>_core.h`
 beside `create()`, with the same parameters except the swapped array, and the
 scaffold stubs it in `_core.c` (gh-1827). That covers `real_create_fn` and an
 `optional` array's `create_fn`, whose parameters are the array (its length or
-two extents first, then the pointer) followed by `create()`'s.
+two extents first, then the pointer) followed by `create()`'s. A view that declares its
+own `init_params` gets the same for its constructors (gh-2951).
 
 ### `[[<object>.methods]]`
 
