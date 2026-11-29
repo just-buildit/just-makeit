@@ -1860,12 +1860,9 @@ def _obj_stub(cfg: dict, obj: str, pkg: str = "", module: str = "") -> str:
             elif is_required_array:
                 req_parts.append(f"{n}: {_arr_ann}")
             elif _arr_ann:
-                # optional dispatch (`| None = None`) or defaulted `"[]"`.
-                parts_init.append(
-                    f"{n}: {_arr_ann} | None = None"
-                    if optional
-                    else f"{n}: {_arr_ann} = ..."
-                )
+                # optional dispatch or defaulted `"[]"`: both omittable,
+                # and both take None (gh-2945).
+                parts_init.append(f"{n}: {_arr_ann}{T.OMITTABLE_ARRAY_SUFFIX}")
             elif t == "path" or t == "bytes" or required:
                 req_parts.append(
                     f"{n}: {T.py_param_annotation(_py(t), t, '')}"
@@ -2199,6 +2196,10 @@ def _obj_stub(cfg: dict, obj: str, pkg: str = "", module: str = "") -> str:
             # whether this argument is required.
             if _borrow.is_release_count(m, p["name"]):
                 param_parts.append(f"{pann} = ...")
+                continue
+            # gh-2945: an omittable array takes None, as on every face.
+            if _coerce.defaulted_array(p):
+                param_parts.append(pann + T.OMITTABLE_ARRAY_SUFFIX)
                 continue
             # gh-240: a defaulted param renders as an optional kwarg.
             if p.get("default"):
@@ -2727,7 +2728,10 @@ def fn_py_surface(
         # signature below spells the same one, or `...` for a constant.
         py_params.append((p["name"], defaulted_ann(ann, doc_default(p))))
         part = f"{p['name']}: {ann}"
-        if p.get("default") not in (None, ""):
+        if _coerce.defaulted_array(p):
+            # gh-2945: an omittable array takes None, as on every face.
+            part += T.OMITTABLE_ARRAY_SUFFIX
+        elif p.get("default") not in (None, ""):
             dflt = (
                 repr(p["default"])
                 if p.get("enum")

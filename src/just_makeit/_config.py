@@ -7491,8 +7491,6 @@ def _param_type_errors(entry: dict, what: str) -> list[str]:
             continue
         err = _declared_type_error(
             pm, f"{what}: {noun} {pm.get('name', '?')!r}"
-        ) or _param_default_error(
-            pm, f"{what}: {noun} {pm.get('name', '?')!r}"
         )
         # gh-1908, gh-2132: a type `_declared_type_error` accepts may still
         # not be a bindable ARRAY -- `float[][]` binds flat, and `bool[]`
@@ -7502,6 +7500,11 @@ def _param_type_errors(entry: dict, what: str) -> list[str]:
             why = _T.array_type_error(str(pm.get("type", "")))
             if why:
                 err = f"{what}: {noun} {pm.get('name', '?')!r}: {why}"
+        # gh-2945: after the type, so `default = "[]"` is never advised on
+        # an array that has no binding with any default.
+        err = err or _param_default_error(
+            pm, f"{what}: {noun} {pm.get('name', '?')!r}"
+        )
         if err:
             errors.append(err)
     return errors
@@ -7622,6 +7625,94 @@ def _kind_array_type_errors(cfg: dict) -> "list[str]":
             for m in module_methods(cfg, mod):
                 where = f"capsule module {mod!r} method {m.get('name')!r}"
                 ask(f"{where} return_type", m.get("return_type"))
+    return errors
+
+
+def _unread_default_errors(cfg: dict) -> "list[str]":
+    """Every ``default`` on an array that no face would read (gh-2945).
+
+    An object's, view's, method's and module function's array honour
+    ``default = "[]"`` (:func:`_param_default_error` for the last two). These
+    rows accepted the key and dropped it -- the argument stayed required, or
+    a docstring named a default the binding never applied:
+
+    * a handle method's array ``args`` row;
+    * a composer source or segment ``bytes`` / ``complex`` field;
+    * an ``optional`` (dispatch) array, omittable by that key alone;
+    * an ``[[<component>.array_args]]`` row, always required;
+    * a ``path`` / ``bytes`` init-param, always required.
+
+    Examples
+    --------
+    >>> cfg = {"a": {"init_params": [
+    ...     {"name": "x", "type": "float[]", "optional": True,
+    ...      "create_fn": "f", "default": "[]"}]}}
+    >>> _unread_default_errors(cfg)[0].split(":")[0]
+    "'a' init_param 'x'"
+    """
+    errors: list[str] = []
+
+    def refuse(where: str, row: dict, why: str) -> None:
+        if str(row.get("default", "")).strip():
+            errors.append(
+                f"{where}: `default = {row['default']!r}` is read by"
+                f" nothing here, since {why}. Drop `default`."
+            )
+
+    for comp in components(cfg):
+        tables = [(f"{comp!r}", cfg.get(comp, {}))]
+        tables += [
+            (f"{comp!r} view {v.get('class_name', '?')!r}", v)
+            for v in views(cfg, comp)
+        ]
+        for owner, table in tables:
+            for ip in table.get("init_params", []) or []:
+                where = f"{owner} init_param {ip.get('name', '?')!r}"
+                if _truthy(ip.get("optional")):
+                    refuse(
+                        where,
+                        ip,
+                        "an `optional` array is already omittable: omitted,"
+                        " the default constructor is called without it",
+                    )
+                elif ip.get("type") in _T.PSEUDO_TYPES:
+                    refuse(
+                        where,
+                        ip,
+                        f"a {ip['type']!r} param is always passed by the"
+                        " caller",
+                    )
+        for row in cfg.get(comp, {}).get("array_args", []) or []:
+            refuse(
+                f"{comp!r} array_arg {row.get('name', '?')!r}",
+                row,
+                "an array_args row is always passed by the caller (an"
+                " init_params row can be omitted)",
+            )
+    for mod in modules(cfg):
+        kind = module_kind(cfg, mod)
+        if kind == "handle":
+            for m in handle_methods(cfg, mod):
+                for a in m.get("args") or []:
+                    if str(a.get("type", "")).endswith("[]"):
+                        refuse(
+                            f"handle module {mod!r} method"
+                            f" {m.get('name')!r} args row {a.get('name')!r}",
+                            a,
+                            "a handle method's array is always passed by"
+                            " the caller",
+                        )
+        elif kind == "composer":
+            table = cfg.get("module", {}).get(mod, {})
+            for part in ("source", "segment"):
+                for f in (table.get(part) or {}).get("fields") or []:
+                    if _truthy(f.get("bytes")) or _truthy(f.get("complex")):
+                        refuse(
+                            f"composer module {mod!r} {part} field"
+                            f" {f.get('name')!r}",
+                            f,
+                            "a bytes or complex field starts empty",
+                        )
     return errors
 
 
@@ -8200,6 +8291,8 @@ def manifest_type_errors(cfg: dict) -> list[str]:
     errors.extend(_string_enum_spec_errors(cfg))
     # gh-2132: the array-bearing rows of the handle and capsule kinds.
     errors.extend(_kind_array_type_errors(cfg))
+    # gh-2945: a `default` on an array that no face reads.
+    errors.extend(_unread_default_errors(cfg))
 
     # gh-1450: `enumerators` binds each choice to a C constant, so a list
     # that does not line up with `values` would bind choices to the wrong

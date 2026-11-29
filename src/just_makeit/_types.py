@@ -1205,6 +1205,14 @@ def takes_byte_buffer(ctype: str) -> bool:
 BYTE_BUFFER_PY_TYPES = "bytes | bytearray | memoryview"
 
 
+#: What a ``.pyi`` writes after the annotation of an array the caller may
+#: leave out -- an init-param's, method's or function's ``default = "[]"``,
+#: or ``optional`` dispatch. Omitting it and passing ``None`` reach C the
+#: same way, so the signature admits ``None`` (gh-2945): ``= ...`` alone
+#: refused, to a type checker, a call the binding accepts.
+OMITTABLE_ARRAY_SUFFIX = " | None = None"
+
+
 def array_param_annotation(
     ctype: str, *, writable: bool = False, also: str = ""
 ) -> str:
@@ -2132,8 +2140,24 @@ def is_array_param_type(ptype: str) -> bool:
 
 
 def array_param_ndim(ptype: str) -> int:
-    """Return the number of dimensions for an array param type (1 or 2)."""
-    return 2 if ptype.endswith("[][]") else 1
+    """Return the number of ``[]`` an array param type is spelled with.
+
+    gh-2945: counted, not capped at 2 -- a ``float[][][]`` read as 2-D was
+    bound as a matrix without a word. :func:`array_type_error` refuses more
+    than the two a binding exists for.
+
+    Examples
+    --------
+    >>> [array_param_ndim(t) for t in ("float[]", "float[][]")]
+    [1, 2]
+    >>> array_param_ndim("float[][][]")
+    3
+    """
+    ndim = 0
+    while ptype.endswith("[]"):
+        ptype = ptype[:-2]
+        ndim += 1
+    return ndim
 
 
 def array_elem_ctype(ptype: str) -> str:
@@ -2211,11 +2235,20 @@ def array_type_error(
     ''
     >>> array_type_error("float[][]", allow_2d=True)
     ''
+    >>> array_type_error("float[][][]", allow_2d=True).split(",")[0]
+    "'float[][][]' is 3-D"
     """
     if not is_array_param_type(ptype):
         return ""
     elem = array_elem_ctype(ptype)
-    if array_param_ndim(ptype) == 2 and not allow_2d:
+    ndim = array_param_ndim(ptype)
+    if ndim > 2:
+        return (
+            f"'{ptype}' is {ndim}-D, and no binding takes more than two"
+            f" dimensions. Declare '{elem}[]' and pass the shape as scalar"
+            " parameters."
+        )
+    if ndim == 2 and not allow_2d:
         return (
             f"'{ptype}' is 2-D, and a method's or function's array is flat:"
             f" it crosses as a pointer and one length. Declare"
