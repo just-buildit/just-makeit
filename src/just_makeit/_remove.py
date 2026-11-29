@@ -1173,20 +1173,19 @@ def _unlist_varargs_source(
     says failed the configure. A module's CMakeLists is regenerated whole.
     """
     cmake = INC.src_path(root, obj, cfg) / "CMakeLists.txt"
-    if not cmake.is_file() or not C.may_write_module_file(
-        cfg, None, root, cmake
-    ):
-        return
-    text = cmake.read_text(encoding="utf-8")
-    new = re.sub(
-        r"(Python3_add_library\([^)]*?)\s+" + re.escape(source) + r"(?=[\s)])",
-        r"\1",
-        text,
-        count=1,
-    )
-    if new != text:
-        _textio.write_text(cmake, new)
-        print(f"  update  {cmake}")
+    if cmake.is_file() and C.may_write_module_file(cfg, None, root, cmake):
+        text = cmake.read_text(encoding="utf-8")
+        new = re.sub(
+            r"(Python3_add_library\([^)]*?)\s+"
+            + re.escape(source)
+            + r"(?=[\s)])",
+            r"\1",
+            text,
+            count=1,
+        )
+        if new != text:
+            _textio.write_text(cmake, new)
+            print(f"  update  {cmake}")
 
 
 def _bench_still_calls(root: Path, obj: str, sym: str) -> str:

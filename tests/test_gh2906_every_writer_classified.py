@@ -134,7 +134,8 @@ WRITERS = {
     "|_linkcheck.py:write_held|_regenerate.py:run",
     "_method.py:_append_to_core_c": _CORE,
     "_method.py:_splice_varargs_source": "caller:_method.py:run",
-    "_method.py:_write_varargs_core_c": _NEW + " (the varargs body's .c)",
+    "_method.py:_write_varargs_core_c": _CORE
+    + " (the varargs body's .c, sacred too: created, or appended to)",
     "_method.py:run": "guarded",
     "_method.py:_rerender_replay_bench": _SCRATCH + " (only `from_apply`)",
     "_migrate.py:run": _MANIFEST + "; its reorder is settle_aggregate_order",
@@ -158,6 +159,7 @@ WRITERS = {
     "_remove.py:_strip_decl_from_header": _CORE,
     "_remove.py:_strip_pkg_init": "caller:_remove.py:_remove_object_files",
     "_remove.py:_strip_umbrella": "guarded",
+    "_remove.py:_unlist_varargs_source": "guarded",
     "_split_objects.py:run": _MANIFEST
     + "; its reorder is settle_aggregate_order",
     "_status.py:run": _SCRATCH,
