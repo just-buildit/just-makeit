@@ -26,6 +26,7 @@ from pathlib import Path
 
 import pytest
 
+import _downstream_gates as G
 from _jmrun import run_cli
 from _jminc import INC_ROOT
 from just_makeit import _report, _status
@@ -325,64 +326,191 @@ def _drift(p: Path) -> None:
     _edit(header, "(default: 0.5)", "(default: 0.7)")
 
 
-#: More findings, planted for the exemption column alone. DROPPED is here and
-#: not above because its `--json` row counts only an allowed file: an
-#: unallowed one reaches the exit through STALE.
-_EXEMPTION_PLANTS = {
-    "DRIFT": _drift,
-    "CTOR": lambda p: _edit(
-        p / INC_ROOT / "w" / "w_core.h",
-        "w_create(double k);",
-        "w_create(float k);",
-    ),
-    "ORDER": lambda p: _edit(
-        p / "native" / "src" / "g" / "g_core.c",
-        "g_create(double a, double b)",
-        "g_create(double b, double a)",
-    ),
-    "DROPPED": lambda p: _append(
-        p / "src" / "p" / "w.pyi", "\n    def extra(self) -> int: ...\n"
-    ),
-    "UNPARSEABLE": lambda p: _append(
-        p / "src" / "p" / "w.pyi",
-        "\n    # jm:hand\n    def extra(self) -> int: ...\n)))\n",
-    ),
-    "DOC": lambda p: _edit(
+def _ok(p: Path, *argv: str) -> None:
+    r = run_cli(*argv, cwd=p)
+    assert r.returncode == 0, (argv, r.stdout + r.stderr)
+
+
+def _superseded(p: Path) -> None:
+    """gh-2429's: a declared layout move that `apply` has not made yet."""
+    _edit(
+        p / "just-makeit.toml",
+        "[project]\n",
+        '[project]\nlayout = "mirrored"\n',
+    )
+
+
+def _records(p: Path) -> None:
+    """gh-1290's: a second field declared after the record was generated."""
+    toml = p / "objects" / "g.toml"
+    _append(
+        toml,
+        '\n[[g.methods]]\nname = "read"\narg_type = "void"\n'
+        'return_type = "g_rec_t"\nsingle = true\n'
+        '\n[[g.methods.result_fields]]\nname = "a"\ntype = "uint64_t"\n',
+    )
+    _ok(p, "apply")
+    _append(
+        toml,
+        '\n[[g.methods.result_fields]]\nname = "b"\ntype = "uint64_t"\n',
+    )
+    _ok(p, "apply")
+
+
+def _property_status(p: Path) -> None:
+    """gh-2538's: the getter's status is thrown away by the wrapper."""
+    _append(
+        p / "objects" / "g.toml",
+        '\n[[g.properties]]\nname = "s"\ntype = "int"\ngetter_status = true\n',
+    )
+    _ok(p, "apply")
+    _edit(
+        p / "native" / "src" / "m" / "m_ext_g.c",
+        "    int _rc = g_get_s(self->handle, &_got);\n",
+        "    g_get_s(self->handle, &_got);\n    int _rc = 0;\n",
+    )
+
+
+def _diagnostics(p: Path) -> None:
+    """gh-2555's: the manifest's message moves after the render."""
+    _ok(
+        p,
+        "error",
+        "g",
+        "--module",
+        "m",
+        "--category",
+        "ValueError",
+        "--message",
+        "old",
+    )
+    _edit(p / "objects" / "g.toml", '"old"', '"new"')
+
+
+def _why(p: Path) -> None:
+    """gh-2588's: `why` declared over a definition that lacks it."""
+    _ok(
+        p,
+        "method",
+        "w",
+        "stat",
+        "--param",
+        "mode:int",
+        "--return-type",
+        "int",
+        "--status-return",
+    )
+    _edit(
         p / "objects" / "w.toml",
-        "[w]",
-        '[w]\ndoc = "x\\n\\nParameters\\n----------\\ny : int\\n"',
-    ),
-    "BACKEND": lambda p: _edit(
-        p / "just-makeit.toml", 'build = "cmake"', 'build = "make"'
-    ),
-    "DECLINED": lambda p: _edit(
-        p / "objects" / "w.toml", "[w]", "[w]\nno_python_bench = true"
-    ),
-    "UNRUN": lambda p: _append(
-        p / "native" / "src" / "w" / "CMakeLists.txt",
-        "add_executable(bench_zz\n"
-        "  ${CMAKE_SOURCE_DIR}/native/benchmarks/bench_w_core.c)\n",
-    ),
-}
-
-#: Headings whose exemption is NOT measured here: each needs a fixture its
-#: own issue's tests own. A new heading fails the test below until it is
-#: planted or named.
-_UNPLANTED = {
-    "SUPERSEDED",
-    "RECORDS",
-    "PROPERTY STATUS",
-    "DIAGNOSTICS",
-    "WHY",
-    "GUARD",
-    "CHANGED WHILE STATUS RAN",
-}
+        'name = "stat"\n',
+        'name = "stat"\nwhy = true\n',
+    )
+    _ok(p, "apply")
 
 
-def test_every_gating_heading_is_planted_or_named() -> None:
-    planted = set(_PLANTS) | set(_EXEMPTION_PLANTS)
-    assert not planted & _UNPLANTED
-    assert planted | _UNPLANTED == set(_report.GATES)
+def _guard(p: Path) -> None:
+    """gh-2581's: a fragment member without the sentinel check."""
+    _ok(
+        p,
+        "method",
+        "g",
+        "rd",
+        "--arg-type",
+        "float",
+        "--return-type",
+        "float",
+        "--variable-output",
+        "--error-sentinel",
+        "SIZE_MAX",
+        "--error",
+        "OSError",
+        "--error-message",
+        "bad",
+    )
+    frag = p / "native" / "src" / "m" / "m_ext_g.c"
+    text = frag.read_text(encoding="utf-8")
+    block = r"\n[ \t]*if\s*\([^{};]*SIZE_MAX[^{};]*\)\s*\{[^{}]*\}"
+    cut, n = re.subn(block, "", text)
+    assert n, text
+    frag.write_text(cut, encoding="utf-8")
+
+
+def _changed(p: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """gh-2488's: a drifted stub written again while `status` runs.
+
+    Not an edit to the tree alone: the finding is a write that lands during
+    the run, so the replay is wrapped to make one (`run_cli` is in-process).
+    """
+    stub = p / "src" / "p" / "w.pyi"
+    _append(stub, "# edited\n")
+    real = _status._apply.run
+
+    def racing(*args, **kwargs):
+        # Only `status` replays here, and each run must see a new write.
+        _append(stub, "# written during the run\n")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(_status._apply, "run", racing)
+
+
+#: The rest of the table, so every `GATES` entry has a plant.
+_PLANTS.update(
+    {
+        "SUPERSEDED": _superseded,
+        "DRIFT": _drift,
+        "CTOR": lambda p: _edit(
+            p / INC_ROOT / "w" / "w_core.h",
+            "w_create(double k);",
+            "w_create(float k);",
+        ),
+        "ORDER": lambda p: _edit(
+            p / "native" / "src" / "g" / "g_core.c",
+            "g_create(double a, double b)",
+            "g_create(double b, double a)",
+        ),
+        "DROPPED": lambda p: _append(
+            p / "src" / "p" / "w.pyi", "\n    def extra(self) -> int: ...\n"
+        ),
+        "UNPARSEABLE": lambda p: _append(
+            p / "src" / "p" / "w.pyi",
+            "\n    # jm:hand\n    def extra(self) -> int: ...\n)))\n",
+        ),
+        "DOC": lambda p: _edit(
+            p / "objects" / "w.toml",
+            "[w]",
+            '[w]\ndoc = "x\\n\\nParameters\\n----------\\ny : int\\n"',
+        ),
+        "BACKEND": lambda p: _edit(
+            p / "just-makeit.toml", 'build = "cmake"', 'build = "make"'
+        ),
+        "DECLINED": lambda p: _edit(
+            p / "objects" / "w.toml", "[w]", "[w]\nno_python_bench = true"
+        ),
+        "UNRUN": lambda p: _append(
+            p / "native" / "src" / "w" / "CMakeLists.txt",
+            "add_executable(bench_zz\n"
+            "  ${CMAKE_SOURCE_DIR}/native/benchmarks/bench_w_core.c)\n",
+        ),
+        "RECORDS": _records,
+        "PROPERTY STATUS": _property_status,
+        "DIAGNOSTICS": _diagnostics,
+        "WHY": _why,
+        "GUARD": _guard,
+        "CHANGED WHILE STATUS RAN": _changed,
+    }
+)
+
+
+def _plant(name: str, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    if name == "CHANGED WHILE STATUS RAN":
+        _PLANTS[name](root, monkeypatch)
+    else:
+        _PLANTS[name](root)
+
+
+def test_every_gating_heading_is_planted() -> None:
+    """A new `GATES` entry fails here until its exemption is measured."""
+    assert set(_PLANTS) == set(_report.GATES)
 
 
 def _gating(p: Path) -> "dict[str, int]":
@@ -419,33 +547,66 @@ def _verdicts(text: str) -> "list[tuple[str, bool]]":
 @pytest.mark.parametrize("check", [(), ("--check",)], ids=["full", "check"])
 @pytest.mark.parametrize("name", sorted(_PLANTS))
 def test_what_is_printed_agrees_with_the_exit(
-    root: Path, name: str, check: tuple
+    root: Path, monkeypatch: pytest.MonkeyPatch, name: str, check: tuple
 ) -> None:
-    _PLANTS[name](root)
+    _plant(name, root, monkeypatch)
     gating = _gating(root)
     assert name in gating
     r = run_cli("status", *check, cwd=root)
     assert r.returncode == 1, r.stdout
     assert "OK — up to date" not in r.stdout, r.stdout
-    # MISSING and STALE are counted in the summary's own first terms.
-    if name not in ("MISSING", "STALE"):
-        assert "(!)" in r.stdout, r.stdout
+    # Counted in the summary's own first terms, which carry no mark.
+    # Every other counted heading has a marked term of its own: any one
+    # mark would let a heading with none ride on another's (BACKEND did).
+    marked = set(gating) - {"MISSING", "STALE", "SUPERSEDED"}
+    assert r.stdout.count("(!)") >= len(marked), (marked, r.stdout)
     for heading, counted in _verdicts(r.stdout):
         assert counted == (heading in gating), (heading, r.stdout)
 
 
-@pytest.mark.parametrize("name", sorted({**_PLANTS, **_EXEMPTION_PLANTS}))
+@pytest.mark.parametrize("name", sorted(_PLANTS))
 def test_status_allow_exempts_what_the_table_says(
-    root: Path, name: str
+    root: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
-    {**_PLANTS, **_EXEMPTION_PLANTS}[name](root)
-    assert name == "DROPPED" or name in _gating(root), "the plant missed"
+    _plant(name, root, monkeypatch)
+    assert name in _gating(root), "the plant missed"
     _edit(
         root / "just-makeit.toml",
         "[project]",
         '[project]\nstatus_allow = ["*"]',
     )
     assert (name in _gating(root)) is not _report.GATES[name]
+
+
+@pytest.mark.parametrize("allowed", [False, True], ids=["open", "allowed"])
+def test_a_dropped_symbol_is_a_gating_row_either_way(
+    root: Path, monkeypatch: pytest.MonkeyPatch, allowed: bool
+) -> None:
+    """Gate A records headings from the rows, and an unallowed file's was
+    missing. The count and the exit are the same either way: one."""
+    _plant("DROPPED", root, monkeypatch)
+    if allowed:
+        _edit(
+            root / "just-makeit.toml",
+            "[project]",
+            '[project]\nstatus_allow = ["src/p/w.pyi"]',
+        )
+    r = run_cli("status", "--check", "--json", cwd=root)
+    report = json.loads(r.stdout)
+    assert report["gating"]["DROPPED"] == 1, report["gating"]
+    assert (report["drift"], r.returncode) == (1, 1), report["gating"]
+    text = run_cli("status", "--check", cwd=root).stdout
+    assert "DROPPED" in G.failing_sections(text, report["gating"]), text
+
+
+def test_a_backend_mismatch_says_it_is_not_a_number_of_files(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _plant("BACKEND", root, monkeypatch)
+    gating = _gating(root)
+    assert gating["BACKEND"] == 1 and gating["STALE"] >= 1, gating
+    out = " ".join(run_cli("status", "--check", cwd=root).stdout.split())
+    assert "it is not a number of files" in out, out
 
 
 def test_the_kwargs_footer_says_counted(root: Path) -> None:

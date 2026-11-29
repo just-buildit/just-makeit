@@ -11,4 +11,7 @@
     headings. Footers that state a verdict now say `Counted as drift:` or
     `Not drift:`, entries under `UNRECONCILED` and `TOKEN WITHOUT KEY` are
     marked `~` rather than `!`, the docs table marks what `status_allow`
-    cannot exempt, and which findings gate is unchanged.
+    cannot exempt, and which findings gate is unchanged. `--json`'s
+    `gating` now names `DROPPED` for an unallowed file too (the count and
+    exit are unchanged), the summary line has a `backend-mismatch` term,
+    and `BACKEND` says `drift` is not a number of files.

@@ -1388,6 +1388,15 @@ def run(
     assert gating_counts.keys() == _report.GATES.keys()
     drift_count = sum(gating_counts.values())
 
+    # gh-1922: the rows `--json` reports as `gating`. DROPPED's row in the
+    # table is only the allowed files, because an unallowed one is already in
+    # drift_count as STALE and must not be added twice. It gates all the
+    # same, so the report names it either way: Gate A records headings from
+    # these rows. So they need not sum to `drift`.
+    gating_rows = {k: n for k, n in gating_counts.items() if n}
+    if n_dropped_files:
+        gating_rows["DROPPED"] = n_dropped_files
+
     if as_json:
         print(
             json.dumps(
@@ -1705,8 +1714,8 @@ def run(
                     "ok": ok_count,
                     "drift": drift_count,
                     # gh-2810: the headings that carry the exit, from the
-                    # table drift_count is summed from.
-                    "gating": {k: n for k, n in gating_counts.items() if n},
+                    # table drift_count is summed from (DROPPED: see above).
+                    "gating": gating_rows,
                     "dropped_files": n_dropped_files,
                 },
                 indent=2,
@@ -2039,6 +2048,9 @@ def run(
         print(
             "  `jm apply` replaces it with the "
             f"{cur} backend's Makefile. gh-1899.\n"
+            "  `drift` has one for each heading a file shows under, so one"
+            " mismatch\n"
+            "  adds to STALE and to BACKEND: it is not a number of files.\n"
         )
     if outdated_entries:
         print(
@@ -3176,6 +3188,13 @@ def run(
             + (
                 f", {len(version_entries)} version-drift{_report.mark('VERSION')}"
                 if version_entries
+                else ""
+            )
+            # gh-1922: the one counted heading this line had no term for.
+            + (
+                f", {gating_counts['BACKEND']} backend-mismatch"
+                f"{_report.mark('BACKEND')}"
+                if gating_counts["BACKEND"]
                 else ""
             )
             + (
