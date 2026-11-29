@@ -62,6 +62,10 @@ does, under its own "STALE -- yours" heading, and only then does the summary
 end with the sentence saying so (gh-1628). To rebuild a component from the
 manifest (discarding its `_core.c`), use `jm regenerate <component>`.
 
+Which headings add to the exit code, and which of those `status_allow`
+can exempt, is declared once as ``_report.GATES`` (gh-1922); every verdict
+the report prints is read from it.
+
 The verb is purely read-only — it only ever writes to the throwaway copy,
 never the project. Safe from CI or before a sensitive change.
 """
@@ -87,6 +91,7 @@ from . import _createonly
 from . import _docsync
 from . import _fmtprobe
 from . import _pyfmt
+from . import _report
 from . import _stubs
 from . import _csym as CSYM
 from . import _textio
@@ -381,9 +386,9 @@ def run(
     ALLOWED and excluded from the returned count (combined with the
     ``[project] status_allow`` manifest list). ``as_json`` emits a structured
     report. ``show_diff`` prints a unified diff per stale file. ``check``
-    suppresses the per-file listing (one-line summary only). The return value
-    counts only non-allowed drift, so a CI gate fails exactly on real drift
-    (gh-140).
+    collapses the advisory listings; every counted finding still prints. The
+    return value is the number of counted findings (``_report.GATES``), so a
+    CI gate fails exactly on real drift (gh-140).
 
     A stale ``.pyi`` is additionally checked for dropped symbols (gh-426): a
     class/method/function present in the on-disk file but absent from what
@@ -452,8 +457,9 @@ def run(
                 "  compile on one toolchain and not another. Rename them to "
                 "ASCII; jm no longer\n"
                 "  accepts one, so `apply` refuses the manifest until you "
-                "do. Not counted as drift."
+                "do."
             )
+            print(f"  {_report.verdict('NON-ASCII NAMES')}")
             print()
 
     allow_patterns = list(allow) + C.status_allow(cfg)
@@ -1267,7 +1273,8 @@ def run(
     }
     _n_unwired = sum(1 for u in _unwired if not _wiring_allowed[u.core])
     # gh-2810: ONE table drives both the exit code and which headings carry
-    # it. Each key is the heading the finding prints under, each value what
+    # it, and gh-1922: its keys are `_report.GATES`'s, which every sentence
+    # about gating is read from. Each key is the heading the finding prints under, each value what
     # that heading adds to the count, so a heading that gates in one
     # setting and not another (`status_allow`, `strict_examples`) is
     # already right: its count is 0 where it does not. A heading printed
@@ -1378,6 +1385,7 @@ def run(
             1 for _p, al in racing_entries if not al
         ),
     }
+    assert gating_counts.keys() == _report.GATES.keys()
     drift_count = sum(gating_counts.values())
 
     if as_json:
@@ -1807,7 +1815,7 @@ def run(
                     "  (any hand-written body in it is lost)."
                 )
                 for p_, _, _, diff, _ in _actionable:
-                    print(f"    ! {p_}")
+                    print(f"    {_report.bullet('UNRECONCILED')} {p_}")
                     _ul = _unit_line(unreconciled_units.get(p_))
                     if _ul:
                         print(_ul)
@@ -1832,7 +1840,7 @@ def run(
                     "  the file as it is."
                 )
                 for p_, _, _, diff, _ in _ahead:
-                    print(f"    ! {p_}")
+                    print(f"    {_report.bullet('UNRECONCILED')} {p_}")
                     _ul = _unit_line(unreconciled_units.get(p_))
                     if _ul:
                         print(_ul)
@@ -1892,7 +1900,7 @@ def run(
                 # of a reason, not the presence of a path — so the split and
                 # the reasons are the fix, and hiding evidence is not.
                 for p_, _, _, diff, _ in _authored:
-                    print(f"    ! {p_}")
+                    print(f"    {_report.bullet('UNRECONCILED')} {p_}")
                     _ul = _unit_line(unreconciled_units.get(p_))
                     if _ul:
                         print(_ul)
@@ -1909,15 +1917,22 @@ def run(
                 "regeneration. So a body\n"
                 "  that no longer matches the manifest is reported (see the "
                 "`warning:` lines\n"
-                "  above) and left alone.\n"
-                "  None of this counts as drift for `--check`, except a missing\n"
-                "  safety guard: that is GUARD (gh-2581)."
+                "  above) and left alone."
+            )
+            print(f"  {_report.verdict('UNRECONCILED')}")
+            print(
+                "  A fragment listed here can also have a finding under a "
+                "heading of its\n"
+                "  own, such as GUARD (gh-2581) or KWARGS."
             )
             print()
         if allowed:
-            print(f"ALLOWED ({len(allowed)}) — known deviations, not counted:")
+            print(f"ALLOWED ({len(allowed)}) — known deviations:")
             for p, st, _, _, _ in allowed:
                 print(f"  {'+' if st == 'missing' else '~'} {p}")
+            print(f"  {_report.verdict('ALLOWED')}")
+            if any(e[4] for e in allowed):
+                print("  A symbol one of them drops is listed under DROPPED.")
             print()
 
         # gh-830: an entry that matches no managed file at all. Unambiguous
@@ -1982,9 +1997,9 @@ def run(
                 "nothing. A renamed or\n"
                 "  deleted component leaves the pattern behind, and it then "
                 "keeps every check off\n"
-                "  for whatever path later happens to match it. Not counted "
-                "as drift."
+                "  for whatever path later happens to match it."
             )
+            print(f"  {_report.verdict('STALE ALLOW')}")
             print()
 
     # gh-426: printed regardless of --check — this is the one section meant
@@ -1993,8 +2008,7 @@ def run(
     if dropped_entries:
         print(
             f"DROPPED ({n_dropped_files}) — hand-written .pyi symbol(s) "
-            "vanished with no manifest trace (not suppressed by "
-            "status_allow):"
+            "vanished with no manifest trace:"
         )
         for p, _, al, _, dropped in dropped_entries:
             tag = " [status_allow]" if al else ""
@@ -2005,6 +2019,7 @@ def run(
             "  A method/class with zero manifest declaration silently"
             " disappears on regen — see gh-426."
         )
+        print(f"  {_report.verdict('DROPPED')}")
         print()
 
     # gh-949: printed regardless of --check, and that is the entire feature.
@@ -2039,8 +2054,9 @@ def run(
             "  rewrite a create-only file — adopting it is your call, and"
             " your own edits\n"
             "  to it are here too. Diff before replacing; see"
-            " docs/upgrading.md. Not counted."
+            " docs/upgrading.md."
         )
+        print(f"  {_report.verdict('OUTDATED')}")
         print()
 
     # gh-2488: printed under --check too: it can fail the gate, and the
@@ -2051,15 +2067,16 @@ def run(
             " after status read the project:"
         )
         for p, al in racing_entries:
-            print(f"  ? {p}" + ("  (allowed — not counted)" if al else ""))
+            note = _report.allowed_note("CHANGED WHILE STATUS RAN")
+            print(f"  ? {p}" + (f"  {note}" if al else ""))
         print(
             "  jm's replay would change these, but each was rewritten"
             " before status could\n"
             "  compare it, so this run cannot say whether it drifted."
             " Re-run `jm status`\n"
-            "  once nothing is writing to the project. Not STALE; counted"
-            " unless allowed."
+            "  once nothing is writing to the project. Not STALE."
         )
+        print(f"  {_report.verdict('CHANGED WHILE STATUS RAN')}")
         print()
 
     # gh-1641: printed under --check too, because the reader it is for is a
@@ -2080,10 +2097,10 @@ def run(
             " .gitattributes says\n"
             "  `eol=lf`: `jm new` writes one, and `jm apply` adds it to an"
             " older project.\n"
-            "  `jm apply` rewrites the files it regenerates as LF. Not"
-            " counted; see\n"
-            "  docs/windows.md."
+            "  `jm apply` rewrites the files it regenerates as LF; see"
+            " docs/windows.md."
         )
+        print(f"  {_report.verdict('LINE ENDINGS')}")
         print()
 
     # gh-1459/gh-1471: printed regardless of --check, for OUTDATED's reason
@@ -2106,8 +2123,9 @@ def run(
             " render to merge\n"
             "  from. A fix you do not want: name it in [project] status_allow"
             " as\n"
-            "  `CMakeLists.txt:<fix>`. Not counted."
+            "  `CMakeLists.txt:<fix>`."
         )
+        print(f"  {_report.verdict('ROOT CMAKE')}")
         if root_render is not None:
             _real = _textio.lf((root / "CMakeLists.txt").read_bytes())
             print(_unified_diff(_real, root_render, "CMakeLists.txt"), end="")
@@ -2126,7 +2144,7 @@ def run(
         for why, al in _ci_unlocated:
             tag = " [status_allow]" if al else ""
             print(f"  ? {why}{tag}")
-        print("  Not counted.")
+        print(f"  {_report.verdict('CI PYTHONS')}")
         print()
 
     # gh-1589: printed regardless of --check, for ROOT CMAKE's reason.
@@ -2144,8 +2162,9 @@ def run(
             " so no\n"
             "  packaging fix reaches them. `jm adopt --packaging --check`"
             " shows each\n"
-            "  diff; `jm adopt --packaging` hands them to jm. Not counted."
+            "  diff; `jm adopt --packaging` hands them to jm."
         )
+        print(f"  {_report.verdict('PACKAGING')}")
         print()
 
     # gh-1576: a `find_packages` dependency the installed `.pc` cannot name.
@@ -2176,8 +2195,8 @@ def run(
             '  { name = "<Pkg>", pkg_config = "<module>" }, or, when it ships'
             " no .pc,\n"
             '  libs_private = "<link flags>" and cflags = "<compile flags>".'
-            " Not drift."
         )
+        print(f"  {_report.verdict('PKG-CONFIG')}")
         print()
 
     # gh-975: printed on both paths for OUTDATED's reason, and counted for the
@@ -2307,11 +2326,11 @@ def run(
         print(
             "  cmake resolves $<TARGET_OBJECTS:> at CONFIGURE time, so this"
             " project does\n"
-            "  not build at all. `jm apply` drops the line. Not suppressible"
-            " — there is no\n"
-            "  reading of status_allow under which an unconfigurable tree is"
-            " intended."
+            "  not build at all. `jm apply` drops the line. There is no"
+            " reading of\n"
+            "  status_allow under which an unconfigurable tree is intended."
         )
+        print(f"  {_report.verdict('DANGLING')}")
         print()
 
     # gh-1313: printed on both paths, like the rest of the gating findings.
@@ -2337,6 +2356,7 @@ def run(
             " without it.\n"
             "  A reason on a module that generates again is stale: delete it."
         )
+        print(f"  {_report.verdict('UNEXPLAINED OPT-OUT')}")
         print()
 
     # gh-1685: uncounted, and only under a prefix -- without one both
@@ -2398,11 +2418,12 @@ def run(
         print(
             "  jm injects that declaration, so this is jm checking what it"
             " wrote. It cannot\n"
-            "  tell which side is stale — fix one to match. Not suppressible:"
-            " while they\n"
-            "  disagree, `jm regenerate` emits a create() that does not"
-            " compile. See gh-1076."
+            "  tell which side is stale — fix one to match: while they"
+            " disagree,\n"
+            "  `jm regenerate` emits a create() that does not compile."
+            " See gh-1076."
         )
+        print(f"  {_report.verdict('CTOR')}")
         print()
 
     # gh-2574: printed under --check too, for gh-1076's reason above.
@@ -2423,8 +2444,9 @@ def run(
             " declaration, nor\n"
             "  any definition. Edit the declaration and its definition to"
             " match, or drop\n  `why` / `status_out`.\n"
-            "  Not suppressible. See gh-2574, gh-2584, gh-2588."
+            "  See gh-2574, gh-2584, gh-2588."
         )
+        print(f"  {_report.verdict('WHY')}")
         print()
 
     # gh-2581: printed under --check too, for gh-1076's reason above.
@@ -2455,8 +2477,9 @@ def run(
             " jm's render).\n"
             "  An equivalent spelled another way is not recognised yet"
             " (gh-2589).\n"
-            "  Not suppressible. See gh-2581."
+            "  See gh-2581."
         )
+        print(f"  {_report.verdict('GUARD')}")
         print()
 
     # gh-2465: printed under --check too, for gh-1076's reason above.
@@ -2476,8 +2499,9 @@ def run(
             " agree: reorder\n"
             "  the definition's parameters (and every call site), or restore"
             " the manifest's\n"
-            "  order. Not suppressible. See gh-2465."
+            "  order. See gh-2465."
         )
+        print(f"  {_report.verdict('ORDER')}")
         print()
 
     # gh-1033: the stand-down, printed in the UNBUILT block's own place so a
@@ -2557,11 +2581,12 @@ def run(
             "regenerates them, and it does not:"
         )
         for _p in _stale_tok:
-            print(f"  ! {_p}")
+            print(f"  {_report.bullet('TOKEN WITHOUT KEY')} {_p}")
         print(
             '  Their object no longer declares `fragment = "generated"`.\n'
             "  Restore the key, or delete the file and re-run `jm apply`."
         )
+        print(f"  {_report.verdict('TOKEN WITHOUT KEY')}")
         print()
 
     # gh-1502: advisory, printed under the CTOR block it sits beside -- both
@@ -2587,9 +2612,9 @@ def run(
         print(
             "  Advisory: the example is your text and jm does not rewrite"
             " it. Update the\n"
-            "  call to match the declaration. Not drift; `--check` does not"
-            " fail on it."
+            "  call to match the declaration."
         )
+        print(f"  {_report.verdict('EXAMPLE')}")
         print()
 
     # gh-806: advisory, and printed beside the orphans because they are the
@@ -2614,9 +2639,9 @@ def run(
                 detail = "no step(), no methods"
             print(f"  ~ {s.rel} ({detail})")
         print(
-            '  These build, run, exit 0 and write an empty "benchmarks": []. '
-            "Not drift."
+            '  These build, run, exit 0 and write an empty "benchmarks": [].'
         )
+        print(f"  {_report.verdict('SILENT')}")
         print()
 
     # gh-2459: jm's record of what it placed, not yet written -- a project
@@ -2626,9 +2651,9 @@ def run(
         print(
             "RECORD — jm has not yet recorded where it placed this"
             " project's files\n  ([project] applied_layout, [module.X]"
-            " applied_package); the next `jm apply`\n  records them. Not"
-            " drift; `--check` does not fail on it."
+            " applied_package); the next `jm apply`\n  records them."
         )
+        print(f"  {_report.verdict('RECORD')}")
         print()
 
     # gh-2459: a component found at neither its place nor the place jm
@@ -2645,8 +2670,9 @@ def run(
             "  jm moves a file only from where it recorded placing it"
             " ([project] applied_layout,\n  [module.X] applied_package)."
             " Move these yourself, or declare the layout or\n  package they"
-            " were placed under. Not drift; `--check` does not fail on it."
+            " were placed under."
         )
+        print(f"  {_report.verdict('ADVICE')}")
         print()
 
     # gh-1472: a file jm has renamed, still under its old name. `apply` holds
@@ -2664,12 +2690,14 @@ def run(
         _moves = relocating_pairs
         if set(_superseded) <= _moves:
             print("  `jm apply` makes these moves.")
+            print(f"  {_report.verdict('SUPERSEDED')}")
         elif _moves:
-            print(
-                "  `jm apply` makes the native moves; the rest are not drift."
-            )
+            print("  `jm apply` makes the native moves.")
+            print(f"  Those: {_report.verdict('SUPERSEDED')}")
+            _rest = _report.verdict("SUPERSEDED", counted=False)
+            print(f"  The rest: {_rest}")
         else:
-            print("  Not drift.")
+            print(f"  {_report.verdict('SUPERSEDED', counted=False)}")
         print()
 
     # gh-785: printed on both paths and under --check. The strongest case
@@ -2691,8 +2719,9 @@ def run(
             "parse has none to\n  find and the next `jm apply` renders over "
             "them. Fix the syntax error first\n  and every `# jm:hand` / "
             "`manual_stub` member survives; run `jm apply` first and\n  they "
-            "are gone. Not suppressed by status_allow. See gh-785."
+            "are gone. See gh-785."
         )
+        print(f"  {_report.verdict('UNPARSEABLE')}")
         print()
 
     # gh-442: same "impossible to miss" treatment as DROPPED — this is a
@@ -2845,9 +2874,10 @@ def run(
             print(f"  . {obj}.{name}: {mo}() is not declared")
         print(
             "  Until it is, the method keeps its fixed max_results buffer"
-            " (gh-2184): declare\n  and define it to size each call. Not"
-            " drift. See gh-2680."
+            " (gh-2184): declare\n  and define it to size each call."
+            " See gh-2680."
         )
+        print(f"  {_report.verdict('NOTE')}")
         print()
 
     if inert_cap_entries and not check:
@@ -2876,8 +2906,9 @@ def run(
             "  is not what you get. Give max_out the count (gh-607) for the "
             "exact allocation,\n"
             "  or declare `exact_max_out` if the bound really is "
-            "call-independent. Not drift."
+            "call-independent."
         )
+        print(f"  {_report.verdict('NOTE')}")
         print()
 
     # gh-612: same "impossible to miss" treatment as DROPPED and DRIFT, and
@@ -2902,7 +2933,7 @@ def run(
             print(f"  {'~' if _allowed else '!'} {path}")
             print(f"      {detail}")
             if _allowed:
-                print("      (allowed by status_allow — not counted)")
+                print(f"      {_report.allowed_note('RECORDS')}")
         print(
             "  The .pyi promises every declared field; the extension builds "
             "the sequence\n"
@@ -2929,7 +2960,7 @@ def run(
             print(f"  {'~' if _allowed else '!'} {path}")
             print(f"      {detail}")
             if _allowed:
-                print("      (allowed by status_allow — not counted)")
+                print(f"      {_report.allowed_note('PROPERTY STATUS')}")
         print(
             "  `jm apply` refuses these: the fragment is yours, so jm will "
             "not rewrite a\n"
@@ -2949,7 +2980,7 @@ def run(
             print(f"  {'~' if _allowed else '!'} {path}")
             print(f"      {detail}")
             if _allowed:
-                print("      (allowed by status_allow — not counted)")
+                print(f"      {_report.allowed_note('DIAGNOSTICS')}")
         print(
             textwrap.fill(
                 "The .pyi documents the manifest's exception and warnings; "
@@ -2976,7 +3007,7 @@ def run(
             print(f"  {'~' if _allowed else '!'} {path}")
             print(f"      {detail}")
             if _allowed:
-                print("      (allowed by status_allow — not counted)")
+                print(f"      {_report.allowed_note('KWARGS')}")
         print(
             "  The .pyi is generated from the manifest and the extension is "
             "not, so the\n"
@@ -2984,13 +3015,13 @@ def run(
             "keyword that\n"
             "  raises TypeError, or positionals that bind to the wrong "
             "fields and do not.\n"
-            "  Not counted as drift: jm regenerates a kwlist only with the "
-            "body it belongs\n"
-            "  to, so there is nothing to run — reconcile the manifest with "
-            "the binding, or\n"
-            "  move the hand-written constructor into an _extra.c. See "
-            "gh-612."
+            "  jm regenerates a kwlist only with the body it belongs to, so"
+            " there is\n"
+            "  nothing to run — reconcile the manifest with the binding, or"
+            " move the\n"
+            "  hand-written constructor into an _extra.c. See gh-612."
         )
+        print(f"  {_report.verdict('KWARGS')}")
         print()
 
     n_missing = sum(1 for e in drift if e[1] == "missing")
@@ -3005,54 +3036,12 @@ def run(
     # warnings about fragments that were fine. A summary that opens "OK — up
     # to date" is what a reader takes away, and the exit code is what CI
     # takes away; both said fine.
-    if (
-        not drift
-        and not dropped_entries
-        and not drift_entries
-        and not version_entries
-        and not _orphan_pg
-        and not _declined_bench
-        and not _orphan_frag
-        and not manifest_doc_entries
-        and not any(not e[2] for e in kwargs_entries)
-        # gh-1290: and the record shapes, on the same argument — a
-        # summary opening "OK — up to date" is what a reader takes
-        # away from a stub that documents a field the extension has
-        # no slot for.
-        and not any(not e[2] for e in record_entries)
-        and not any(not e[2] for e in property_entries)  # gh-2538
-        and not any(not e[2] for e in diagnostic_entries)  # gh-2555
-        # gh-806: same treatment as the gating kwargs drift above. Saying
-        # "OK — up to date" over a tree where a real test suite sits unbuilt
-        # is the precise sentence this issue is about; the exit code alone
-        # would be right and unread.
-        and not any(not _orphan_allowed[o.rel] for o in _orphans)
-        and not any(not _unrun_allowed[u.key] for u in _unrun)
-        and not unparseable_entries
-        # gh-975: and for the same reason again. "OK — up to date" over a
-        # project whose module has no add_subdirectory() is the exact sentence
-        # that issue is about — it was said, twice, over a tree where cmake
-        # had zero targets for the module.
-        and not any(not e[2] for e in unanchored_entries)
-        # gh-984: and once more. This is the case with the strongest claim to
-        # the branch on every signal a reader has — nothing is missing, stale,
-        # dropped or unbuilt — and the weakest claim in fact: the tree ships a
-        # header whose symbols are in no library. Saying "OK — up to date" is
-        # how the condition survived undetected long enough to be found from
-        # the other side, by a consumer who could not link.
-        and not _n_unwired
-        and not _dangling
-        and not _opt_outs
-        # gh-1076: "up to date" over a tree whose constructor the manifest
-        # disagrees with is the sentence that issue is about — the exit code
-        # alone would be right and unread.
-        and not _ctor_drift
-        and not _order_drift
-        and not _why_drift
-        and not guard_entries
-        # gh-2488: "up to date" over a file this run could not compare.
-        and not any(not al for _p, al in racing_entries)
-    ):
+    # gh-1922: and the branch is the exit code's own question, asked of the
+    # one table. It was a second hand-kept list of the gating findings, which
+    # lacked STRICT EXAMPLES: "OK — up to date" above an exit of 1. Allowed
+    # findings count 0 and so land here, each qualified below -- exempt from
+    # the gate is not the same as in sync (gh-767).
+    if not drift_count:
         suffix = f" ({len(allowed)} allowed)" if allowed else ""
         # gh-767: "up to date" must not be said over files the generator no
         # longer agrees with, even though they are not drift and `apply`
@@ -3174,53 +3163,62 @@ def run(
                 else ""
             )
             + (f", {len(allowed)} allowed" if allowed else "")
-            + (f", {n_dropped_files} dropped (!)" if dropped_entries else "")
             + (
-                f", {len(drift_entries)} default-drift (!)"
+                f", {n_dropped_files} dropped{_report.mark('DROPPED')}"
+                if dropped_entries
+                else ""
+            )
+            + (
+                f", {len(drift_entries)} default-drift{_report.mark('DRIFT')}"
                 if drift_entries
                 else ""
             )
             + (
-                f", {len(version_entries)} version-drift (!)"
+                f", {len(version_entries)} version-drift{_report.mark('VERSION')}"
                 if version_entries
                 else ""
             )
-            + (f", {len(_orphan_pg)} orphan-header (!)" if _orphan_pg else "")
             + (
-                f", {len(_declined_bench)} declined-bench (!)"
+                f", {len(_orphan_pg)} orphan-header{_report.mark('ORPHAN')}"
+                if _orphan_pg
+                else ""
+            )
+            + (
+                f", {len(_declined_bench)} declined-bench{_report.mark('DECLINED')}"
                 if _declined_bench
                 else ""
             )
             + (
-                f", {len(_orphan_frag)} orphan-fragment (!)"
+                f", {len(_orphan_frag)} orphan-fragment{_report.mark('ORPHAN')}"
                 if _orphan_frag
                 else ""
             )
             + (
                 f", {sum(1 for e in record_entries if not e[2])} "
-                "record-drift (!)"
+                f"record-drift{_report.mark('RECORDS')}"
                 if any(not e[2] for e in record_entries)
                 else ""
             )
             + (
                 f", {sum(1 for e in property_entries if not e[2])} "
-                "property-status (!)"
+                f"property-status{_report.mark('PROPERTY STATUS')}"
                 if any(not e[2] for e in property_entries)
                 else ""
             )
             + (
                 f", {sum(1 for e in diagnostic_entries if not e[2])} "
-                "diagnostics-drift (!)"
+                f"diagnostics-drift{_report.mark('DIAGNOSTICS')}"
                 if any(not e[2] for e in diagnostic_entries)
                 else ""
             )
             + (
-                f", {len(manifest_doc_entries)} doc-overflow (!)"
+                f", {len(manifest_doc_entries)} doc-overflow{_report.mark('DOC')}"
                 if manifest_doc_entries
                 else ""
             )
             + (
-                f", {sum(1 for e in kwargs_entries if not e[2])} kwargs-drift (!)"
+                f", {sum(1 for e in kwargs_entries if not e[2])} kwargs-drift"
+                f"{_report.mark('KWARGS')}"
                 if any(not e[2] for e in kwargs_entries)
                 else ""
             )
@@ -3229,13 +3227,13 @@ def run(
             # exit code is 1.
             + (
                 f", {sum(1 for o in _orphans if not _orphan_allowed[o.rel])}"
-                " unbuilt (!)"
+                f" unbuilt{_report.mark('UNBUILT')}"
                 if any(not _orphan_allowed[o.rel] for o in _orphans)
                 else ""
             )
             + (
                 f", {sum(1 for u in _unrun if not _unrun_allowed[u.key])}"
-                " unrun (!)"
+                f" unrun{_report.mark('UNRUN')}"
                 if any(not _unrun_allowed[u.key] for u in _unrun)
                 else ""
             )
@@ -3244,21 +3242,30 @@ def run(
             # the gate (no `jm apply` clears a wildcard), but a reader
             # skimming this line must not read the absent "unbuilt" term as
             # zero unbuilt sources.
-            + (f", {len(_ctor_drift)} ctor-drift (!)" if _ctor_drift else "")
             + (
-                f", {len(_order_drift)} param-order (!)"
+                f", {len(_ctor_drift)} ctor-drift{_report.mark('CTOR')}"
+                if _ctor_drift
+                else ""
+            )
+            + (
+                f", {len(_order_drift)} param-order{_report.mark('ORDER')}"
                 if _order_drift
                 else ""
             )
-            + (f", {len(_why_drift)} why-drift (!)" if _why_drift else "")
             + (
-                f", {len(guard_entries)} missing-guard (!)"
+                f", {len(_why_drift)} why-drift{_report.mark('WHY')}"
+                if _why_drift
+                else ""
+            )
+            + (
+                f", {len(guard_entries)} missing-guard{_report.mark('GUARD')}"
                 if guard_entries
                 else ""
             )
             + (
                 f", {sum(1 for _p, al in racing_entries if not al)}"
-                " changed-during-run (!)"
+                " changed-during-run"
+                f"{_report.mark('CHANGED WHILE STATUS RAN')}"
                 if any(not al for _p, al in racing_entries)
                 else ""
             )
@@ -3270,7 +3277,7 @@ def run(
                 else ""
             )
             + (
-                f", {len(unparseable_entries)} unparseable (!)"
+                f", {len(unparseable_entries)} unparseable{_report.mark('UNPARSEABLE')}"
                 if unparseable_entries
                 else ""
             )
@@ -3297,18 +3304,33 @@ def run(
             # one fails `--check` and `jm apply` does not clear it.
             + (
                 f", {sum(1 for e in unanchored_entries if not e[2])}"
-                " unanchored (!)"
+                f" unanchored{_report.mark('UNANCHORED')}"
                 if any(not e[2] for e in unanchored_entries)
                 else ""
             )
             # gh-984: on the skim line too, marked as gating. Whether
             # `jm apply` clears it is per core (gh-1626), so the UNWIRED
             # listing above says which, rather than this line.
-            + (f", {_n_unwired} unwired (!)" if _n_unwired else "")
-            + (f", {len(_dangling)} dangling (!)" if _dangling else "")
             + (
-                f", {len(_opt_outs)} unexplained opt-out(s) (!)"
+                f", {_n_unwired} unwired{_report.mark('UNWIRED')}"
+                if _n_unwired
+                else ""
+            )
+            + (
+                f", {len(_dangling)} dangling{_report.mark('DANGLING')}"
+                if _dangling
+                else ""
+            )
+            + (
+                f", {len(_opt_outs)} unexplained opt-out(s)"
+                f"{_report.mark('UNEXPLAINED OPT-OUT')}"
                 if _opt_outs
+                else ""
+            )
+            + (
+                f", {_wide} over-width example(s)"
+                f"{_report.mark('STRICT EXAMPLES')}"
+                if gating_counts["STRICT EXAMPLES"]
                 else ""
             )
             + "."
@@ -3386,17 +3408,20 @@ def run(
             print(
                 f"{_lead}\n  {_n_refresh} of them `jm apply` rewrites in "
                 f"place — run it. The rest differ in a\n  wrapper body, "
-                f"which is yours and which apply never re-renders (gh-767).\n"
-                f"  Not counted as drift (a missing guard is: GUARD). Run "
-                f"`jm status`\n  without --check to list them."
+                f"which is yours and which apply never re-renders (gh-767)."
             )
         else:
             print(
                 f"{_lead}\n  `jm apply` reconciles them member by member "
                 f"(gh-767) but never re-renders a\n  wrapper body — that "
-                f"part is yours. Not counted as drift (a missing guard\n"
-                f"  is: GUARD). Run `jm status` without --check to list them."
+                f"part is yours."
             )
+        print(f"  {_report.verdict('UNRECONCILED')}")
+        print(
+            "  A fragment can also have a finding under a heading of its own"
+            " (GUARD,\n  KWARGS). Run `jm status` without --check to list"
+            " them."
+        )
 
     # gh-760: strict mode makes the count a gate. Opt-in and off by default,
     # so a project mid-sweep keeps today's behaviour; once it reaches zero,
@@ -3407,15 +3432,11 @@ def run(
         print(
             f"\n{_wide} authored @code line(s) exceed 79 columns in the "
             f"generated stubs.\n  "
-            + (
-                "Fix them at the source — `jm apply` lists the sites and "
-                "the per-line\n  budget. ([project] strict_examples is on, "
-                "so this fails the gate.)"
-                if _strict
-                else "Not drift — `jm apply` lists the sites and "
-                "the per-line budget."
-            )
+            + "Fix them at the source — `jm apply` lists the sites and"
+            " the per-line\n  budget."
+            + (" strict_examples is on." if _strict else "")
         )
+        print(f"  {_report.verdict('STRICT EXAMPLES', counted=_strict)}")
 
     # gh-773: `c_style` is the legacy spelling and, alone, is the one that
     # leaves the formatter to PATH — which is how the same input produces

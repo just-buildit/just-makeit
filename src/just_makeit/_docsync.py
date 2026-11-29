@@ -2020,7 +2020,7 @@ def warn_signature_drift(rel, existing: str, reference: str) -> list:
         # command clears them -- the difference is one only the author can
         # settle. A missing guard is one the author cannot mean (gh-2581),
         # so it reaches `drift_count` as GUARD, and the mark says so.
-        gates=bool(guards),
+        gates=bool(guards) and _report.gates_on("GUARD"),
     )
     return drifted
 
@@ -2465,7 +2465,10 @@ def warn_record_drift(rel, existing: str, reference: str) -> str:
     """
     detail = record_drift(existing, reference)
     if detail:
-        _report.warn(f"{rel}: record {detail}. {_RECORD_REMEDY}", gates=True)
+        _report.warn(
+            f"{rel}: record {detail}. {_RECORD_REMEDY}",
+            gates=_report.gates_on("RECORDS"),
+        )
     return detail
 
 
@@ -2505,7 +2508,7 @@ def warn_init_kwargs_drift(rel, existing: str, reference: str):
         # Gating: gh-823 made this condition reach `drift_count`, so
         # `jm status --check` fails on it. This is the warning that printed
         # correctly for months inside a block of advisory ones.
-        gates=True,
+        gates=_report.gates_on("KWARGS"),
     )
     return (added, removed, reordered)
 
@@ -3154,7 +3157,7 @@ def reconcile_constructor(
             "jm renders, each warning under a condition the "
             "manifest renders. This one is not. "
             f"{INIT_DIAGNOSTICS_FIX}",
-            gates=True,
+            gates=_report.gates_on("DIAGNOSTICS"),
         )
     return updated
 
@@ -4179,12 +4182,11 @@ def reconcile_fragment(
             _report.warn(
                 f"{_rel}: {_tab} changed by more than an append "
                 f"({_old} -> {_new}) -- every C int already stored "
-                "against the old order now means something else",
-                # Gating, on the same test `warn_init_kwargs_drift`
-                # meets: re-numbering a stored discriminant is a
-                # correctness break jm cannot repair by rewriting the
-                # table, so `status --check` must fail on it.
-                gates=True,
+                "against the old order now means something else. "
+                "`jm status` does not report this once it is written",
+                # gh-1922: not marked `!`. No `status` row carries it: this
+                # apply rewrites the table, and `--check` then passes.
+                gates=False,
             )
     if _emsgs:
         print(

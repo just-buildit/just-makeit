@@ -140,6 +140,148 @@ def error_report(exc: BaseException) -> str:
     return f"error: {exc}"
 
 
+#: Every `jm status` finding that adds to the count `--check` fails on, by
+#: the heading it prints under, and whether `status_allow` (or ``--allow``)
+#: can exempt one. A heading absent from here is advisory.
+#:
+#: gh-1922: every sentence about gating is read from this -- the footers and
+#: ``(!)`` marks `status` prints, the weight of an `apply` warning, and
+#: (held by test) the docs table and the CLI help. ``_status.run`` asserts
+#: its counts are keyed by exactly these.
+GATES: "dict[str, bool]" = {
+    "MISSING": True,
+    "STALE": True,
+    "SUPERSEDED": True,
+    "DROPPED": False,
+    "DRIFT": False,
+    "VERSION": True,
+    "BACKEND": True,
+    "DOC": True,
+    "ORPHAN": True,
+    "DECLINED": True,
+    "KWARGS": True,
+    "RECORDS": True,
+    "PROPERTY STATUS": True,
+    "DIAGNOSTICS": True,
+    # Counts only while `strict_examples` / ``--strict-examples`` is on.
+    "STRICT EXAMPLES": False,
+    "UNBUILT": True,
+    "UNRUN": True,
+    "UNPARSEABLE": False,
+    "UNANCHORED": True,
+    "UNWIRED": True,
+    "DANGLING": False,
+    "UNEXPLAINED OPT-OUT": False,
+    "CTOR": False,
+    "ORDER": False,
+    "WHY": False,
+    "GUARD": False,
+    "CHANGED WHILE STATUS RAN": True,
+}
+
+
+def verdict(heading: str, *, counted: bool = True) -> str:
+    """The sentence saying whether a finding under *heading* is drift.
+
+    Parameters
+    ----------
+    heading : str
+        The heading `jm status` prints the finding under. One absent from
+        :data:`GATES` is advisory.
+    counted : bool
+        False for a finding whose heading gates only sometimes, where this
+        one does not: an over-width example without `strict_examples`, a
+        rename left to `upgrade`.
+
+    Examples
+    --------
+    >>> verdict("KWARGS")
+    'Counted as drift: `--check` fails unless `status_allow` exempts it.'
+    >>> verdict("CTOR")
+    'Counted as drift: `--check` fails, and `status_allow` cannot exempt it.'
+    >>> verdict("OUTDATED")
+    'Not drift: `--check` does not fail on it.'
+    >>> verdict("STRICT EXAMPLES", counted=False)
+    'Not drift: `--check` does not fail on it.'
+    """
+    if not counted or heading not in GATES:
+        return "Not drift: `--check` does not fail on it."
+    if GATES[heading]:
+        return (
+            "Counted as drift: `--check` fails unless `status_allow` exempts"
+            " it."
+        )
+    return (
+        "Counted as drift: `--check` fails, and `status_allow` cannot exempt"
+        " it."
+    )
+
+
+def gates_on(heading: str, *, allowed: bool = False) -> bool:
+    """Whether `jm status --check` fails on a finding under *heading*.
+
+    What an `apply` warning passes as ``gates``. *heading* must be one of
+    :data:`GATES`: a warning that claims to gate names the row it gates
+    through, so a condition with no row cannot be marked ``!``.
+
+    Parameters
+    ----------
+    heading : str
+        A key of :data:`GATES`; any other raises ``KeyError``.
+    allowed : bool
+        Whether `status_allow` names this finding.
+
+    Examples
+    --------
+    >>> gates_on("VERSION"), gates_on("VERSION", allowed=True)
+    (True, False)
+    >>> gates_on("CTOR", allowed=True)
+    True
+    """
+    exemptible = GATES[heading]
+    return not (allowed and exemptible)
+
+
+def mark(heading: str) -> str:
+    """The summary line's ``(!)``, for a heading that gates.
+
+    Examples
+    --------
+    >>> mark("KWARGS"), mark("OUTDATED")
+    (' (!)', '')
+    """
+    return f" ({_GATE_MARK})" if heading in GATES else ""
+
+
+def bullet(heading: str) -> str:
+    """The mark before an entry listed under *heading*: ``!`` gates.
+
+    Examples
+    --------
+    >>> bullet("KWARGS"), bullet("UNRECONCILED")
+    ('!', '~')
+    """
+    return _GATE_MARK if heading in GATES else _ADVISORY_MARK
+
+
+def allowed_note(heading: str) -> str:
+    """The tag beside an entry `status_allow` has exempted.
+
+    A heading nothing can exempt must never print it, so one raises.
+
+    Examples
+    --------
+    >>> allowed_note("KWARGS")
+    '(allowed by status_allow — not counted)'
+    >>> allowed_note("CTOR")
+    Traceback (most recent call last):
+        ...
+    AssertionError: CTOR cannot be allowed
+    """
+    assert GATES[heading], f"{heading} cannot be allowed"
+    return "(allowed by status_allow — not counted)"
+
+
 #: Marks a warning whose condition `jm status --check` counts as drift. The
 #: same characters `jm status` uses in its own listings, so a reader who has
 #: seen one recognises the other.

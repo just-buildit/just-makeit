@@ -537,15 +537,16 @@ Commands:
   status [OPTIONS]              Show what `jm apply` would change (read-only):
                                 files it would create (missing) or rewrite from
                                 the manifest (stale). Your _core.c is never
-                                touched. Exits 1 on non-allowed drift. A stale
-                                .pyi with a class/method/function that has zero
-                                manifest trace and would vanish on regen is
-                                additionally reported as DROPPED — never
-                                suppressed by --allow / status_allow (gh-426).
+                                touched. Exits 1 on drift. A stale .pyi with a
+                                class/method/function that has zero manifest
+                                trace and would vanish on regen is additionally
+                                reported as DROPPED (gh-426).
     --allow PATH                Treat PATH (exact or fnmatch glob) as a known
-                                deviation: reported but not counted. Repeatable;
-                                combines with [project] status_allow. Does not
-                                suppress a DROPPED symbol on that path.
+                                deviation, which is not counted. Repeatable;
+                                combines with [project] status_allow. Cannot
+                                exempt: CTOR, DANGLING, DRIFT, DROPPED, GUARD,
+                                ORDER, STRICT EXAMPLES, UNEXPLAINED OPT-OUT,
+                                UNPARSEABLE, WHY.
     --json                      Emit a structured report ({path, state, allowed,
                                 dropped_symbols}).
     --diff                      Print a unified diff per stale file (and the
@@ -557,8 +558,8 @@ Commands:
                                 Reported, never counted: a shared pure kernel is
                                 correct, and jm does not read your C to tell
                                 which is which. Always present in --json.
-    --check                     One-line summary only (exit code still set);
-                                DROPPED entries still print in full.
+    --check                     CI mode: advisory listings collapse; every
+                                counted finding still prints.
     --strict-examples           Fail on an authored @code line too wide for its
                                 generated stub (else reported as a count).
                                 [project] strict_examples is the durable form.
@@ -1804,9 +1805,8 @@ def _main() -> None:
     elif cmd == "status":
         from . import _status
 
-        # Exit code = non-allowed drift count so CI can gate on it (`jm status`
-        # in a pipeline fails when the project is out of sync with the
-        # manifest). 0 means clean.
+        # Exit 1 when `_status.run` counts any finding (`_report.GATES`),
+        # so CI can gate on it; 0 when it counts none.
         _args = args[1:]
         _allow: list[str] = []
         _as_json = "--json" in _args
@@ -1909,7 +1909,7 @@ def _main() -> None:
                 ):
                     print(f"  {verb:<6}  {rel}")
                 for msg in unwritable:
-                    _report.warn(msg, gates=True)
+                    _report.warn(msg, gates=_report.gates_on("VERSION"))
             else:
                 print(f"error: unknown config key '{key}'", file=sys.stderr)
                 sys.exit(1)

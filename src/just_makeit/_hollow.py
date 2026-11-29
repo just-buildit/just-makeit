@@ -722,7 +722,9 @@ def report(root: Path, cfg: dict, *, stream=None, indent: str = "  ") -> None:
     for orphan in found:
         _report.warn(
             orphan.describe(),
-            gates=not _is_allowed(orphan.rel, allow),
+            gates=_report.gates_on(
+                "UNBUILT", allowed=_is_allowed(orphan.rel, allow)
+            ),
             stream=stream,
             indent=indent,
         )
@@ -733,7 +735,9 @@ def report(root: Path, cfg: dict, *, stream=None, indent: str = "  ") -> None:
     for unrun in unrun_benches(root, cfg) or []:
         _report.warn(
             unrun.describe(),
-            gates=not _is_allowed(unrun.key, allow),
+            gates=_report.gates_on(
+                "UNRUN", allowed=_is_allowed(unrun.key, allow)
+            ),
             stream=stream,
             indent=indent,
         )
