@@ -2388,6 +2388,31 @@ def reset_is_authors(
     return bool(reset_impl) or bool(init_params) or bool(no_reset)
 
 
+#: gh-2959: the manifest keys that hand ``<comp>_create()``'s body to the
+#: author. Read by :func:`declared_create_impl` and nowhere else.
+CREATE_IMPL_KEYS = ("create_impl", "create_impl_file")
+
+
+def declared_create_impl(cfg: dict, component: str) -> "dict[str, str]":
+    """The ``create_impl`` / ``create_impl_file`` keys *component* declares.
+
+    gh-2959. With either one, jm does not write the constructor's body, so
+    no generated artefact may say what a field holds after construction:
+    not the class Examples (`_stubs.class_state_vars`), nor the C and Python
+    accessor tests (:func:`make_state_ctx`). Returned as written, for the
+    replay to carry as it carries :func:`declared_reset_impl`'s.
+
+    Examples
+    --------
+    >>> declared_create_impl({"d": {"create_impl": "obj->i = 3;"}}, "d")
+    {'create_impl': 'obj->i = 3;'}
+    >>> declared_create_impl({"d": {}}, "d")
+    {}
+    """
+    section = cfg.get(component, {})
+    return {k: section[k] for k in CREATE_IMPL_KEYS if section.get(k)}
+
+
 def declared_reset_impl(cfg: dict, component: str) -> "dict[str, str]":
     """The ``reset_impl`` / ``reset_impl_file`` keys *component* declares.
 
@@ -3090,6 +3115,7 @@ def make_state_ctx(
     str_hints: "dict[str, str] | None" = None,
     reset_impl: bool = False,
     create_why: bool = False,
+    create_impl: bool = False,
 ) -> dict[str, str]:
     """Return template context keys derived from the state variable list.
 
@@ -3140,6 +3166,10 @@ def make_state_ctx(
     :func:`reset_is_authors` (gh-1882): when that holds, the generated C and
     Python reset tests only call reset() rather than assert the declared
     defaults it may deliberately not restore.
+
+    create_impl says the constructor's body is the author's (a
+    ``create_impl`` / ``create_impl_file`` key, gh-2959), so the accessor
+    tests assert no field's value after construction.
     """
     _create = CSYM.create_name(csym, create_fn)
     # gh-1882: one answer for both reset tests below and every docstring
@@ -3867,7 +3897,8 @@ def make_state_ctx(
     # the initial value is `test_create`'s business. gh-1882 applied the same
     # reasoning to `test_reset`: reset() returns to the post-create state, so
     # under init_params its declared-default assertions were this guess too.
-    _assert_initial = not init_params
+    # gh-2959: and under `create_impl` the body is not jm's at all.
+    _assert_initial = not (init_params or create_impl)
     for name, ct, dflt in scalar_vars:
         meta = _CTYPE_META[ct]
         iv = _py_default(ct, dflt)

@@ -1478,6 +1478,10 @@ struct. `jm script` names the rows in a NOTE, since no flag spells them.
 `_impl` and its `_impl_file` are mutually exclusive, and `replace` applies to
 the `impl` / `impl_file` body only.
 
+With `create_impl` (or its `_file`), jm does not know what a field holds after
+construction, so the class Examples read no state back and the generated
+accessor tests assert no initial value (gh-2959).
+
 `jm object --impl` is a different thing: a one-shot lift at scaffold time that
 splices a body into the generated source and records nothing in the manifest
 (`--impl file::funcname`, `--impl create::file::funcname` and the other slot
