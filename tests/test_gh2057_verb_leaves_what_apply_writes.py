@@ -1126,6 +1126,12 @@ CASES: "dict[str, dict[str, Case]]" = {
     "apply": {
         "apply": _case("apply"),
         "only": _case("apply", "--only=o"),
+        # gh-2941: `--renumber` names a renumbered enum; on a shape whose
+        # enum is applied and unmoved it renumbers nothing, and says so.
+        "renumber-nothing": _case("apply", "--renumber", "mode",
+                                  needs=("enum",),
+                                  refuses=("--renumber mode",
+                                           "renumbers nothing")),
     },
     "regenerate": {
         "regenerate": _case("regenerate", "o", "--force"),

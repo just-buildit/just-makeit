@@ -4842,6 +4842,8 @@ def run(
     honor_status_allow: bool = True,
     replay_out: Path | None = None,
     refuse_order: bool = True,
+    renumber: "frozenset[str]" = frozenset(),
+    refuse_renumber: bool = True,
 ) -> None:
     """Reconcile *root* against its manifest.
 
@@ -4855,6 +4857,12 @@ def run(
     apply must not refuse a definition whose parameter order the manifest
     does not share: `status` reports that itself, as ``ORDER``, beside
     everything else it finds, from the same `_ctorsig.order_drift`.
+
+    ``renumber`` -- gh-2941. The ``[[enum]]`` names a deliberate
+    renumbering is accepted for (``jm apply --renumber <enum>``); any other
+    renumbered enum (`_config.renumbered`) is refused before a write.
+    ``refuse_renumber`` is False only from `status`, which reports it as
+    ``RENUMBER``.
     """
     # gh-823: apply is the command where these findings are actionable, so
     # it is the one that counts them and says how many matter. Reset here
@@ -4894,7 +4902,37 @@ def run(
         honor_status_allow=honor_status_allow,
         replay_out=replay_out,
         refuse_order=refuse_order,
+        renumber=renumber,
+        refuse_renumber=refuse_renumber,
     )
+
+
+def _refuse_renumbering(cfg: dict, renumber: "frozenset[str]") -> None:
+    """gh-2941: a renumbered enum not asked for, and a `--renumber` that
+    names no renumbered one, refused before anything is written."""
+    found = C.renumbered(cfg)
+    named = {r.name for r in found}
+    recorded = (cfg.get("project") or {}).get(C.APPLIED_ENUMS) or {}
+    stray = sorted(n for n in renumber if n not in named)
+    if stray:
+        C._refuse(
+            [
+                f"--renumber {n}: "
+                + (
+                    "no [[enum]] by that name."
+                    if n not in C.enums(cfg)
+                    else "jm has no record of its order yet, so there is "
+                    "nothing to renumber -- this apply records it."
+                    if n not in recorded
+                    else "its order is its record's, or an append to it, "
+                    "which renumbers nothing."
+                )
+                for n in stray
+            ]
+        )
+    refused = [r for r in found if r.name not in renumber]
+    if refused:
+        C._refuse([C.renumber_refusal(refused)])
 
 
 def _apply_manifest(
@@ -4904,6 +4942,8 @@ def _apply_manifest(
     honor_status_allow: bool,
     replay_out: "Path | None",
     refuse_order: bool,
+    renumber: "frozenset[str]" = frozenset(),
+    refuse_renumber: bool = True,
 ) -> None:
     """The body of :func:`run`, once any fragment is composed.
 
@@ -4913,6 +4953,9 @@ def _apply_manifest(
     (gh-1867). The `jm_version` stamp follows even those (gh-1660).
     """
     cfg = C.load(root)
+    # gh-2941: before anything is written, like every refusal here.
+    if refuse_renumber:
+        _refuse_renumbering(cfg, renumber)
     # gh-1906: a C body `apply` could not honour -- an opaque field with no
     # `create_impl`, a body and its `_file` together -- before any write, on
     # a bare apply as on a fragment's.
@@ -5267,7 +5310,7 @@ def _apply_manifest(
         # Never in `status`'s scratch run (`replay_out`): the record is jm's
         # state, not a definition the author's manifest is missing.
         if only is None and replay_out is None:
-            for _note in C.record_applied(root, cfg):
+            for _note in C.record_applied(root, cfg, renumber):
                 print(f"  record  {_note}")
 
         # gh-1294: a declared method with no body in `_core.c`. INSIDE the

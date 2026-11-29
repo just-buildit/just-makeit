@@ -282,14 +282,12 @@ class TestTheSacredRuleStillHolds:
 
 
 class TestANonAppendChangeIsLoud:
-    def test_reordering_warns_and_claims_no_gate(self, project: Path):
+    def test_reordering_is_refused_and_reported(self, project: Path):
         """Order IS the C int, so a reorder re-numbers data already written.
 
-        jm cannot repair that by rewriting a table, so it is the one enum
-        change that has to be loud rather than silently fixed.
-
-        gh-1922: the warning said `status --check` fails on it, and it does
-        not -- the apply that prints it also rewrites the table.
+        jm cannot repair that by rewriting a table. gh-2941: so `apply`
+        refuses it against its record of the order it applied, and `status
+        --check` fails on it as RENUMBER, until it is accepted on purpose.
         """
         assert _cli("apply", cwd=project).returncode == 0
         man = project / "just-makeit.toml"
@@ -301,7 +299,26 @@ class TestANonAppendChangeIsLoud:
             encoding="utf-8",
         )
         r = _cli("apply", cwd=project)
+        assert r.returncode == 1, r.stdout + r.stderr
+        assert "jm apply --renumber t0" in r.stderr, r.stderr
+        assert _cli("status", "--check", cwd=project).returncode == 1
+
+    def test_an_accepted_reorder_warns_once(self, project: Path):
+        """`--renumber` accepts it: the table follows, loudly, and the record
+        with it -- so `status` reports nothing after (gh-1922: the warning
+        must not claim a gate)."""
+        assert _cli("apply", cwd=project).returncode == 0
+        man = project / "just-makeit.toml"
+        man.write_text(
+            man.read_text(encoding="utf-8").replace(
+                'values = ["none", "timecode"]',
+                'values = ["timecode", "none"]',
+            ),
+            encoding="utf-8",
+        )
+        r = _cli("apply", "--renumber", "t0", cwd=project)
         blob = r.stdout + r.stderr
+        assert r.returncode == 0, blob
         assert "changed by more than an append" in blob
         assert "`jm status` does not report this" in blob
         assert "fail `jm status --check`" not in blob

@@ -728,6 +728,8 @@ def run(
                     replay_out=replay_root,
                     # gh-2465: reported below as ORDER, not refused.
                     refuse_order=False,
+                    # gh-2941: reported below as RENUMBER, not refused.
+                    refuse_renumber=False,
                 )
         except (SystemExit, Refusal) as _exc:
             # stderr first: that is where apply puts `error:`. stdout is the
@@ -809,6 +811,9 @@ def run(
         from . import _ctorsig
 
         _order_drift = _ctorsig.order_drift(snap, replay_root, cfg)
+        # gh-2941: the enums renumbered against jm's record -- the one
+        # comparison `apply`'s refusal reads, asked of the manifest.
+        _renumbered = C.renumbered(cfg)
         # gh-2574: a method's `why` the header lacks, against the same
         # render -- `apply` only adds declarations to a sacred header.
         _why_drift = _ctorsig.why_drift(snap, replay_root, cfg)
@@ -1384,6 +1389,7 @@ def run(
         # gh-2465: gates, never suppressed, for gh-1076's reasons -- and one
         # more: this one compiles, so nothing else will ever say it.
         "ORDER": len(_order_drift),
+        "RENUMBER": len(_renumbered),
         # gh-2574: gates, never suppressed, for gh-1076's reasons: while
         # they disagree the binding does not compile against the header.
         "WHY": len(_why_drift),
@@ -1740,6 +1746,11 @@ def run(
                     "drift": drift_count,
                     # gh-2810: the headings that carry the exit, from the
                     # table drift_count is summed from (DROPPED: see above).
+                    # gh-2941: each enum renumbered against jm's record.
+                    "renumber": [
+                        {"enum": r.name, "applied": r.recorded, "now": r.now}
+                        for r in _renumbered
+                    ],
                     "gating": gating_rows,
                     "dropped_files": n_dropped_files,
                 },
@@ -2554,6 +2565,28 @@ def run(
         print(f"  {_report.verdict('GUARD')}")
         print()
 
+    # gh-2941: an enum whose order moved off jm's record by more than an
+    # append -- `apply` refuses it, and this is the same comparison.
+    if _renumbered:
+        print(
+            f"RENUMBER ({len(_renumbered)}) — an [[enum]]'s order moved off"
+            " the one jm last applied:"
+        )
+        for r in _renumbered:
+            print(f"  ! [[enum]] {r.name}")
+            print(f"      applied: {', '.join(r.recorded)}")
+            print(f"      now:     {', '.join(r.now)}")
+        print(
+            "  Position is the C int, so every value already stored means"
+            " another choice.\n"
+            "  `jm apply` refuses until the order is its record's or an"
+            " append to it, or the\n"
+            "  values are bound to C constants (`enumerators`, gh-1450). To"
+            " renumber on\n"
+            "  purpose, run `jm apply --renumber <enum>`. See gh-2941."
+        )
+        print(f"  {_report.verdict('RENUMBER')}")
+        print()
     # gh-2465: printed under --check too, for gh-1076's reason above.
     if _order_drift:
         print(
@@ -3340,6 +3373,11 @@ def run(
             + (
                 f", {len(family_entries)} family{_report.mark('FAMILY')}"
                 if family_entries
+                else ""
+            )
+            + (
+                f", {len(_renumbered)} renumbered{_report.mark('RENUMBER')}"
+                if _renumbered
                 else ""
             )
             + (
