@@ -111,6 +111,12 @@ def _merge_fragment(cfg: dict, fragment: dict, source: Path) -> None:
     so a module declared in two places is caught rather than silently
     last-wins.
     """
+    # gh-2974: a stray root key, named with the fragment that holds it,
+    # ahead of the merge -- whose "already exists" for a second fragment
+    # with the same stray key would advise `jm remove object`.
+    stray = root_key_errors(fragment, source)
+    if stray:
+        _refuse(stray)
     for key, value in fragment.items():
         if key == "project":
             raise Refusal(
@@ -2694,7 +2700,7 @@ def components(cfg: dict) -> list[str]:
     ]
 
 
-def root_key_errors(cfg: dict) -> "list[str]":
+def root_key_errors(cfg: dict, source: "Path | None" = None) -> "list[str]":
     """Every top-level key that is neither a reserved section nor a table
     (gh-2974).
 
@@ -2706,19 +2712,24 @@ def root_key_errors(cfg: dict) -> "list[str]":
     declares nothing. 0.139.1 ignored one in silence; 0.140.0 handed it to
     every reader of :func:`components`, which called ``.get`` on a str. A
     name that refers to nothing is refused (gh-1914's rule, gh-2927's
-    shape), by `load` and by `save` alike, naming the key.
+    shape), by `load` and by `save` alike, naming the key -- and, given
+    *source*, by `_merge_fragment` and `jm apply <fragment>`, each sentence
+    prefixed with the fragment's path, so the author is told which file.
 
     >>> root_key_errors({"project": {}, "fir": {}, "include": []})
     []
     >>> print(root_key_errors({"record_name": "WidgetStats"})[0])
     top-level key 'record_name' holds a string, not a table, so it \
-declares nothing: the manifest's root holds only [project], [module.X], \
+declares nothing: a manifest's root holds only [project], [module.X], \
 jm's other reserved sections and one [<component>] table per component. \
 Move it into the table it belongs to, or remove it.
     >>> print(root_key_errors({"widget": [{"a": 1}]})[0].split(":")[0])
     top-level key 'widget' holds an array of tables, not a table, so it \
 declares nothing
+    >>> print(root_key_errors({"n": 1}, Path("objects/w.toml"))[0][:39])
+    objects/w.toml: top-level key 'n' holds
     """
+    where = f"{source}: " if source is not None else ""
     kinds = {bool: "a boolean", int: "an integer", float: "a float"}
     out: "list[str]" = []
     for key, value in cfg.items():
@@ -2732,8 +2743,8 @@ declares nothing
         else:
             kind = kinds.get(type(value), "a date or time")
         out.append(
-            f"top-level key '{key}' holds {kind}, not a table, so it"
-            " declares nothing: the manifest's root holds only [project],"
+            f"{where}top-level key '{key}' holds {kind}, not a table, so"
+            " it declares nothing: a manifest's root holds only [project],"
             " [module.X], jm's other reserved sections and one"
             " [<component>] table per component. Move it into the table"
             " it belongs to, or remove it."
