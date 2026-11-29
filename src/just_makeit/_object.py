@@ -3186,20 +3186,35 @@ def reconcile_dealloc(text: str, reference: str, ComponentW: str):
             for n in _FIELD_USE_RE.findall(_code_mask(line))
         )
 
+    # The handle's teardown is jm's too, in whichever form jm renders it --
+    # its guard and destroy call change with `[<obj>.destroy]` (gh-541) --
+    # so each form is asked of the one emitter, for the destroy function
+    # the render calls, and taken out WHOLE: an author's line inside the
+    # guard, or touching the handle anywhere else, is not jm's and stays
+    # in what is compared.
+    from ._context._destroy import handle_teardown
+
+    def flat(text: str) -> str:
+        return re.sub(r"\s+", "", _C_COMMENT_RE.sub("", text))
+
+    _dfn = re.search(r"(\w+)\(self->handle\)", _C_COMMENT_RE.sub("", rendered))
+    teardowns = (
+        [
+            flat(handle_teardown(_dfn.group(1), fallible=f))
+            for f in (True, False)
+        ]
+        if _dfn
+        else []
+    )
+
     def bare(body: str) -> str:
-        # The dealloc with jm's lines and every comment taken out, and no
-        # whitespace: what is left is what the author could have written.
-        # The handle's teardown is jm's too -- its guard and its destroy
-        # call change with `[<obj>.destroy]` (gh-541) -- and so is a brace
-        # alone on its line, which is only that guard's block.
-        code = "".join(
-            ln
-            for ln in _C_COMMENT_RE.sub("", body).splitlines(True)
-            if not jm(ln)
-            and "self->handle" not in ln
-            and ln.strip() not in ("{", "}")
-        )
-        return re.sub(r"\s+", "", code)
+        # The dealloc with jm's lines, its teardown and every comment taken
+        # out, and no whitespace: what is left is what the author wrote.
+        code = flat("".join(ln for ln in body.splitlines(True) if not jm(ln)))
+        for t in teardowns:
+            if t in code:
+                return code.replace(t, "", 1)
+        return code
 
     # gh-2918: one that is jm's render but for its jm lines -- the author
     # wrote nothing in it -- is re-rendered whole, as a verb always did,

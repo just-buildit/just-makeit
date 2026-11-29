@@ -290,3 +290,81 @@ def _first_difference(ours: str, theirs: str) -> str:
         if x != y:
             return f"line {i + 1}: in place {x!r} / fresh {y!r}"
     return f"lengths {len(a)} / {len(b)}"
+
+
+# ── the dealloc's teardown is recognised whole, never by substring ──────────
+#
+# A dealloc that is jm's render but for its jm lines is re-rendered whole,
+# so the handle's teardown -- which `[<obj>.destroy]` reshapes (gh-541) --
+# counts as jm's. Only in a form jm renders (`_destroy.handle_teardown`):
+# an author's line touching the handle, inside the guard or outside it, is
+# theirs, and must survive a verb.
+
+#: (where, the author's dealloc text replacing jm's teardown).
+_AUTHOR_TEARDOWN = {
+    "inside-the-guard": (
+        "    if (self->handle) {\n"
+        "        p_o_flush(self->handle);\n"
+        "        p_o_destroy(self->handle);\n"
+        "    }\n"
+    ),
+    "outside-the-guard": (
+        "    if (self->handle)\n"
+        "        p_o_destroy(self->handle);\n"
+        "    self->handle = NULL;\n"
+    ),
+}
+
+
+def test_an_author_line_inside_the_guard_is_not_a_pristine_dealloc():
+    """The reported case, on the function itself: a dealloc whose guard
+    holds an author's call is not jm's, so it is not replaced whole."""
+    from just_makeit._object import reconcile_dealloc
+
+    ref = (
+        "static void\nP_dealloc(PObject *self)\n{\n"
+        "    if (self->handle)\n        p_destroy(self->handle);\n"
+        "    Py_TYPE(self)->tp_free((PyObject *)self);\n}\n"
+    )
+    disk = ref.replace(
+        "    if (self->handle)\n        p_destroy(self->handle);\n",
+        "    if (self->handle) {\n        p_flush(self->handle);\n"
+        "        p_destroy(self->handle);\n    }\n",
+    )
+    out, _ = reconcile_dealloc(disk, ref, "P")
+    assert "p_flush(self->handle);" in out, out
+
+
+@pytest.mark.parametrize("where", sorted(_AUTHOR_TEARDOWN))
+def test_an_author_line_touching_the_handle_survives_a_verb(
+    shape_copy,  # noqa: F811
+    where,
+):
+    root = shape_copy("module")
+    frag = _fragments(root, "mod")["o"]
+    text = frag.read_text(encoding="utf-8")
+    jm_teardown = "    if (self->handle)\n        p_o_destroy(self->handle);\n"
+    assert text.count(jm_teardown) == 1, text
+    authored = _AUTHOR_TEARDOWN[where]
+    frag.write_text(text.replace(jm_teardown, authored), encoding="utf-8")
+    # The destroy table reshapes jm's teardown, so the dealloc no longer
+    # matches its old render: the case the whole re-render is for.
+    cfg = C.load(root)
+    cfg["o"]["destroy"] = {"returns": "int"}
+    C.save(root, cfg)
+    for argv in (
+        ("method", "o", "m2", "--module", "mod"),
+        ("apply",),
+    ):
+        r = run_cli(*argv, cwd=root)
+        assert r.returncode == 0, (argv, (r.stdout + r.stderr)[-3000:])
+        # In the dealloc itself: `O_new` sets the handle to NULL too, so a
+        # search of the whole file would find the line wherever it went.
+        from just_makeit._object import _extract_c_function_bodies
+
+        dealloc = _extract_c_function_bodies(frag.read_text(encoding="utf-8"))[
+            "O_dealloc"
+        ]
+        for line in authored.splitlines():
+            if "flush" in line or "= NULL" in line:
+                assert line in dealloc.splitlines(), (argv, line, dealloc)
