@@ -705,7 +705,10 @@ def libraries_cmake(cfg: dict) -> str:
 
 
 def dep_core_libs(depends_on: list) -> list[str]:
-    """``<name>_core`` for every entry of a component's ``depends_on``.
+    """``<name>_core`` for every shipped entry of a ``depends_on``.
+
+    gh-2954: a ``test_only`` entry is folded into no library by its
+    dependent, whichever caller hands the raw list in.
 
     gh-130: a caller may write ``depends_on = ["lo_core"]`` or ``["lo"]`` and
     mean the same OBJECT library, so a trailing ``_core`` is stripped before
@@ -713,7 +716,7 @@ def dep_core_libs(depends_on: list) -> list[str]:
     """
     return [
         f"{dep[:-5] if dep.endswith('_core') else dep}_core"
-        for dep in C.dep_names(depends_on)
+        for dep in C.dep_names(C.shipped_deps(depends_on))
     ]
 
 

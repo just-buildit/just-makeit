@@ -52,6 +52,7 @@ from pathlib import Path
 
 from . import _config as C
 from ._keys import truthy
+from ._libwiring import dep_core_libs
 from . import _targets
 from . import _pythons
 from . import _render as R
@@ -1508,8 +1509,9 @@ def _app_object_link(cfg: dict, object_: str) -> str:
     (e.g. lo_create) at link time.
     """
     libs = [f"{object_}_core"]
-    for d in cfg.get(object_, {}).get("depends_on", []):
-        core = d if d.endswith("_core") else f"{d}_core"
+    # gh-2954: the one reader -- a table entry is read, and a `test_only`
+    # one is no part of an application.
+    for core in dep_core_libs(C.depends_on_raw(cfg, object_)):
         if core not in libs:
             libs.append(core)
     return " ".join(libs) + " " + _LIBM
