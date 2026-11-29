@@ -4455,13 +4455,65 @@ def _undefined(
         if not missing:
             continue
         cmake = real_dir / "CMakeLists.txt"
-        extra = (
+        listed = (
             _object_core_extra_sources(cmake.read_text(encoding="utf-8"), comp)
             if cmake.exists()
             else []
         )
-        out.append((comp, missing, extra))
+        # gh-2942: a listed source that is a plain file in the project is
+        # READ, wherever it is -- `${CMAKE_SOURCE_DIR}/vendor/...` as much as
+        # one beside the core -- so a definition the build compiles is
+        # found, not guessed at. Only what jm cannot read stays "extra":
+        # a generated file, a variable it cannot resolve, a path outside.
+        extra = []
+        for src in listed:
+            path = _listed_source(root, real_dir, src)
+            if path is None:
+                extra.append(src)
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            missing = [n for n in missing if not _defines(text, n)]
+        if missing:
+            out.append((comp, missing, extra))
     return out
+
+
+def _listed_source(root: Path, comp_dir: Path, src: str) -> "Path | None":
+    """The file CMake source *src* names, when jm can read it, else None.
+
+    Relative paths resolve against the component's directory, as CMake
+    resolves an ``add_library`` source; ``${CMAKE_SOURCE_DIR}`` and
+    ``${PROJECT_SOURCE_DIR}`` against the project root,
+    ``${CMAKE_CURRENT_SOURCE_DIR}`` against the component's directory. Any
+    other variable, a file that is not there, or one outside the project is
+    None: jm cannot say what it defines.
+
+    >>> import tempfile
+    >>> root = Path(tempfile.mkdtemp())
+    >>> (root / "vendor").mkdir()
+    >>> _ = (root / "vendor" / "v.c").write_text("")
+    >>> _listed_source(root, root / "c", "${CMAKE_SOURCE_DIR}/vendor/v.c").name
+    'v.c'
+    >>> _listed_source(root, root / "c", "${GENERATED}/x.c") is None
+    True
+    """
+    for var, base in (
+        ("${CMAKE_SOURCE_DIR}", root),
+        ("${PROJECT_SOURCE_DIR}", root),
+        ("${CMAKE_CURRENT_SOURCE_DIR}", comp_dir),
+    ):
+        if src.startswith(var):
+            src = str(base) + src[len(var) :]
+            break
+    if "${" in src:
+        return None
+    path = Path(src) if Path(src).is_absolute() else comp_dir / src
+    try:
+        path = path.resolve()
+        path.relative_to(root.resolve())
+    except (OSError, ValueError):
+        return None
+    return path if path.is_file() else None
 
 
 def undefined_beside_extra_sources(
