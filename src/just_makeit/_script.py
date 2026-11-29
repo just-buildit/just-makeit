@@ -4,8 +4,10 @@ _script.py — `just-makeit script` command.
 Reads just-makeit.toml in the current directory and emits a shell script
 that would reconstruct the project from scratch via the CLI.
 
-Note: --impl / --replace are not stored in TOML (the lifted body is patched
-directly into the generated files), so they are not reproduced here.
+Note: lifted ``--impl`` bodies are not reproduced here. ``jm object --impl
+create::`` records its body in TOML as ``create_impl`` (gh-2959), which this
+command does not yet replay (gh-2998). The other ``--impl`` forms are not
+stored: the body is patched directly into the generated files.
 """
 
 from __future__ import annotations

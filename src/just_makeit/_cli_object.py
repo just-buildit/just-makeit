@@ -95,6 +95,39 @@ def _expand_presets(args: list[str]) -> list[str]:
     return out
 
 
+def _unrecordable_create(
+    body: str, object_name: str, module: "str | None"
+) -> str:
+    """Why *body* cannot be recorded as ``create_impl``, or ``""``.
+
+    ``jm object --impl create::`` records the lifted body in the manifest
+    (gh-2959), so what `apply` replays has to be that body. Two are not: an
+    empty one reads back as no declaration, and ``apply`` substitutes the
+    ``{component}`` family of placeholders into a manifest body.
+
+    Examples
+    --------
+    >>> _unrecordable_create("obj->n = 1;", "o", None)
+    ''
+    >>> _unrecordable_create("", "o", None)
+    'lifted an empty body, which the manifest cannot record.'
+    >>> print(_unrecordable_create('puts("{component}");', "o", None))
+    lifted a body holding a `{...}` placeholder that `apply` substitutes.
+    Change it with --replace.
+    """
+    from . import _apply
+
+    if not body.strip():
+        return "lifted an empty body, which the manifest cannot record."
+    ctx = _apply._object_ctx({}, object_name, module)
+    if _apply._interpolate(body, ctx) != body:
+        return (
+            "lifted a body holding a `{...}` placeholder that `apply` "
+            "substitutes.\nChange it with --replace."
+        )
+    return ""
+
+
 def run(args: list[str]) -> None:
     if len(args) < 1:
         print("error: 'object' requires an object name.", file=sys.stderr)
@@ -439,6 +472,12 @@ def run(args: list[str]) -> None:
             impl_body_obj = _I.load_impl(impl_spec, replacements)
         if create_impl_spec is not None:
             create_impl_body_obj = _I.load_impl(create_impl_spec, replacements)
+            why = _unrecordable_create(
+                create_impl_body_obj, object_name, module
+            )
+            if why:
+                print(f"error: --impl create:: {why}", file=sys.stderr)
+                sys.exit(1)
         if reset_impl_spec is not None:
             reset_impl_body_obj = _I.load_impl(reset_impl_spec, replacements)
         if destroy_impl_spec is not None:
@@ -481,6 +520,14 @@ def run(args: list[str]) -> None:
         stream_block_default=stream_block_default_obj,
         impl_body=impl_body_obj,
         create_impl_body=create_impl_body_obj,
+        # gh-2959: recorded as the manifest's own `create_impl`, so every
+        # later render and `apply` read whose create() body it is. Inline,
+        # after `--replace`: `create_impl_file` honours no `replace`.
+        impl_decl=(
+            None
+            if create_impl_body_obj is None
+            else {"create_impl": create_impl_body_obj}
+        ),
         reset_impl_body=reset_impl_body_obj,
         destroy_impl_body=destroy_impl_body_obj,
         init_params=init_params_obj,

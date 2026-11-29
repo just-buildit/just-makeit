@@ -4808,7 +4808,7 @@ def run(
     # so only `jm apply`'s replay passes them, as it passes `destroy`.
     extra_methods: "list[dict] | None" = None,
     # gh-1882, gh-2959: the manifest's `reset_impl` / `create_impl` keys as
-    # written, from the replay alone -- see `_init.run`, which takes it too.
+    # written -- see `_init.run`, which takes it too.
     impl_decl: "dict[str, str] | None" = None,
     # gh-2215: `jm object --before <obj>` -- place this object ahead of a
     # member in the module's `objects` list (its gh-1985 load order)
