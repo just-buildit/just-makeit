@@ -4584,7 +4584,9 @@ def _compose_fragment(root: Path, fragment_path: Path) -> Path:
     if not already_included:
         # Test-merge against the current resolved cfg to surface conflicts
         # before we touch any files. _merge_fragment raises ValueError naming
-        # the conflicting object and the recommended remedy.
+        # the conflicting object and the recommended remedy -- and, first,
+        # a stray root key, naming this fragment (gh-2974). An included
+        # fragment's stray key is refused by `C.load` above, named alike.
         # Skip when already_included: the "conflict" is the glob loading the
         # fragment itself, which is the expected state.
         C._merge_fragment(merged, fragment, fragment_path)
@@ -4599,9 +4601,7 @@ def _compose_fragment(root: Path, fragment_path: Path) -> Path:
     # Collect module-routing directives and validate before side-effects.
     module_directives: list[tuple[str, str]] = []
     for key in C.components(fragment):
-        value = fragment[key]
-        if not isinstance(value, dict):
-            continue
+        value = fragment[key]  # gh-2974: tables only
         mod_name = value.get("module")
         if isinstance(mod_name, str) and mod_name:
             module_directives.append((key, mod_name))
