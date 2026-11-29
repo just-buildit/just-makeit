@@ -1549,14 +1549,15 @@ def _build_no_state_init_ctx(
             )
             allocated.append(aname)
 
-    # gh-611: a defaulted array's `{aname}_arr` starts NULL and its length
-    # (or, 2-D, both extents: gh-2945) 0 -- the "[]" default -- and is only
-    # converted when the caller actually supplied it. Unlike opt_arr_ip
-    # below, this always feeds the same create() call (create_call_args, via
-    # the ternary-guarded call_parts entry `_array_parts` emits), never an
-    # alternate create_fn.
-    for aname, act, andim, anpy in def_arr_ip:
-        cleanup = _held()
+    def _omittable_acq(aname: str, andim: int, anpy: str, cleanup: str) -> str:
+        """Acquire an array the caller may leave out.
+
+        *aname*'s ``_arr`` starts NULL and its length (or, 2-D, both
+        extents: gh-2945) 0, and is only converted when the caller passed
+        an array with elements. The one acquisition for both kinds of
+        omittable array, a defaulted one and an ``optional`` dispatch one,
+        so an empty input is an absent one on both (gh-2951).
+        """
         if andim == 2:
             unset = (
                 f"    size_t {aname}_dim0 = 0;\n    size_t {aname}_dim1 = 0;\n"
@@ -1573,7 +1574,7 @@ def _build_no_state_init_ctx(
             guard = _rank_guard(aname, cleanup)
             count = _coerce.array_count_c(f"{aname}_arr", _eps[aname])
             measure = f"    {aname}_len = {count};\n"
-        aapb_lines.append(
+        return (
             f"    PyArrayObject *{aname}_arr = NULL;\n"
             + unset
             + f"    if ({_coerce.array_given_c(f'{aname}_obj')}) {{\n"
@@ -1588,61 +1589,32 @@ def _build_no_state_init_ctx(
             )
             + "\n    }\n"
         )
+
+    # gh-611: a defaulted array always feeds the same create() call
+    # (create_call_args, via the ternary-guarded call_parts entry
+    # `_array_parts` emits), never an alternate create_fn.
+    for aname, _, andim, anpy in def_arr_ip:
+        aapb_lines.append(_omittable_acq(aname, andim, anpy, _held()))
         maybe_allocated.append(aname)
 
     scalar_call_str = create_call_args
     # gh-2004: every array held when an optional one is acquired, which its
     # rank guard releases on top of the optional array itself.
     _opt_cleanup = _held()
-    for oname, oact, ondim, onpy, oalt_fn in opt_arr_ip:
-        if ondim == 2:
-            aapb_lines.append(
-                f"    if ({oname}_obj && {oname}_obj != Py_None) {{\n"
-                f"        PyArrayObject *{oname}_arr ="
-                f"\n            {_coerce.array_arg(f'{oname}_obj', onpy, 'NPY_ARRAY_C_CONTIGUOUS', oname, _hints.get(oname, ''))};\n"
-                f"        if (!{oname}_arr) {{{_opt_cleanup} return -1; }}\n"
-                # gh-2537: the 1-D optional path's guard, releasing every
-                # array already held, with the type's implied rank 2.
-                + _rank_guard(oname, _opt_cleanup, " " * 8, implied=2)
-                + _coerce.array_extents_c(
-                    oname, f"{oname}_arr", _ranks.get(oname), " " * 8
-                )
-                # gh-1827: the argument list its scaffolded prototype is
-                # built from, so the call and the declaration are one list.
-                + f"        self->handle ="
-                f" {oalt_fn}({alt_ctors[oalt_fn][3]});\n"
-                f"        Py_DECREF({oname}_arr);\n"
-                f"    }} else {{\n"
-                f"        self->handle ="
-                f" {_create}({scalar_call_str});\n"
-                f"    }}\n"
-            )
-        else:
-            aapb_lines.append(
-                f"    if ({oname}_obj && {oname}_obj != Py_None) {{\n"
-                f"        PyArrayObject *{oname}_arr ="
-                f"\n            {_coerce.array_arg(f'{oname}_obj', onpy, 'NPY_ARRAY_C_CONTIGUOUS', oname, _hints.get(oname, ''))};\n"
-                f"        if (!{oname}_arr) {{{_opt_cleanup} return -1; }}\n"
-                # gh-2004: the guard releases every array this tp_init
-                # already holds. (A path param never reaches here: it is
-                # refused beside optional-array dispatch, gh-515.)
-                + _rank_guard(oname, _opt_cleanup, " " * 8)
-                + "    "
-                + _coerce.array_len_c(oname, f"{oname}_arr", _eps[oname])
-                + (
-                    "\n"
-                    # gh-1827: the argument list its scaffolded prototype
-                    # is built from, so the call and the declaration are
-                    # one list.
-                    f"        self->handle ="
-                    f" {oalt_fn}({alt_ctors[oalt_fn][3]});\n"
-                    f"        Py_DECREF({oname}_arr);\n"
-                    f"    }} else {{\n"
-                    f"        self->handle ="
-                    f" {_create}({scalar_call_str});\n"
-                    f"    }}\n"
-                )
-            )
+    for oname, _, ondim, onpy, oalt_fn in opt_arr_ip:
+        # gh-2951: the constructor is chosen by whether there is an array,
+        # after the empty one has been dropped.
+        aapb_lines.append(
+            _omittable_acq(oname, ondim, onpy, _opt_cleanup)
+            + f"    if ({oname}_arr) {{\n"
+            # gh-1827: the argument list its scaffolded prototype is built
+            # from, so the call and the declaration are one list.
+            f"        self->handle = {oalt_fn}({alt_ctors[oalt_fn][3]});\n"
+            f"        Py_DECREF({oname}_arr);\n"
+            f"    }} else {{\n"
+            f"        self->handle = {_create}({scalar_call_str});\n"
+            f"    }}\n"
+        )
 
     array_args_parse_block = "".join(aapb_lines)
     array_args_decref = "".join(
