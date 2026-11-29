@@ -665,6 +665,177 @@ def _derived_by_dir(tree: Path, cfg: dict) -> "dict[str, set[str]]":
     return out
 
 
+#: A C name in the space CPython keeps for itself: ``Py`` or ``_Py``, then
+#: anything but a lowercase letter (gh-2926). Every name ``Python.h`` spells
+#: with the prefix goes on with a capital, a digit or ``_``, or stops there
+#: (``PyListObject``, ``Py_ssize_t``, ``PyObject``), so an ordinary word
+#: that happens to begin the same way (``Python``, ``Pyramid``) is outside
+#: it.
+_RESERVED = re.compile(r"_?Py(?![a-z])")
+
+
+def is_reserved(name: str) -> bool:
+    """True when the C identifier *name* is in CPython's own namespace.
+
+    >>> [n for n in ("PyList", "_PyX", "Py_gain", "Py", "Py3")
+    ...  if not is_reserved(n)]
+    []
+    >>> [n for n in ("Python", "Pyramid", "py_list", "PY_X_H", "_py")
+    ...  if is_reserved(n)]
+    []
+    """
+    return _RESERVED.match(name) is not None
+
+
+def reserved_errors(cfg: dict) -> "list[str]":
+    """Each name in *cfg* jm would derive a reserved C name from (gh-2926).
+
+    ``Python.h`` declares thousands of names beginning ``Py`` / ``_Py`` and
+    may declare more in any release, so an object ``py_list`` (class
+    ``PyList``, struct ``PyListObject``) wrote a tree that did not compile.
+    The whole prefix is refused rather than the names CPython happens to
+    declare today.
+
+    Every C name jm derives begins with the name it is derived from,
+    sometimes behind a ``_``, so the question is asked of those roots: the
+    ``c_prefix`` and the project name; an object's symbol stem and class
+    name; a view's class name; a plain module's C name; a module function's
+    stem; a handle's and a composer's names, read off their member tables
+    (``_handle.members``, ``_composer.members``); and a composer's
+    ``backing``, which names its helpers. A capsule writes every name behind
+    ``_fn_``, so it has no root here. A name the author
+    spells (``fn``, ``create_fn``, a record's struct) is not derived and is
+    not asked. ``tests/test_gh2926_reserved_py_prefix.py`` holds the roots
+    to what the renders define.
+
+    Asked by `_config.load` and `save`, and by `jm bind`, which names an
+    object no manifest declares.
+
+    Parameters
+    ----------
+    cfg : dict
+        The manifest.
+
+    Returns
+    -------
+    list of str
+        One sentence per key, naming it and one C name it would derive.
+
+    Examples
+    --------
+    >>> reserved_errors({"py_list": {}})[0].split("; ")[0]
+    "object 'py_list': its class name 'PyList' derives the C name 'PyListObject'"
+    >>> reserved_errors({"project": {"c_prefix": "Py"}, "fir": {}})[0][:40]
+    "[project] c_prefix 'Py' derives the C na"
+    >>> reserved_errors({"python": {}, "pyramid": {}})
+    []
+    """
+    from . import _config as C
+
+    out: "list[str]" = []
+
+    def ask(key: str, derived: str) -> None:
+        if is_reserved(derived):
+            out.append(
+                f"{key} derives the C name '{derived}'; names beginning `Py`"
+                " or `_Py` are CPython's own (Python.h) -- rename it."
+            )
+
+    name = (cfg.get("project") or {}).get("name")
+    if isinstance(name, str):
+        ask(f"[project] name '{name}'", f"{name}_version")
+    # A reserved `c_prefix` begins every stem, so it is said once and the
+    # stems it begins are not asked again.
+    p = prefix(cfg)
+    bad_prefix = p is not None and is_reserved(f"{p}_")
+    if bad_prefix:
+        ask(f"[project] c_prefix '{p}'", f"{p}_<name>")
+
+    for comp in C.components(cfg):
+        if not isinstance(cfg.get(comp), dict):
+            continue
+        st = stem(cfg, comp)
+        cls = C.resolved_class_name(cfg, comp)
+        if is_reserved(st) and not (bad_prefix and st != comp):
+            ask(f"object '{comp}'", f"{st}_state_t")
+        else:
+            ask(f"object '{comp}': its class name '{cls}'", f"{cls}Object")
+        for v in C.views(cfg, comp):
+            view = str(v.get("class_name"))
+            ask(f"view '{view}' of '{comp}'", f"{view}Object")
+
+    for mod in C.modules(cfg):
+        for f in C.module_functions(cfg, mod):
+            fname = str(f.get("name"))
+            st = stem(cfg, fname)
+            if not (bad_prefix and st != fname):
+                ask(f"module '{mod}' function '{fname}'", st)
+        _ask_module_names(cfg, mod, ask)
+    return out
+
+
+def _ask_module_names(cfg: dict, mod: str, ask) -> None:
+    """:func:`reserved_errors` for module *mod*'s own names: each is put to
+    *ask* as ``(key, derived C name)``."""
+    from . import _config as C
+
+    kind = C.module_kind(cfg, mod)
+    if kind == "composer":
+        from ._composer import members
+
+        types = {
+            "[source] type_name": C.composer_source(cfg, mod).get(
+                "type_name", "Source"
+            ),
+            "[segment] type_name": C.composer_segment(cfg, mod).get(
+                "type_name", "Segment"
+            ),
+            "[oo] composer_type_name": C.composer_oo(cfg, mod).get(
+                "composer_type_name", "Composer"
+            ),
+            "[timeline] type_name": C.composer_timeline(cfg, mod).get(
+                "type_name"
+            ),
+        }
+        names = [c for *_, c, _py in members(cfg, mod) if c]
+        for key, t in types.items():
+            # The first name the member table writes for this type.
+            first = next(
+                (c for c in names if t and c.startswith(t)),
+                None,
+            )
+            if first:
+                ask(f"composer module '{mod}': {key} '{t}'", first)
+        backing = C.capsule_backing(cfg, mod)
+        if backing:
+            ask(
+                f"composer module '{mod}': backing '{backing}'",
+                f"_{backing}_segments_to_list",
+            )
+    elif kind == "handle":
+        from ._handle import members as handle_members
+
+        tname = C.handle_type_name(cfg, mod)
+        told: "set[str]" = set()
+        for _what, c, _py, _scope in handle_members(cfg, mod):
+            if not (c and is_reserved(c)):
+                continue
+            # A member begins with the type's name; a factory's, and the
+            # function table's, with the module's.
+            key = (
+                f"type_name '{tname}' (the backing in CamelCase when none"
+                " is declared)"
+                if c.startswith(tname)
+                else "its name"
+            )
+            if key not in told:
+                told.add(key)
+                ask(f"handle module '{mod}': {key}", c)
+    elif kind != "capsule":  # a capsule's names are all `_fn_<name>`
+        cname = C.module_paths(mod).cname
+        ask(f"module '{mod}'", f"{cname}_moduledef")
+
+
 def duplicates(tree: Path, cfg: dict) -> "list[str]":
     """Why *cfg*'s derived symbols cannot all exist in one library: each
     derived identifier that the headers of two different components or

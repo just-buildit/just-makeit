@@ -393,6 +393,13 @@ def load(root: Path) -> dict:
     dupes = duplicate_name_errors(cfg) + shared_record_errors(cfg)
     if dupes:
         _refuse(dupes)
+    # gh-2926: a name jm would derive a C name in `Py` / `_Py` from, which
+    # is `Python.h`'s; here, so the compiler is not what reports it.
+    from ._csym import reserved_errors
+
+    reserved = reserved_errors(cfg)
+    if reserved:
+        _refuse(reserved)
     # gh-1722: a `why` key is a switch, and a function NAME is the natural
     # wrong guess -- accepted as truthy, it rendered a two-argument call to
     # a one-argument reader and failed at C compile, far from this line.
@@ -2446,6 +2453,12 @@ def save(root: Path, cfg: dict) -> None:
     clashes = namespace_errors(cfg)
     if clashes:
         _refuse(clashes)
+    # gh-2926: and a derived name in CPython's namespace, for the same one.
+    from ._csym import reserved_errors
+
+    reserved = reserved_errors(cfg)
+    if reserved:
+        _refuse(reserved)
     # gh-2927: a module member is a component, so an entry naming no table
     # refers to nothing -- and every reader built a default object for it.
     ghosts = member_table_errors(cfg)

@@ -788,6 +788,12 @@ def run(root: Path, component: str, *, write: bool = True) -> str:
             + (f" (symbols `{want}_*`)." if want != component else ".")
         )
 
+    # gh-2926: no manifest declares this component, so `load` has not been
+    # asked about the names bind derives from it.
+    reserved = CSYM.reserved_errors({**INC.manifest(owner), component: {}})
+    if reserved:
+        raise Refusal.of(reserved)
+
     core_c = INC.src_path(root, component) / f"{component}_core.c"
     defaults = parse_reset_defaults(core_c)
     # The header's create() Doxygen (filtered of scaffold boilerplate) enriches
