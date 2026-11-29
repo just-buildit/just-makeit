@@ -301,6 +301,12 @@ def load(root: Path) -> dict:
     bad_flags = flag_errors(cfg)
     if bad_flags:
         _refuse(bad_flags)
+    # gh-2954: a dependency row jm cannot read must not silently ship.
+    from ._keys import row_errors
+
+    bad_rows = row_errors(cfg)
+    if bad_rows:
+        _refuse(bad_rows)
     # gh-2820: a default is C text; a TOML `true` on a bool field is
     # respelled `"true"` here, any other non-string refused, before a
     # reader calls `.strip()` on it.
@@ -7055,6 +7061,15 @@ def shipped_deps(entries) -> list:
     ['a']
     """
     return [d for d in entries if not _dep_test_only(d)]
+
+
+def test_only_deps(entries) -> list:
+    """The raw entries :func:`shipped_deps` leaves out.
+
+    >>> test_only_deps(["a", {"name": "b", "test_only": True}])
+    [{'name': 'b', 'test_only': True}]
+    """
+    return [d for d in entries if _dep_test_only(d)]
 
 
 def depends_on(cfg: dict, component: str) -> list[str]:

@@ -102,9 +102,8 @@ def module_cores(cfg: dict) -> "dict[str, tuple[str, ...]]":
         out[comp] = tuple(_for_components([comp]))
 
     for mod in C.modules(cfg):
-        data = cfg.get("module", {}).get(mod) or {}
         if C.module_kind(cfg, mod):
-            cores = C.dep_link_libs(data.get("depends_on", []))
+            cores = C.dep_link_libs(C.capsule_depends_on(cfg, mod))
         else:
             # gh-2516: a view registered here over another module's object
             # links that object's core into this `.so` as well.
