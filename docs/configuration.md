@@ -486,9 +486,12 @@ nowhere else: not the core's PUBLIC line, the extension, `lib<pkg>`, or the
 installed `.pc` and CMake config. It works on an object and on a plain
 `[module.<m>]`. A module's entry reaches the module's own C test and
 benchmark (a collocated object's are the same targets), not those of its
-other objects, which declare their own. A `kind` module has no C test, so it
-takes names only. The table takes `name`, `test_only` and `doc`; any other
-key is refused.
+other objects, which declare their own. A module with neither functions nor a
+collocated object has no C test of its own, so a `test_only` entry there
+reaches nothing and jm warns, unless the module is `no_generate`, whose build
+files are the author's. A `kind` module has no C test, so it takes names
+only. The table takes `name`, `test_only` and `doc`; any other key is
+refused.
 
 For a library that is a jm component, use `depends_on`.
 

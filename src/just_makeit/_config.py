@@ -509,6 +509,8 @@ def load(root: Path) -> dict:
     warn_unknown_keys(cfg)
     # gh-1368: a retired switch still loads; it just says it does nothing.
     warn_retired_platforms(cfg)
+    # gh-2983: a test-only link library with no C test to reach.
+    warn_unread_test_libs(cfg)
     # gh-1202: a hand-written `*_extra.c` that nothing includes. Reported from
     # here for the same reason the key walk is -- `load` is the one place every
     # command passes through, and the file is invisible to every check that
@@ -10494,6 +10496,43 @@ WINDOWS_PLATFORM_RETIRED = (
     " MinGW boilerplate that entry used to emit is gone (gh-1368). Remove"
     " the entry; `jm apply` drops the old blocks from each CMakeLists.txt."
 )
+
+
+def warn_unread_test_libs(cfg: dict) -> "list[str]":
+    """Warn, once per process, for each ``test_only`` row that links nothing,
+    and return the messages emitted (gh-2983).
+
+    A plain module's ``extra_link_libs`` reach its own C test and benchmark,
+    which its functions give it, or its collocated object's. With neither it
+    has no such target, so a ``test_only`` row -- which by definition reaches
+    nothing else -- has no effect. Advisory: the project builds either way.
+    A ``kind`` module's rows are refused (`_keys.row_errors`), and a
+    ``no_generate`` module's build files are the author's.
+    """
+    from . import _report
+
+    said = []
+    for module in modules(cfg):
+        if (
+            module_kind(cfg, module)
+            or is_no_generate_module(cfg, module)
+            or module_functions(cfg, module)
+            or collocated_object(cfg, module)
+        ):
+            continue
+        libs = test_only_libs(module_link_entries(cfg, module))
+        if not libs:
+            continue
+        text = (
+            f"[module.{module}] extra_link_libs: test_only "
+            f"{', '.join(repr(n) for n in libs)} reaches no target -- the "
+            "module has no functions and no object of its own name, so it has "
+            "no C test. Declare it on the object whose test calls it "
+            "(gh-2983)."
+        )
+        if _report.warn(text, gates=False, once=True):
+            said.append(text)
+    return said
 
 
 def warn_retired_platforms(cfg: dict) -> bool:
