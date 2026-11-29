@@ -3011,7 +3011,9 @@ def run(
         if _withdrawn:
             _provided_by = ""
             _withdrew_builtin = True
-        elif _warn:
+        # Either way: a body kept, or -- gh-1937 -- a withdrawal whose C
+        # test the author has made their own and still calls the built-in.
+        if _warn:
             _report.warn(_warn)
 
     # 1. Write C stub: either append to _core.c or write sacred binding file

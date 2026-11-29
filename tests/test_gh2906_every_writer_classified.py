@@ -92,6 +92,7 @@ WRITERS = {
     " declares (gh-2072), so there is no status_allow to read",
     "_build.py:run_generated_pytest": "not-a-write: `os.environ.copy()`",
     "_builtins.py:withdraw_overridden_builtin": _CORE,
+    "_builtins.py:_refresh_c_test": "guarded",
     "_capsule.py:materialize": _SCRATCH,
     "_ci.py:run": "guarded",
     "_composer.py:materialize": _SCRATCH,
