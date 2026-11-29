@@ -7010,9 +7010,9 @@ def init_params(cfg: dict, component: str) -> list[tuple]:
     arrives as the ``real_type`` numpy dtype, ``real_create_fn`` is called
     instead of the default ``<component>_create``.
     ``optional`` / ``create_fn`` enable optional-array dispatch: when the
-    caller supplies the array kwarg, ``create_fn`` is called instead of
-    ``<component>_create``; when omitted, ``<component>_create`` is called
-    with only the scalar params.  ``required`` (gh-266) marks a *scalar* param
+    caller passes an array with elements, ``create_fn`` is called instead of
+    ``<component>_create``; when it is omitted, ``None`` or empty (gh-2951),
+    ``<component>_create`` is called without it.  ``required`` (gh-266) marks a *scalar* param
     mandatory: it parses as a positional before the PyArg ``|`` so omitting it
     raises ``TypeError`` at the call boundary instead of passing the type's
     zero through to a constructor that returns NULL.  ``doc`` is the optional

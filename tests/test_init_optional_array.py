@@ -50,11 +50,14 @@ class TestOptionalArray2D:
         assert "PyObject *bank_obj = NULL;" in ctx["init_locals"]
 
     def test_none_check_block_present(self):
-        ctx = _ctx(self.PARAMS)
-        assert (
-            "if (bank_obj && bank_obj != Py_None)"
-            in ctx["array_args_parse_block"]
-        )
+        """gh-2951: omitted, None or empty is no array; the constructor is
+        chosen by whether one is left."""
+        from just_makeit._coerce import array_given_c
+
+        block = _ctx(self.PARAMS)["array_args_parse_block"]
+        assert f"if ({array_given_c('bank_obj')})" in block
+        assert "if (PyArray_SIZE(bank_arr) == 0)" in block
+        assert "if (bank_arr) {" in block
 
     def test_ndim_validation_present(self):
         ctx = _ctx(self.PARAMS)

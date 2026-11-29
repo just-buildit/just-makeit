@@ -382,7 +382,8 @@ def required_errors(cfg: dict) -> "list[str]":
 
 
 #: The init-param key that makes an ARRAY select a second constructor when
-#: it is supplied (gh-1004), and means nothing on any other param (gh-2697).
+#: it is passed with elements (gh-1004, gh-2951), and means nothing on any
+#: other param (gh-2697).
 OPTIONAL_KEY = "optional"
 
 
