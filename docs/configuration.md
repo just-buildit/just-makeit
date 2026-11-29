@@ -2193,7 +2193,10 @@ The `.pyi` annotates the param `object | None` (`object` under
 `required = true`, below). The `header` key injects
 `#include "path/hdr.h"` into the object's `_core.h` alongside the gh-170
 `depends_on` includes (skipped when the file doesn't exist under
-`native/inc`). jm tags the line it writes
+`native/inc`). A view's params are included the same way (gh-3001): its
+own `init_params` in the `_core.h` that declares its `create_fn` (the
+parent's, or the `create_core` object's), and its methods' params in the
+parent's. jm tags the line it writes
 `/* jm:header path/hdr.h */`; `jm remove`, `jm apply` and `jm status` never
 remove it (gh-2962), because they cannot prove nothing in your C still uses
 the header (`jm regenerate` without `--discard` can: gh-3019). Once no
@@ -2201,7 +2204,13 @@ param, view or dependency names the header, `jm status` lists the line as an
 advisory `UNLINKED INCLUDE` and `jm remove method` / `jm remove view` name it;
 delete it by hand when nothing uses the header. `jm remove object` refuses
 while a key or an `#include` that stays still names a file it would delete
-([`jm remove`](commands/extend.md)). `status_return = true` binds the C `int` status as
+([`jm remove`](commands/extend.md)). A `header` that includes the `_core.h` it would be written into
+(directly or through other headers) is not written (gh-3001): when `_core.h`
+already has the type the param names, `apply` leaves it alone; when it
+provably lacks it, `apply` refuses before writing anything, naming the include
+cycle and the fix (forward-declare the type in `_core.h`, or cut the include);
+when jm cannot tell, it writes nothing and prints the same text as a warning.
+`status_return = true` binds the C `int` status as
 `-> None`, raising `ValueError` on non-zero — the same contract as the
 `serializable` `set_state` glue. Either can name the exception per status:
 `status_errors` rows on the method, `set_state_status_errors` rows on the

@@ -3970,7 +3970,7 @@ def _sync_aggregates(
                 obj_h,
                 obj,
                 C.depends_on_raw(cfg, obj),
-                extra=C.param_headers(cfg, obj),
+                extra=C.param_header_types(cfg, obj),
                 root=root,
             ):
                 updated.append(obj_h)
@@ -4398,7 +4398,7 @@ def _refresh_component_core_h(
         root / rel,
         comp,
         C.depends_on_raw(cfg, comp),
-        extra=C.param_headers(cfg, comp),
+        extra=C.param_header_types(cfg, comp),
         root=root,
     ):
         changed = True

@@ -174,6 +174,63 @@ def _resolve_quoted_include(
     return None
 
 
+#: Every include a header names, either spelling: `-I` makes a project
+#: header reachable as `<pkg/x.h>` as well as `"pkg/x.h"`.
+_ANY_INCLUDE_RE = re.compile(
+    r'^[ \t]*#[ \t]*include[ \t]*(?:"([^"]+)"|<([^>]+)>)', re.M
+)
+
+
+class IncludeClosure(NamedTuple):
+    """What a compile of one header reads: :func:`include_closure`.
+
+    ``files`` maps each project file reached, the first one included, to
+    ``(includer, text)``: who first pulled it in (``None`` for the first)
+    and what it says. ``opaque`` is every include no project file answers
+    (``<stddef.h>``, a vendored library's header, a generated one).
+    """
+
+    files: "dict[Path, tuple[Path | None, str]]"
+    opaque: "frozenset[str]"
+
+
+def include_closure(inc_root: Path, first: Path) -> IncludeClosure:
+    """The project headers *first* reads, found as the compiler finds them.
+
+    The one include follower: a quoted include is looked for beside the
+    including file then under the ``-I`` root (*inc_root*, resolved); an
+    angle one under the root alone. Each file is read once, breadth first,
+    so the ``includer`` chain is the shortest. An unreadable *first* is an
+    empty closure.
+
+    >>> include_closure(Path("/no/inc"), Path("/no/inc/x.h")).files
+    {}
+    """
+    files: "dict[Path, tuple[Path | None, str]]" = {}
+    opaque: "set[str]" = set()
+    todo: "list[tuple[Path, Path | None]]" = [(first.resolve(), None)]
+    at = 0
+    while at < len(todo):
+        path, via = todo[at]
+        at += 1
+        if path in files:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        files[path] = (via, text)
+        for quoted, angled in _ANY_INCLUDE_RE.findall(text):
+            nxt = _resolve_quoted_include(
+                inc_root, path.parent if quoted else None, quoted or angled
+            )
+            if nxt is None:
+                opaque.add(quoted or angled)
+            else:
+                todo.append((nxt, path))
+    return IncludeClosure(files, frozenset(opaque))
+
+
 def _included_member_docs(
     inc_root: Path, text: str, origin: "Path | None" = None
 ) -> tuple[dict[str, str], dict[str, dict[str, str]], dict[str, str]]:
