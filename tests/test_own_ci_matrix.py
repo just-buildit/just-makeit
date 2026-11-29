@@ -186,7 +186,8 @@ def _test_legs(
 ) -> "list[dict]":
     """The `test` legs the planner prints: the owed ones, each holding its
     budget and split into its shards (gh-2949)."""
-    return LEGS.sharded(LEGS.budgeted(_owed(event, tested, head_ref)))
+    legs = LEGS.with_budgets(_owed(event, tested, head_ref), _declared())
+    return LEGS.sharded(LEGS.budgeted(legs))
 
 
 def _pairs(legs: "list[dict]") -> "set[tuple[str, str]]":
@@ -584,6 +585,36 @@ class TestEachLegHasOneBudget:
                     {"os": "x", "timeout": 0}):  # fmt: skip
             with pytest.raises(ValueError, match="has no budget"):
                 LEGS.budgeted([leg])
+
+    def test_a_leg_an_include_appends_gets_its_os_budget(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+    ) -> None:
+        """The pre-release `next` leg is appended by its own include, which
+        GitHub's merge rule leaves without the OS's budget entry; the
+        planner gives it the budget rather than refusing the run."""
+        decl = json.loads(str(_legs_step()["env"]["MATRIX"]))
+        decl["include"].append(
+            {"os": "ubuntu-latest", "python-version": "next",
+             "prerelease": True}
+        )  # fmt: skip
+        env = dict(_legs_step()["env"], MATRIX=json.dumps(decl))
+        for name, value in dict(env, EVENT="schedule", TESTED="").items():
+            monkeypatch.setenv(name, str(value))
+        assert LEGS.main([]) == 0
+        line = capsys.readouterr().out.splitlines()[0]
+        legs = json.loads(line[len("matrix=") :])["include"]
+        pre = [x for x in legs if x.get("prerelease")]
+        budget = [
+            i for i in decl["include"]
+            if i["os"] == "ubuntu-latest" and "timeout" in i
+        ][0]  # fmt: skip
+        assert len(pre) == budget["shards"], pre
+        assert all(x["timeout"] == budget["timeout"] for x in pre), pre
+
+    @pytest.mark.parametrize("n", [0, -1, True, "2"])
+    def test_a_shard_count_below_one_is_refused(self, n) -> None:
+        with pytest.raises(ValueError, match="a whole number from 1 up"):
+            LEGS.sharded([{"os": "x", "shards": n}])
 
     def test_the_shards_of_a_leg_partition_it(self) -> None:
         """Each owed leg is one job, or N jobs holding shards 1..N of N."""

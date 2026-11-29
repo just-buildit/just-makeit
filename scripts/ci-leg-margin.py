@@ -110,10 +110,36 @@ def verdict(
     )
 
 
+def _read(name: str) -> "int | None":
+    """*name* from the environment as a whole number above zero, or None."""
+    try:
+        value = int(os.environ.get(name, ""))
+    except ValueError:
+        return None
+    return value if value > 0 else None
+
+
 def main() -> int:
-    """Read the environment, print the verdict, exit with its code."""
-    start = int(os.environ["LEG_START"])
-    budget = int(os.environ["LEG_BUDGET"])
+    """Read the environment, print the verdict, exit with its code.
+
+    A leg with no clock or no budget fails (exit 2): the step that set
+    ``LEG_START`` did not run, or the leg has no ``timeout``, and either
+    way there is no margin to report -- a pass would be a guess.
+    """
+    start, budget = _read("LEG_START"), _read("LEG_BUDGET")
+    missing = [
+        n
+        for n, v in (("LEG_START", start), ("LEG_BUDGET", budget))
+        if v is None
+    ]
+    if start is None or budget is None:
+        print(
+            f"::error::{os.environ.get('LEG', 'this leg')}: "
+            f"{' and '.join(missing)} not set to a whole number above zero, "
+            "so its margin cannot be measured: the clock step or the leg's "
+            "`timeout` in ci.yml's `legs` MATRIX is missing (gh-2949)."
+        )
+        return 2
     code, text = verdict(
         time.time() - start, budget, os.environ.get("LEG", "this leg"), cpu()
     )

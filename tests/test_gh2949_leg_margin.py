@@ -73,13 +73,18 @@ def test_the_cpu_is_named():
     assert got.endswith(f"({os.cpu_count()} CPUs)") and got[0] != "(", got
 
 
-def _make(elapsed_min: float) -> subprocess.CompletedProcess:
+def _make(
+    elapsed_min: float, **override: "str | None"
+) -> subprocess.CompletedProcess:
     env = dict(
         os.environ,
         LEG_START=str(int(time.time() - elapsed_min * 60)),
         LEG_BUDGET="50",
         LEG="local 3.12 1/2",
     )
+    env.update(override)
+    for name in [k for k, v in env.items() if v is None]:
+        del env[name]
     return subprocess.run(
         ["make", "-s", "ci-leg-margin"],
         cwd=ROOT,
@@ -99,3 +104,23 @@ def test_the_target_fails_a_leg_past_the_margin():
     r = _make(40)
     assert r.returncode != 0, r.stdout + r.stderr
     assert r.stdout.startswith("::error::local 3.12 1/2 used 40.0"), r.stdout
+
+
+@pytest.mark.parametrize(
+    "override, names",
+    [
+        ({"LEG_START": None}, "LEG_START"),
+        ({"LEG_BUDGET": None}, "LEG_BUDGET"),
+        ({"LEG_BUDGET": ""}, "LEG_BUDGET"),
+        ({"LEG_BUDGET": "0"}, "LEG_BUDGET"),
+        ({"LEG_START": None, "LEG_BUDGET": None}, "LEG_START and LEG_BUDGET"),
+    ],
+    ids=["no-clock", "no-budget", "empty-budget", "zero-budget", "neither"],
+)
+def test_a_leg_with_no_clock_or_budget_fails_and_says_which(override, names):
+    """No margin to report is not a pass: the clock step or the leg's
+    `timeout` is missing, and the step names which."""
+    r = _make(1, **override)
+    assert r.returncode != 0, r.stdout + r.stderr
+    assert r.stdout.startswith("::error::local 3.12 1/2: "), r.stdout
+    assert f"{names} not set" in r.stdout, r.stdout

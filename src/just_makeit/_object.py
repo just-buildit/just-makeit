@@ -83,7 +83,7 @@ from ._docstring import (
 from ._context._parse import _build_ml_doc
 from ._context._destroy import PARK_FIELD
 from . import _inflight
-from ._perprocess import per_process
+from ._perprocess import Bounded, per_process
 from ._keys import truthy
 
 # When `jm apply` regenerates glue, it replays the scaffold into a throwaway
@@ -1674,9 +1674,13 @@ def _extract_c_function_bodies(
 #: `_extract_c_function_bodies`'s answers, keyed by the text itself and the
 #: flag -- never by a path or an object's identity, so a file rewritten in
 #: place is a different key (gh-2949). For one command: `run_cli` empties
-#: it between commands, and a process is one command.
+#: it between commands, and a process is one command. Bounded for a process
+#: that is not (a pytest worker calling this directly): 128 texts, each a
+#: fragment or header of tens of KB, is a few MB at most, and a command's
+#: repeated questions are about the text it has just made, which is never
+#: the one evicted.
 _FUNCTION_BODIES: "dict[tuple[str, bool], tuple[tuple[str, str], ...]]" = (
-    per_process({})
+    per_process(Bounded(128))
 )
 
 
