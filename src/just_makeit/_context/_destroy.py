@@ -65,6 +65,7 @@ import re
 
 from .. import _config as C
 from .. import _inflight
+from .._docstring import verbatim_block
 from .._gluedoc import glue_methods
 from ._diagnostics import _c_string_literal
 from ._parse import _build_ml_doc
@@ -963,6 +964,11 @@ def make_destroy_ctx(
     def _doc_for(n: str) -> tuple[str, str]:
         """``(pyi_docstring, c_string_literal)`` for teardown name *n*."""
         gm = glue_methods(Component, close_name=n, lends=lends)[n]
+        # gh-1951: a declared method naming the teardown describes it; its
+        # `doc` is the docstring, on both faces.
+        for row in methods or []:
+            if row.get("name") == n and row.get("doc") and not row.get("fn"):
+                gm = gm.with_header_block(verbatim_block(str(row["doc"])))
         return (
             "\n".join(gm.pyi_doc(raises=_raises)) + "\n",
             _build_ml_doc(gm.c_doc_lines(raises=_raises)),

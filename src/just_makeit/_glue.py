@@ -33,7 +33,11 @@ from ._docstring import class_import_line
 from . import _context as Ctx
 from . import _render as R
 from . import _stubs as S
-from ._builtins import builtin_owned_members, overridden_builtin_slots
+from ._builtins import (
+    builtin_owned_members,
+    overridden_builtin_slots,
+    unowned_slots,
+)
 from ._init import (
     _make_component_ctx,
     standalone_extra_include,
@@ -179,6 +183,11 @@ def component_ctx(
         C.resolved_methods(cfg, object_name),
         ctx,  # gh-2889
     )
+    _owned = (
+        builtin_owned_members(root, cfg, object_name, ctx)
+        if root is not None
+        else frozenset()
+    )
     ctx.update(
         Ctx.make_methods_ctx(
             object_name,
@@ -195,11 +204,7 @@ def component_ctx(
             # apply); absent -> {} -> the generic name-based stub, unchanged.
             doc_blocks=cfg.get(object_name, {}).get("_doc_blocks", {}),
             codecs=C.codecs(cfg),
-            builtin_members=(
-                builtin_owned_members(root, cfg, object_name)
-                if root is not None
-                else frozenset()
-            ),
+            builtin_members=_owned,
             enums=C.enums(cfg),  # gh-1021
             records=C.record_scope(cfg, object_name),  # gh-1405, gh-2889
             properties=C.properties(cfg, object_name),  # gh-1426
@@ -211,7 +216,7 @@ def component_ctx(
             ),
         )
     )
-    for _slot in _override_slots:
+    for _slot in unowned_slots(_override_slots, _owned):
         ctx[_slot] = ""
     # gh-1021: every [[enum]] this type indexes, emitted ONCE above the three
     # C slots that reference them (a method parameter's lookup lands in
