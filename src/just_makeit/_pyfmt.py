@@ -57,6 +57,7 @@ from ._docstring import (
     summary_docstring,
     wrap_summary,
 )
+from . import _links as LK
 
 # A `def`/`class` header, captured as (indent, head-up-to-open-bracket,
 # body, tail-after-close-bracket). Applied only to a single physical line that
@@ -846,7 +847,20 @@ def generated_py_files(root: Path) -> list[Path]:
     src = root / "src"
     if not src.is_dir():
         return []
-    return sorted([*src.rglob("*.pyi"), *src.rglob("test_*_invariants.py")])
+    return sorted(
+        [
+            *LK.rglob(
+                src,
+                "*.pyi",
+                why=LK.writes("the generated Python the formatter rewrites"),
+            ),
+            *LK.rglob(
+                src,
+                "test_*_invariants.py",
+                why=LK.writes("the generated Python the formatter rewrites"),
+            ),
+        ]
+    )
 
 
 def format_project(root: Path, cfg: dict, *, quiet: bool = False) -> None:
@@ -892,12 +906,16 @@ def format_project(root: Path, cfg: dict, *, quiet: bool = False) -> None:
     if not files:
         return
 
-    proc = subprocess.run(
-        [*command, *(str(f) for f in files)],
-        capture_output=True,
-        text=True,
-        timeout=600,
-    )
+    # gh-2947: a formatter that renames its output into place would turn a
+    # linked file into a regular one.
+    LK.refuse_outside(files)
+    with LK.keeping(files):
+        proc = subprocess.run(
+            [*command, *(str(f) for f in files)],
+            capture_output=True,
+            text=True,
+            timeout=600,
+        )
     if proc.returncode != 0:
         print(
             f"WARNING: {' '.join(command)} failed; generated Python left "

@@ -61,6 +61,7 @@ from typing import NamedTuple
 
 from . import _incpath as INC
 from . import _textio
+from . import _links as LK
 
 
 # The four states a manifest-owned file can be in. Four rather than a bool
@@ -634,7 +635,13 @@ def outdated(root: Path, replay_root: Path) -> list[str]:
     from . import _apply
 
     found: list[str] = []
-    for src in sorted(replay_root.rglob("*")):
+    for src in sorted(
+        LK.rglob(
+            replay_root,
+            "*",
+            why=LK.check("the create-only files that are behind"),
+        )
+    ):
         if not src.is_file():
             continue
         rel = src.relative_to(replay_root)
@@ -686,7 +693,13 @@ def missing_anchors(root: Path, replay_root: Path) -> list[tuple[str, str]]:
     from . import _apply
 
     found: list[tuple[str, str]] = []
-    for src in sorted(replay_root.rglob("*")):
+    for src in sorted(
+        LK.rglob(
+            replay_root,
+            "*",
+            why=LK.check("the anchors a create-only file lacks"),
+        )
+    ):
         if not src.is_file():
             continue
         rel = src.relative_to(replay_root)

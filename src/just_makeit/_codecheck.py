@@ -37,6 +37,7 @@ from pathlib import Path
 from . import _config as C
 from . import _incpath as INC
 from ._docstring import STUB_TARGET_WIDTH, TRIPLE_QUOTE, example_budget
+from . import _links as LK
 
 # Where a documented function's examples land in the generated stub. Getting
 # this wrong is not a rounding error: at indent 8 the budget is 71 and at
@@ -151,7 +152,13 @@ def scan(
     """
     sources = _example_sources(root, cfg)
     out: list[Overflow] = []
-    for stub in sorted((root / "src").rglob("*.pyi")):
+    for stub in sorted(
+        LK.rglob(
+            (root / "src"),
+            "*.pyi",
+            why=LK.check("the stubs' lines that are too wide"),
+        )
+    ):
         for raw in stub.read_text(encoding="utf-8").split("\n"):
             line = raw.rstrip()
             stripped = line.strip()
@@ -274,7 +281,13 @@ def scan_docs(
     """
     sources = _manifest_doc_sources(cfg)
     out: "list[DocOverflow]" = []
-    for stub in sorted((root / "src").rglob("*.pyi")):
+    for stub in sorted(
+        LK.rglob(
+            (root / "src"),
+            "*.pyi",
+            why=LK.check("the stubs' docstrings that are too wide"),
+        )
+    ):
         for raw in stub.read_text(encoding="utf-8").split("\n"):
             line = raw.rstrip()
             if len(line) <= width:

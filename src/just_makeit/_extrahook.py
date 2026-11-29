@@ -35,6 +35,7 @@ import re
 from pathlib import Path
 
 from . import _incpath as INC
+from . import _links as LK
 
 #: Suffixes jm treats as a hand-written hook. Both are documented as "jm never
 #: creates or modifies" files, which is what makes an unwired one a silent
@@ -80,16 +81,17 @@ def unwired_hooks(
     src = INC.src_root(root)
     if not src.is_dir():
         return []
+    why = LK.check("the hooks the binding does not include")
     found: list[tuple[Path, Path]] = []
     # gh-2459: the nested layout's component directories sit deeper; the
     # manifest in hand says where.
     for d in INC.src_dirs(root, cfg or {}):
         ext_c = d / f"{d.name}_ext.c"
-        if not ext_c.is_file():
+        if not LK.is_file(ext_c, why):
             continue
         text = ext_c.read_text(encoding="utf-8", errors="replace")
-        for hook in sorted(d.iterdir()):
-            if not hook.is_file() or not hook.name.endswith(HOOK_SUFFIXES):
+        for hook in LK.files(d, "*", why=why):
+            if not hook.name.endswith(HOOK_SUFFIXES):
                 continue
             if not _includes(text, hook.name):
                 found.append((hook.relative_to(root), ext_c.relative_to(root)))
