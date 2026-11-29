@@ -453,9 +453,56 @@ def _changed(p: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_status._apply, "run", racing)
 
 
+def _undefined(p: Path) -> None:
+    """gh-2942's: a declared method no source defines, beside a source the
+    core library compiles that jm cannot read."""
+    cmake = p / "native" / "src" / "w" / "CMakeLists.txt"
+    text = cmake.read_text(encoding="utf-8")
+    lib = re.search(r"add_library\(\s*w_core\s+OBJECT\s+[^)]*\)", text)
+    assert lib, text
+    cmake.write_text(
+        text.replace(
+            lib.group(0),
+            lib.group(0).replace(
+                "w_core.c", "w_core.c ${GENERATED_DIR}/gen.c"
+            ),
+        ),
+        encoding="utf-8",
+    )
+    from just_makeit import _config as C
+
+    cfg = C.load(p)
+    cfg["w"]["methods"] = [
+        {"name": "m2", "arg_type": "void", "return_type": "float"}
+    ]
+    C.save(p, cfg)
+    r = run_cli("apply", cwd=p)
+    assert "does not define w_m2()" in r.stderr, r.stderr
+
+
+def _family(p: Path) -> None:
+    """gh-2942's: a family header whose invocation is written twice."""
+    import test_gh1310_core_macro as F
+
+    _append(
+        p / "just-makeit.toml",
+        F.TEMPLATE.replace("<<module>>", "").replace("<<P>>", "p/"),
+    )
+    fh = p / INC_ROOT / "cvt" / "f32_to_int.h"
+    fh.parent.mkdir(parents=True, exist_ok=True)
+    fh.write_text(F.FAMILY_H, encoding="utf-8")
+    _ok(p, "apply")
+    header = F._header(p)
+    text = header.read_text(encoding="utf-8")
+    (line,) = F._invocations(text)
+    header.write_text(text.replace(line, line + "\n" + line), encoding="utf-8")
+
+
 #: The rest of the table, so every `GATES` entry has a plant.
 _PLANTS.update(
     {
+        "UNDEFINED": _undefined,
+        "FAMILY": _family,
         "SUPERSEDED": _superseded,
         "DRIFT": _drift,
         "CTOR": lambda p: _edit(

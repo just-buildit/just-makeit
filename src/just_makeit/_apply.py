@@ -3439,7 +3439,7 @@ def _refresh_family_invocation(path: Path, family: "C.CoreFamily") -> bool:
     text = path.read_text(encoding="utf-8")
     spans, problem = _family_invocations(text, family)
     if problem:
-        _report.warn(f"{path.name}{problem}", gates=True)
+        _report.warn(f"{path.name}{problem}", gates=_report.gates_on("FAMILY"))
         return False
     if spans:
         start, end = spans[0]
@@ -4594,7 +4594,8 @@ def _splice_missing_core_definitions(
         ref = _extract_c_function_bodies(temp_text, require_static=False)
         if _extra:
             _report.warn(
-                undefined_message(cfg, comp, missing, _extra), gates=True
+                undefined_message(cfg, comp, missing, _extra),
+                gates=_report.gates_on("UNDEFINED"),
             )
             continue
         # With its `/* <<IMPLEMENT: … >> */` marker, which is load-bearing

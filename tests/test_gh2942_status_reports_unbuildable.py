@@ -30,7 +30,7 @@ import pytest
 
 import test_gh1310_core_macro as F
 from _jmrun import run_cli
-from just_makeit import _config as C
+from just_makeit import _config as C, _report
 
 
 def _status(root: Path) -> "tuple[int, str, dict]":
@@ -89,6 +89,7 @@ def test_a_definition_missing_beside_unreadable_sources_gates(tmp_path):
     section = out[out.index("UNDEFINED (") :].split("\n\n")[0]
     assert "native/src/o/o_core.c: o_m2()" in section, section
     assert "${GENERATED_DIR}/gen.c" in section, section
+    assert _report.verdict("UNDEFINED") in " ".join(section.split()), section
     assert gating.get("UNDEFINED") == 1, gating
 
 
@@ -151,4 +152,5 @@ def test_a_family_invocation_jm_cannot_sync_gates(tmp_path, edit, says):
     section = out[out.index("FAMILY (") :].split("\n\n")[0]
     assert "f32_to_i16/f32_to_i16_core.h" in section, section
     assert "DECLARE_F32_TO_INT" in section and says in section, section
+    assert _report.verdict("FAMILY") in " ".join(section.split()), section
     assert gating.get("FAMILY") == 1, gating
