@@ -177,6 +177,9 @@ GATES: "dict[str, bool]" = {
     # gh-2942: a tree `apply` warns does not build, and leaves as it is.
     "UNDEFINED": False,
     "FAMILY": False,
+    # gh-2941: an enum renumbered against jm's record of what it applied.
+    # The route is `jm apply --renumber`, not an exemption.
+    "RENUMBER": False,
     "WHY": False,
     "GUARD": False,
     "CHANGED WHILE STATUS RAN": True,

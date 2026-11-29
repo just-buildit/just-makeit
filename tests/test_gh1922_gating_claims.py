@@ -498,11 +498,26 @@ def _family(p: Path) -> None:
     header.write_text(text.replace(line, line + "\n" + line), encoding="utf-8")
 
 
+def _renumber(p: Path) -> None:
+    """gh-2941's: an enum applied as `a, b`, then reordered."""
+    _append(
+        p / "just-makeit.toml",
+        '\n[[enum]]\nname = "e"\nvalues = ["a", "b"]\n',
+    )
+    _ok(p, "apply")
+    _edit(
+        p / "just-makeit.toml",
+        'values = ["a", "b"]',
+        'values = ["b", "a"]',
+    )
+
+
 #: The rest of the table, so every `GATES` entry has a plant.
 _PLANTS.update(
     {
         "UNDEFINED": _undefined,
         "FAMILY": _family,
+        "RENUMBER": _renumber,
         "SUPERSEDED": _superseded,
         "DRIFT": _drift,
         "CTOR": lambda p: _edit(
