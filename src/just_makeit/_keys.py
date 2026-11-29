@@ -1651,9 +1651,7 @@ def unknown_keys(cfg: dict) -> list:
     for entry in _entries(cfg, "enum"):
         found += _check("enum", f"[[enum]] {entry.get('name', '?')}", entry)
     for name in components(cfg):
-        section = cfg.get(name)
-        if not isinstance(section, dict):
-            continue
+        section = cfg[name]  # gh-2974: tables only
         found += _check("object", name, section)
         for entry in _entries(section, "state"):
             found += _check("state", f"{name}.{entry.get('name', '?')}", entry)

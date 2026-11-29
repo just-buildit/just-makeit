@@ -1045,8 +1045,8 @@ def run(root: Path) -> None:
     # so instances are left out and the template is named in a NOTE instead.
     templated = {
         c
-        for c in C.components(cfg)
-        if isinstance(cfg.get(c), dict) and cfg[c].get(C.TEMPLATE_ORIGIN_KEY)
+        for c in C.components(cfg)  # gh-2974: tables only
+        if cfg[c].get(C.TEMPLATE_ORIGIN_KEY)
     }
     module_owned = {obj for mod in mods for obj in C.module_objects(cfg, mod)}
     standalone = [

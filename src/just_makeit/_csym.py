@@ -770,8 +770,7 @@ def reserved_errors(cfg: dict) -> "list[str]":
         )
 
     for comp in C.components(cfg):
-        if not isinstance(cfg.get(comp), dict):
-            continue
+        # gh-2974: `components` yields tables only, so no guard here.
         st = stem(cfg, comp)
         table = _header(comp)
         bad_stem = is_reserved(st) and not (bad_prefix and st != comp)

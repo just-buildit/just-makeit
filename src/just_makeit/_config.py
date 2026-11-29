@@ -280,6 +280,13 @@ def load(root: Path) -> dict:
             with fragment_path.open("rb") as f:
                 fragment = tomllib.load(f)
             _merge_fragment(cfg, fragment, fragment_path)
+    # gh-2974: a top-level key that is neither a reserved section nor a
+    # table refers to nothing. Refused first, after the fragments merge (a
+    # fragment's root is checked too) and ahead of every reader, each of
+    # which takes a component to be a table and called `.get` on a str.
+    stray = root_key_errors(cfg)
+    if stray:
+        _refuse(stray)
     # gh-2120: every flag holds a value `_truthy` reads as meant, before
     # anything reads one -- an older jm's `streamable = "True"` read as
     # false, and `apply` dropped `stream()` and exited 0.
@@ -325,8 +332,7 @@ def load(root: Path) -> dict:
     # the instances they reach, each error naming one.
     family_errors = [
         e
-        for comp in components(cfg)
-        if isinstance(cfg[comp], dict)
+        for comp in components(cfg)  # gh-2974: tables only
         for e in core_family_errors(comp, cfg[comp])
     ]
     if family_errors:
@@ -843,8 +849,7 @@ def _consumed_fn_errors(cfg: dict) -> "list[str]":
 
     errors: list[str] = []
     for comp in components(cfg):
-        if not isinstance(cfg[comp], dict):
-            continue
+        # gh-2974: `components` yields tables only, so no guard here.
         rows = [(f"[[{comp}.methods]]", m) for m in methods(cfg, comp)]
         rows += [
             (f"[[{comp}.views]] {v.get('class_name', '?')!r} method", m)
@@ -1282,9 +1287,7 @@ def reference_errors(cfg: dict) -> "list[str]":
     registry = groups(cfg)
     known_codecs = codecs(cfg)
     for comp in components(cfg):
-        data = cfg[comp]
-        if not isinstance(data, dict):
-            continue
+        data = cfg[comp]  # gh-2974: tables only
         for i, row in enumerate(data.get("init_groups") or [], 1):
             name = row.get("group")
             if isinstance(name, str) and name in registry:
@@ -2432,6 +2435,11 @@ def save(root: Path, cfg: dict) -> None:
     live in the manifest. New objects go to `objects/<name>.toml` when
     the project uses the split layout, or to the manifest otherwise.
     A fragment file that ends up with no sections is deleted."""
+    # gh-2974: first, a top-level key that is not a table, as `load` does:
+    # every check below reads each component as a table.
+    stray = root_key_errors(cfg)
+    if stray:
+        _refuse(stray)
     # gh-910: the name gate, here because this is the one place every
     # manifest write passes through. Ahead of the `deferred_save` return so a
     # bad name is refused at the command that declares it, not hundreds of
@@ -2671,8 +2679,66 @@ def components(cfg: dict) -> list[str]:
     >>> components({"include": ["objects/*.toml"], "project": {},
     ...             "enum": [], "fir": {}})
     ['fir']
+
+    A top-level key that is not a table is not a component (gh-2974):
+    ``load_manifest`` refuses one, naming it, and a raw manifest's is left
+    out rather than handed to a reader that calls ``.get`` on it.
+
+    >>> components({"record_name": "WidgetStats", "fir": {}})
+    ['fir']
     """
-    return [k for k in cfg if k not in NOT_COMPONENTS]
+    return [
+        k
+        for k, v in cfg.items()
+        if k not in NOT_COMPONENTS and isinstance(v, dict)
+    ]
+
+
+def root_key_errors(cfg: dict) -> "list[str]":
+    """Every top-level key that is neither a reserved section nor a table
+    (gh-2974).
+
+    A manifest's root holds jm's reserved sections (``[project]``,
+    ``[module.X]``, ``[[enum]]``, ... and the ``include`` list) and one
+    table per component; nothing else. A bare ``record_name =
+    "WidgetStats"`` above the first table, or a ``[[widget]]`` array of
+    tables, belongs to no component and is no setting jm has, so it
+    declares nothing. 0.139.1 ignored one in silence; 0.140.0 handed it to
+    every reader of :func:`components`, which called ``.get`` on a str. A
+    name that refers to nothing is refused (gh-1914's rule, gh-2927's
+    shape), by `load` and by `save` alike, naming the key.
+
+    >>> root_key_errors({"project": {}, "fir": {}, "include": []})
+    []
+    >>> print(root_key_errors({"record_name": "WidgetStats"})[0])
+    top-level key 'record_name' holds a string, not a table, so it \
+declares nothing: the manifest's root holds only [project], [module.X], \
+jm's other reserved sections and one [<component>] table per component. \
+Move it into the table it belongs to, or remove it.
+    >>> print(root_key_errors({"widget": [{"a": 1}]})[0].split(":")[0])
+    top-level key 'widget' holds an array of tables, not a table, so it \
+declares nothing
+    """
+    kinds = {bool: "a boolean", int: "an integer", float: "a float"}
+    out: "list[str]" = []
+    for key, value in cfg.items():
+        if key in NOT_COMPONENTS or isinstance(value, dict):
+            continue
+        if isinstance(value, str):
+            kind = "a string"
+        elif isinstance(value, list):
+            tables = bool(value) and all(isinstance(v, dict) for v in value)
+            kind = "an array of tables" if tables else "an array"
+        else:
+            kind = kinds.get(type(value), "a date or time")
+        out.append(
+            f"top-level key '{key}' holds {kind}, not a table, so it"
+            " declares nothing: the manifest's root holds only [project],"
+            " [module.X], jm's other reserved sections and one"
+            " [<component>] table per component. Move it into the table"
+            " it belongs to, or remove it."
+        )
+    return out
 
 
 def declared_methods(cfg: dict) -> "list[tuple[str, dict]]":
@@ -2681,8 +2747,9 @@ def declared_methods(cfg: dict) -> "list[tuple[str, dict]]":
     The one walk the load-time param checks share (`_retain.errors`,
     `_context/_parse.required_errors`): two copies of it, each skipping a
     malformed entry, is the pair that drifts the day views gain a sibling.
-    Entries that are not tables -- a stray top-level scalar, a non-table
-    method or view -- are skipped here, for the key walk to name.
+    Entries that are not tables -- a non-table method or view -- are
+    skipped here, for the key walk to name; a stray top-level scalar is
+    not a component (gh-2974), and `load` refuses it.
 
     Examples
     --------
@@ -2696,9 +2763,7 @@ def declared_methods(cfg: dict) -> "list[tuple[str, dict]]":
     """
     out: "list[tuple[str, dict]]" = []
     for comp in components(cfg):
-        body = cfg[comp]
-        if not isinstance(body, dict):
-            continue
+        body = cfg[comp]  # gh-2974: tables only
         out += [
             (f"{comp}.methods", m)
             for m in body.get("methods") or []
@@ -4098,9 +4163,7 @@ parameter, so the scaffold would not compile."]
     rows_of = duplicate_row_errors
     out: "list[str]" = []
     for comp in components(cfg):
-        sec = cfg.get(comp)
-        if not isinstance(sec, dict):
-            continue
+        sec = cfg[comp]  # gh-2974: tables only
         out += rows_of(f"'{comp}' state", sec.get("state"))
         out += rows_of(f"'{comp}' init_params", sec.get("init_params"))
         # gh-2805: a record declaration (gh-1405) names its columns once for
@@ -4310,9 +4373,7 @@ def impl_key_errors(cfg: dict) -> "list[str]":
 
     out: "list[str]" = []
     for comp in components(cfg):
-        sec = cfg.get(comp)
-        if not isinstance(sec, dict):
-            continue
+        sec = cfg[comp]  # gh-2974: tables only
         who = f"object '{comp}'"
         out += both(who, sec, IMPL_PAIRS)
         opaque = [
@@ -4368,7 +4429,7 @@ def object_ref_cycles(cfg: dict) -> "list[str]":
     >>> object_ref_cycles({"a": {}, "b": {}})
     []
     """
-    comps = [c for c in components(cfg) if isinstance(cfg.get(c), dict)]
+    comps = components(cfg)  # gh-2974: tables only
     graph = {
         c: [t for t in object_ref_edges(cfg, c) if t in comps] for c in comps
     }
@@ -9311,8 +9372,7 @@ def _max_out_fn_errors(cfg: dict) -> "list[str]":
     """
     errors: list[str] = []
     for comp in components(cfg):
-        if not isinstance(cfg[comp], dict):
-            continue
+        # gh-2974: `components` yields tables only, so no guard here.
         rows = [(f"[[{comp}.methods]]", m) for m in methods(cfg, comp)]
         rows += [
             (f"[[{comp}.views]] {v.get('class_name', '?')!r} method", m)
