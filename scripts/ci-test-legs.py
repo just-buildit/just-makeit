@@ -82,7 +82,8 @@ run exactly what the workflow runs:
 Every ``test`` leg holds a budget, its ``timeout`` in minutes, and may
 declare ``shards``; both come from ``MATRIX`` as an ``include`` entry per OS
 naming no Python, which GitHub's rule merges into that OS's legs (gh-2949).
-:func:`budgeted` refuses a leg without one, since the job's
+:func:`with_budgets` gives a leg another ``include`` appended its OS's
+budget too, :func:`budgeted` refuses a leg still without one, since the job's
 ``timeout-minutes`` and its margin step (``make ci-leg-margin``) both read
 it, and :func:`sharded` splits a leg with ``shards`` N into N legs holding
 ``shard = "K/N"``, which the job hands ``make test`` as ``TEST_SHARD``. Both
@@ -427,6 +428,45 @@ def owed_named(
     return [x for x in legs if x not in on_pr]
 
 
+#: The keys an OS's budget entry in ``MATRIX`` carries (gh-2949).
+BUDGET_KEYS = ("timeout", "shards")
+
+
+def with_budgets(legs: "List[Leg]", matrix: "dict[str, Any]") -> "List[Leg]":
+    """*legs*, each given its OS's budget where it has none.
+
+    An OS's budget is an ``include`` entry naming that ``os`` and nothing but
+    :data:`BUDGET_KEYS`. GitHub's rule (:func:`expand`) merges it into the
+    OS's crossed legs only, so a leg another ``include`` appended -- the
+    pre-release ``next`` leg -- would have none; this gives every leg of the
+    OS the same budget. The planner prints the legs GitHub runs, so what
+    this sets is what the job reads. A key a leg already has is kept.
+
+    Examples
+    --------
+    >>> m = {"include": [{"os": "linux", "timeout": 50, "shards": 2}]}
+    >>> with_budgets([{"os": "linux", "python-version": "3.16"}], m)
+    [{'os': 'linux', 'python-version': '3.16', 'timeout': 50, 'shards': 2}]
+    >>> with_budgets([{"os": "mac", "timeout": 9}], m)
+    [{'os': 'mac', 'timeout': 9}]
+    """
+    budgets = [
+        inc
+        for inc in matrix.get("include", [])
+        if "os" in inc and set(inc) - {"os"} <= set(BUDGET_KEYS)
+    ]
+    out = []
+    for leg in legs:
+        leg = dict(leg)
+        for inc in budgets:
+            if inc["os"] == leg.get("os"):
+                for key in BUDGET_KEYS:
+                    if key in inc:
+                        leg.setdefault(key, inc[key])
+        out.append(leg)
+    return out
+
+
 def budgeted(legs: "List[Leg]") -> "List[Leg]":
     """*legs*, each holding its budget: a whole ``timeout`` in minutes.
 
@@ -474,10 +514,20 @@ def sharded(legs: "List[Leg]") -> "List[Leg]":
     >>> [x.get("shard") for x in sharded([{"os": "a", "shards": 2},
     ...                                   {"os": "b"}])]
     ['1/2', '2/2', None]
+    >>> sharded([{"os": "a", "shards": 0}])
+    Traceback (most recent call last):
+    ...
+    ValueError: test leg a declares shards = 0: a whole number from 1 up \
+(gh-2949)
     """
     out: "List[Leg]" = []
     for leg in legs:
-        n = int(leg.get("shards", 1))
+        n = leg.get("shards", 1)
+        if not (isinstance(n, int) and not isinstance(n, bool) and n >= 1):
+            raise ValueError(
+                f"test leg {_names([leg])} declares shards = {n!r}: a whole "
+                "number from 1 up (gh-2949)"
+            )
         out += (
             [dict(leg, shard=f"{k}/{n}") for k in range(1, n + 1)]
             if n > 1
@@ -509,8 +559,9 @@ def main(argv: "List[str] | None" = None) -> int:
     pr_os = os.environ["PR_OS"].split() if "PR_OS" in os.environ else None
     run = scope(event, tested, head_ref)
     if "MATRIX" in os.environ:
+        matrix = resolve(json.loads(os.environ["MATRIX"]), pys)
         legs = owed(
-            resolve(json.loads(os.environ["MATRIX"]), pys),
+            matrix,
             os.environ.get("TRIM", "").split(),
             os.environ.get("MIDDLE", "").split(),
             event,
@@ -518,7 +569,7 @@ def main(argv: "List[str] | None" = None) -> int:
             head_ref,
             pr_os,
         )
-        legs = sharded(budgeted(legs))
+        legs = sharded(budgeted(with_budgets(legs, matrix)))
         value = json.dumps({"include": legs}) if legs else ""
         print(f"matrix={value}")
         print(
