@@ -1747,7 +1747,7 @@ def _obj_stub(cfg: dict, obj: str, pkg: str = "", module: str = "") -> str:
     doc_lines = class_docstring_block(
         obj,
         Component,
-        state_vars,
+        class_state_vars(cfg, obj),
         no_state,
         list(ip),
         import_line,
@@ -2546,17 +2546,9 @@ def _obj_stub(cfg: dict, obj: str, pkg: str = "", module: str = "") -> str:
     # the standalone object), but this stub writer historically emitted none of
     # them — so `obj.get_gain()` was importable yet invisible to a type checker.
     # Reuse the ONE builder the standalone `.pyi` uses (state_accessor_stubs),
-    # computing the accessor set exactly as make_state_ctx does: scalars are the
-    # _CTYPE_META state vars, arrays the fixed-length ones; opaque fields (in
-    # neither set) get no accessor, matching the C.
-    _acc_scalars = [
-        (n, ct, d) for n, ct, d in state_vars if ct in T._CTYPE_META
-    ]
-    _acc_arrays: list[tuple[str, str, int]] = []
-    for n, ct, _ in state_vars:
-        _parsed = T.parse_array_type(ct)
-        if _parsed:
-            _acc_arrays.append((n, _parsed[0], _parsed[1]))
+    # over the one table make_state_ctx renders the C rows from (gh-2928);
+    # opaque fields (not in `state_vars`) get no accessor, matching the C.
+    _acc_scalars, _acc_arrays = Ctx.state_accessor_vars(state_vars)
     # gh-684: the module-aggregated stub derives accessors too, from the
     # same blocks the standalone path uses.
     _acc_pyi = Ctx.state_accessor_stubs(
@@ -3382,6 +3374,36 @@ def view_doc_blocks(
     return out
 
 
+def class_state_vars(cfg: dict, comp: str) -> list:
+    """The state fields the class docstring of *comp* may speak of.
+
+    *comp* is a component, or the synthetic id `view_overlay` renders a view
+    as. The class block of an object built from ``init_params`` uses state
+    only in its Examples, reading each field back at its declared default.
+    For a view with its own ``init_params`` that is not jm's to say: its
+    constructor is a C function jm never writes the body of, building the
+    parent's state from other arguments. So it names no state, on either
+    face -- the binding (`_object._make_view_ctx`) asks here too (gh-2928).
+
+    This is the class docstring's list only. The members, their signatures
+    and the accessors come from the struct the view shares, through
+    ``C.state_vars``.
+
+    >>> cfg = {"rc": {"state": [{"name": "g", "type": "double"}]}}
+    >>> view = {"class_name": "MRC", "create_fn": "rc_m"}
+    >>> synth, over = view_overlay(cfg, "rc", view)
+    >>> len(class_state_vars(over, synth))
+    1
+    >>> own = {**view, "init_params": [{"name": "k", "type": "int"}]}
+    >>> synth, over = view_overlay(cfg, "rc", own)
+    >>> class_state_vars(over, synth), len(C.state_vars(over, synth))
+    ([], 1)
+    """
+    if cfg.get(comp, {}).get("_own_ctor"):
+        return []
+    return C.state_vars(cfg, comp)
+
+
 def view_overlay(cfg: dict, obj: str, view: dict) -> "tuple[str, dict]":
     """The synthetic component a view is rendered as: ``(name, cfg)``.
 
@@ -3408,15 +3430,15 @@ def view_overlay(cfg: dict, obj: str, view: dict) -> "tuple[str, dict]":
     overlay = dict(cfg.get(obj, {}))
     overlay["class_name"] = view["class_name"]
     if view.get("init_params"):
-        # The view's constructor takes its own params (it shares the
-        # parent's state struct but builds it differently). _obj_stub
-        # prefers state_vars over init_params for __init__, so drop the
-        # inherited `state` here to make the view's init_params drive
-        # __init__ — matching the C _init that parses exactly them. An
-        # inheriting view (no own init_params) keeps `state` so its
-        # __init__ mirrors the parent's.
+        # The view's constructor takes its own params: it shares the
+        # parent's state struct but builds it differently. `_obj_stub` takes
+        # `__init__` from `init_params` whenever there are any, so `state`
+        # stays: the binding reads the parent's for the accessors and the
+        # per-call overrides, and dropping it here left both out of the stub
+        # (gh-2928). Only the class Examples must not read it
+        # (`class_state_vars`).
         overlay["init_params"] = view["init_params"]
-        overlay.pop("state", None)
+        overlay["_own_ctor"] = True
     # gh-504: the view's surface = parent minus excludes, with the
     # view's OWN members merged over by name (override) or appended
     # (add) — same merge as _make_view_ctx, so the .pyi matches the C.
