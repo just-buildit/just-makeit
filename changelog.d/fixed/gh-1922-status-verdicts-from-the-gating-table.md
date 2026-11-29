@@ -8,6 +8,7 @@
     (an enum reorder, an unclosed or doubled family invocation, a definition
     missing beside extra core sources); and the docs table called
     `SUPERSEDED` advisory, left `ORDER`'s cell blank and lacked several
-    headings. Each footer now says `Counted as drift:` or `Not drift:`, the
-    docs table marks what `status_allow` cannot exempt, and which findings
-    gate is unchanged.
+    headings. Footers that state a verdict now say `Counted as drift:` or
+    `Not drift:`, entries under `UNRECONCILED` and `TOKEN WITHOUT KEY` are
+    marked `~` rather than `!`, the docs table marks what `status_allow`
+    cannot exempt, and which findings gate is unchanged.
