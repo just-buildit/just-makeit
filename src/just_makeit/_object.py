@@ -4720,6 +4720,13 @@ def run(
         )
         if clashes:
             raise _report.Refusal.of(clashes)
+        # gh-2926: and a class or symbol stem in CPython's namespace.
+        CSYM.refuse_reserved(
+            {
+                **C.with_module_member(cfg, module, object_name),
+                object_name: {"class_name": class_name},
+            }
+        )
 
     # No --module -> standalone object (own .so)
     if module is None:

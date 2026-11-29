@@ -4577,6 +4577,8 @@ def _compose_fragment(root: Path, fragment_path: Path) -> Path:
     # copied into `objects/` -- by a library caller too, which has no
     # command undo to put the copy back.
     _refuse_impl_keys(merged)
+    # gh-2926: and a name in CPython's namespace, for the same reason.
+    CSYM.refuse_reserved(merged)
 
     # Collect module-routing directives and validate before side-effects.
     module_directives: list[tuple[str, str]] = []

@@ -386,6 +386,13 @@ def run(
             }
         }
     )
+    # gh-2926: likewise a function whose C name would be CPython's.
+    CSYM.refuse_reserved(
+        {
+            "project": C.load(root).get("project", {}),
+            "module": {module: {"functions": [{"name": fn_name}]}},
+        }
+    )
     # gh-1512: the same refusal as `jm method` -- a param named after a C
     # identifier the generated wrapper declares does not compile.
     require_param_names(

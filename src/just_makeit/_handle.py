@@ -145,13 +145,19 @@ def render_enum_tables(cfg: dict, module: str) -> str:
         _enums_used(cfg, module),
         C.enums(cfg),
         looked_up=[a["enum"] for a in _lookup_args(cfg, module)],
-        decoded=[
-            _decoded_enum(f)
-            for g in C.handle_getters(cfg, module)
-            for f in g.get("fields", [])
-            if _decoded_enum(f)
-        ],
+        decoded=_decoded_by_getters(cfg, module),
     )
+
+
+def _decoded_by_getters(cfg: dict, module: str) -> "list[str]":
+    """The enums some getter field decodes: the ones whose ``_name``
+    lookup the tables carry, and :func:`members` lists."""
+    return [
+        _decoded_enum(f)
+        for g in C.handle_getters(cfg, module)
+        for f in g.get("fields", [])
+        if _decoded_enum(f)
+    ]
 
 
 # ── stashed init scalars (referenced by decoded-getter exprs) ─────────────────
@@ -1125,6 +1131,13 @@ def members(
             out.append((what, property_getter(tname, n), str(n), "type"))
             if f.get("writable_fn"):
                 out.append((what, property_setter(tname, n), None, "type"))
+    # The enum tables, named for the enum (gh-2926).
+    for e, table in _enumc.table_names(
+        _enums_used(cfg, module),
+        C.enums(cfg),
+        decoded=_decoded_by_getters(cfg, module),
+    ):
+        out.append((f"enum '{e}'", table, None, "module"))
     for f in C.handle_factories(cfg, module):
         if isinstance(f, dict):
             n = f.get("name")

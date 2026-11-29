@@ -18,6 +18,7 @@ from . import _color as Color
 from . import _config as C
 from ._report import Refusal
 from . import _render as T
+from . import _csym as CSYM
 from . import _incpath as INC
 from . import _pins
 from . import _testrun
@@ -436,6 +437,16 @@ def run(
     if layout is not None:
         owner["project"]["layout"] = layout
         INC.layout(owner)
+
+    # gh-2926: a `Py` name this project, or an object or module it is born
+    # with, would derive a C name from -- refused before anything is written.
+    CSYM.refuse_reserved(
+        {
+            "project": owner["project"],
+            "module": {m: {} for m in modules or []},
+            **{o: {} for o in object_names or []},
+        }
+    )
 
     root = dest or (Path.cwd() / project)
     if root.exists() and any(root.iterdir()):

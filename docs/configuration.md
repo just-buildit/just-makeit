@@ -1721,6 +1721,10 @@ test is on the C name, so `Python` and `Pyramid` (`Py` and then a lowercase
 letter) are fine, and so is `py_gain` as a method or a state field. A name you
 write yourself (`fn`, `create_fn`, a record's struct) is not checked.
 
+The refusal ends with the key or table to change. A manifest already holding
+such a name is refused by every command, `jm remove` included, so make that
+edit by hand.
+
 #### Omitting `version` defers to `pyproject.toml`
 
 `version` is the one `[project]` key you may delete. Leave it out and jm reads

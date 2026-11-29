@@ -5255,7 +5255,25 @@ def members(
         for c in ("Object", "Type", "_dealloc", "_iter", "_next"):
             fn(it, "the stream iterator type", f"{it}{c}", None)
 
+    # The enum tables, named for the enum (gh-2926).
+    for e, table in _enumc.table_names(
+        _enums_used(cfg, module),
+        C.enums(cfg),
+        decoded=_decoded_enums(cfg, module),
+    ):
+        fn("the module", f"enum '{e}'", table, None)
+
+    # The helpers over the backing's segment structs, named for `backing`.
+    backing = C.capsule_backing(cfg, module)
+    for c in (
+        f"_build_{backing}_segments",
+        f"_free_{backing}_segments",
+        f"_{backing}_segments_to_list",
+    ):
+        fn("the module", "the segment conversion", c, None)
+
     # The composer type.
+    fn(cname, "the resolved-spec helper", f"_{cname}_resolved", None)
     own(cname, "getset", "the getset table")
     own(cname, "methods", "the method table")
     fn(cname, "the generated tp_init", f"{cname}_init", None)
@@ -5271,6 +5289,15 @@ def members(
         method(cname, "stream")
     if truthy(C.composer_stream(cfg, module).get("to_dict")):
         method(cname, "to_dict")
+        for c in ("obj_to_dict", "seg_keys", "src_keys"):
+            what = "the to_dict() helper"
+            fn(cname, what, f"_{cname}_{c}", None)
+    jtbl = cfg.get("module", {}).get(module, {}).get("json", {})
+    if C.composer_json(cfg, module) and not jtbl.get("to_json_fn"):
+        # The reader jm generates, absent when the project's is delegated to.
+        what = "the JSON reader"
+        fn("the module", what, f"_{backing}_from_root", None)
+        fn(cname, what, f"_{cname}_wrap_state", None)
     if C.composer_json(cfg, module):
         for name in ("from_json", "from_file", "to_json"):
             method(cname, name)
@@ -5315,6 +5342,18 @@ def members(
             shared_attach = True
     if shared_attach:
         fn(stname, "the shared bytes coercer", "_attach_bytes", None)
+    # One host coercer per function the fields name (gh-1736).
+    for c in dict.fromkeys(
+        f.get("coerce_str_fn")
+        for f in src.get("fields") or []
+        if isinstance(f, dict)
+    ):
+        if c:
+            what = f"coerce_str_fn '{c}'"
+            fn("the module", what, host_coercer(c), None)
+    if oo.get("discriminant") and oo.get("factories"):
+        what = "the shared factory body"
+        fn(stname, what, f"_{stname}_factory", None)
     prop(stname, "fs", "the generated fs")
     stored = {f.get("name") for f in src.get("fields") or []}
     for c in src.get("computed") or []:
@@ -5360,6 +5399,7 @@ def members(
                 fn(stname, what, wrapper, f"{name}_max_out")
 
     # The segment type.
+    fn(gname, "the sources reader", f"_{gname}_sources_c", None)
     fn(gname, "the generated tp_init", f"{gname}_init", None)
     fn(gname, "the generated tp_new", f"{gname}_new", None)
     fn(gname, "the generated tp_dealloc", f"{gname}_dealloc", None)
