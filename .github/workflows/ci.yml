@@ -227,18 +227,24 @@ jobs:
           # ubuntu-latest 26-40 min on an EPYC 9V45/9V74, 41-51 on a 7763;
           # macOS 45-55 on a 3-core runner, 21 on a 5-core one; arm
           # (Neoverse-N2) 23-31. The CPU a runner draws is the variance, so
-          # the slow two are split in 2 by test file (tests/_shard.py, a
-          # 51/49 split of that run's worker-seconds), and every budget
-          # holds the slowest measured leg under 60% of it, so the margin
-          # step's 75% trips on growth, not on a slow draw.
+          # the slow two are split by test file (tests/_shard.py), and
+          # every budget holds the slowest measured leg under 60% of it,
+          # so the margin step's 75% trips on growth, not on a slow draw:
+          # one runner label draws a host 1.3x slower across every file
+          # (run 46266555784: macOS 3.12 shard 2/2 at 69% in 2 on a 3-CPU
+          # M1, the same shard at 46-55% beside it), so macOS is split in
+          # 3. The verb_gate_full leg runs gh-2057's whole matrix and was
+          # at 58% in 2 there (a Xeon 8370C), so its own entry, after its
+          # OS's (a later include overrides), splits it in 3.
           MATRIX: >-
             {"os": ["ubuntu-latest", "macos-latest", "ubuntu-24.04-arm"],
             "exclude": [{"os": "macos-latest", "python-version": "3.9"}],
-            "include": [{"os": "ubuntu-latest", "python-version": "middle",
-            "verb_gate_full": true},
+            "include": [
             {"os": "ubuntu-latest", "shards": 2, "timeout": 50},
-            {"os": "macos-latest", "shards": 2, "timeout": 50},
-            {"os": "ubuntu-24.04-arm", "timeout": 55}]}
+            {"os": "macos-latest", "shards": 3, "timeout": 50},
+            {"os": "ubuntu-24.04-arm", "timeout": 55},
+            {"os": "ubuntu-latest", "python-version": "middle",
+            "verb_gate_full": true, "shards": 3}]}
           LEGS_EXAMPLES: >-
             {"include": [
             {"os": "ubuntu-latest", "python-version": "middle", "shrink": true},
