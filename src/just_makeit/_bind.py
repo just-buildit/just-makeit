@@ -607,7 +607,10 @@ def _build_ctx(
         ctx.get("py_create_args", ""),
     )
     _doc_kw = dict(
-        doc_blocks=doc_blocks, csym=ctx["csym"], readback_vars=state_vars
+        doc_blocks=doc_blocks,
+        csym=ctx["csym"],
+        readback_vars=state_vars,
+        ctor_names=ctx["ctor_names"],
     )
     ctx["class_docstring"] = S.class_docstring_block(
         *_doc_args, custom_reset=authors_reset, **_doc_kw

@@ -151,6 +151,7 @@ class TestDocstringTransplantFollowsCreateFn:
             create_fn="acq_create_continuous",
             csym="acq",
             readback_vars=[],
+            ctor_names=["carrier"],
         )
         assert "continuous-mode acquisition engine" in doc
 
@@ -168,6 +169,7 @@ class TestDocstringTransplantFollowsCreateFn:
             doc_blocks={},
             csym="acq",
             readback_vars=[],
+            ctor_names=["carrier"],
         )
         assert "Acq type." in doc or "Acq component" in doc
 

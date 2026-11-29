@@ -37,9 +37,11 @@ Give `<pkg>_gain_create` a real `@brief`:
 ```
 
 Run `just-makeit apply` (or any mutating command) and the `@brief` becomes the
-class summary. The `Parameters` section documents the constructor — for an
-object built from `[[<obj>.init_params]]` each `@param` description flows
-through; a plain `--state` object documents its state fields generically. The
+class summary. The `Parameters` section lists exactly the arguments the
+constructor takes, in its order (gh-2992), so an array or `no_ctor` state
+field is not among them. For an object built from `[[<obj>.init_params]]`
+each `@param` description flows through; a plain `--state` object documents
+its state fields generically. The
 `Examples` block is **synthesized by jm** (a construction call plus getter
 read-backs and a reset round-trip) and runs as a doctest out of the box:
 
