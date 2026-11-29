@@ -35,6 +35,8 @@ distinctions between them are all load-bearing:
 
 from __future__ import annotations
 
+import re
+
 from . import _textio
 from ._keys import truthy
 from . import _incpath as INC
@@ -187,6 +189,41 @@ def is_builtin_symbol(component: str, c_fn: str, builtins: "frozenset[str]"):
     return c_fn[len(prefix) :] in builtins
 
 
+def _c_test_slots() -> "tuple[str, ...]":
+    """Every slot of the C smoke test template, read off the template.
+
+    Registration-free: a slot added to ``component_test.c`` tomorrow is
+    asked the same question as the four there today.
+
+    >>> "reset_test_c" in _c_test_slots()
+    True
+    """
+    from . import _render as R
+
+    return tuple(
+        dict.fromkeys(re.findall(r"/\*<<(\w+)>>\*/", R.COMPONENT_TEST_C))
+    )
+
+
+def builtin_test_calls(name: str, ctx: dict) -> "list[str]":
+    """The C smoke test's slots that call built-in *name* (gh-1937).
+
+    A declared method that replaces a built-in (`overridden_builtin_slots`)
+    gives its symbol a different signature, so a scaffolded call at the
+    built-in's arity no longer compiles: ``test_<obj>_core.c`` called
+    ``<obj>_reset(obj)`` after ``reset(start)`` took the symbol. A slot
+    whose rendered text calls the symbol calls nothing instead -- the
+    declared method's own stub is the author's to exercise. Read off the
+    render, for every built-in `_OVERRIDE_SLOTS` lets a method replace.
+    """
+    sym = re.escape(f"{ctx.get('csym', '')}_{name}")
+    return [
+        s
+        for s in _c_test_slots()
+        if re.search(rf"\b{sym}\s*\(", ctx.get(s) or "")
+    ]
+
+
 def overridden_builtin_slots(
     component: str, declared_methods: "list[dict] | None", ctx: dict
 ) -> "list[str]":
@@ -255,6 +292,9 @@ def overridden_builtin_slots(
         if _normalize_decl(proto) == _normalize_decl(builtin):
             continue
         out.extend(slots)
+        # gh-1937: and the C smoke test's calls of it, at the built-in's
+        # arity, which the replacing signature no longer accepts.
+        out.extend(builtin_test_calls(m["name"], ctx))
     return out
 
 
@@ -325,7 +365,8 @@ def withdraw_overridden_builtin(
         return False, ""
     text = core_c.read_text(encoding="utf-8")
     body = "".join(ctx.get(s, "") for s in slots)
-    if not body or body not in text:
+    found = _scaffold_body(text, body)
+    if not found:
         return False, (
             f"{core_c.relative_to(root)} still defines "
             f"{_derived_symbol(cfg, component, method)}(),"
@@ -336,9 +377,102 @@ def withdraw_overridden_builtin(
             f"\n  Move the body into the new signature by hand."
             f" {_regenerate.rebuild_route(cfg, component)}"
         )
-    _textio.write_text(core_c, text.replace(body, "", 1))
+    _textio.write_text(core_c, text.replace(found, "", 1))
     print(f"  update  {core_c}  (withdrew the built-in {name}())")
-    return True, ""
+    return True, _refresh_c_test(root, cfg, component, name, ctx)
+
+
+#: A line that only silences an unused-parameter warning: ``(void)state;``.
+#: jm adds them to scaffolds over time (gh-1857), so they say nothing about
+#: whether a body is still jm's.
+_SUPPRESSION_RE = re.compile(r"^[ \t]*\(void\)\w+;[ \t]*\n", re.M)
+
+
+def _scaffold_body(text: str, body: str) -> str:
+    r"""The text in *text* that is built-in *body* as some jm rendered it,
+    or ``""`` (gh-1937).
+
+    *body* is today's render. A ``_core.c`` scaffolded by an earlier jm
+    holds the same body with or without the ``(void)<param>;`` lines later
+    releases added (gh-1857's ``(void)state;``), so the comparison sets
+    those lines aside: the function of the same name in *text* is returned
+    when it equals *body* but for them and its surrounding whitespace. Anything else in it is the
+    author's, and nothing is returned.
+
+    >>> new = "void\nf(int *s)\n{\n    /* TODO */\n    (void)s;\n}\n"
+    >>> old = "void\nf(int *s)\n{\n    /* TODO */\n}\n"
+    >>> print(_scaffold_body("x;\n" + old, new))
+    void
+    f(int *s)
+    {
+        /* TODO */
+    }
+    >>> _scaffold_body("void\nf(int *s)\n{\n    s[0] = 1;\n}\n", new)
+    ''
+    """
+    if not body:
+        return ""
+    if text.count(body) == 1:
+        return body
+    from ._object import _extract_c_function_bodies
+
+    want = _SUPPRESSION_RE.sub("", body).strip()
+    for fn in _extract_c_function_bodies(body, require_static=False):
+        have = _extract_c_function_bodies(text, require_static=False).get(fn)
+        if (
+            have
+            and text.count(have) == 1
+            and _SUPPRESSION_RE.sub("", have).strip() == want
+        ):
+            return have
+        return ""
+    return ""
+
+
+def _refresh_c_test(root, cfg, component: str, name: str, ctx: dict) -> str:
+    """Take the withdrawn built-in's calls out of the C smoke test.
+
+    ``test_<obj>_core.c`` is the author's once they grow it (`_createonly`),
+    so it is rewritten only while it is still exactly jm's scaffold -- the
+    render of *ctx*, the object as it stood -- and then to the same render
+    with the built-in's calls blanked (`builtin_test_calls`). An author's
+    test that still calls it gets a warning naming the call, since it no
+    longer compiles against the declared signature. Returns that warning,
+    or ``""``.
+    """
+    from . import _render as R
+
+    calls = builtin_test_calls(name, ctx)
+    path = INC.native_path(root, "test", component, cfg)
+    if not calls or not path.is_file():
+        return ""
+    text = path.read_text(encoding="utf-8")
+    from . import _config as C
+
+    if text == R.render_component_test_c(ctx):
+        # gh-2116 / gh-2906: the one write guard -- a `no_generate` module,
+        # or a file `status_allow` names, keeps it.
+        if not C.may_write_module_file(
+            cfg, C.component_module(cfg, component), root, path
+        ):
+            from ._object import kept
+
+            kept(path)
+            return ""
+        _textio.write_text(
+            path,
+            R.render_component_test_c({**ctx, **dict.fromkeys(calls, "")}),
+        )
+        print(f"  update  {path}  (dropped its call of the built-in {name}())")
+        return ""
+    sym = f"{ctx.get('csym', '')}_{name}"
+    if re.search(rf"\b{re.escape(sym)}\s*\(", text):
+        return (
+            f"{path.relative_to(root)} calls {sym}() with the built-in's"
+            f" arguments, and the declared method '{name}' has a different"
+            " signature: update the call, or the C test will not compile."
+        )
+    return ""
 
 
 def absorbable_members(cfg, component: str) -> "frozenset[str]":
