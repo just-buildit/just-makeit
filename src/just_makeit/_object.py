@@ -3517,6 +3517,7 @@ def _fragment_in_place(
     fb: str,
     drop_members: "frozenset[str]",
     released_conditions: "frozenset[str]",
+    held: bool = False,
 ) -> str:
     """A member verb's update of a kept fragment, made in place (gh-2918).
 
@@ -3555,6 +3556,8 @@ def _fragment_in_place(
         The members this command removed from the manifest.
     released_conditions : frozenset of str
         The warning conditions this command released (gh-2827).
+    held : bool, optional
+        jm may not write the fragment (`status_allow`).
 
     Returns
     -------
@@ -3597,6 +3600,7 @@ def _fragment_in_place(
         reference,
         fb,
         released_conditions=released_conditions,
+        held=held,
     )
 
 
@@ -3688,14 +3692,6 @@ def _regenerate_module_now(
     ext_dir = INC.src_path(root, cname, cfg)
     ext_c_path = ext_dir / f"{cname}_ext.c"
 
-    # gh-2948: a hook jm cannot rewrite, spelling a name this render no
-    # longer has, is refused before anything is written.
-    unit = module_enum_c(comp_ctxs)
-    if C.may_write_module_file(cfg, module):
-        _refused = _enumc.hook_errors(root, cfg, ext_dir, unit)
-        if _refused:
-            C._refuse(_refused)
-
     # Load migration source once: existing monolith bodies (used as fallback
     # when a fragment file does not yet exist).
     monolith_bodies: dict[str, str] = {}
@@ -3708,6 +3704,25 @@ def _regenerate_module_now(
             # gh-2948: its bodies land beside the new tables, so they
             # follow the rename first, as a kept fragment's do.
             raw, _ = _enumc.migrate(raw, module_enum_c(comp_ctxs))
+            # ...and are refused, or settled, as a kept fragment's are. A
+            # `generated` object's are rendered afresh below.
+            from . import _docsync as _kept
+
+            _unit = module_enum_c(
+                [
+                    c
+                    for c in comp_ctxs
+                    if c.get("fragment_kind") != C.FRAGMENT_GENERATED
+                ]
+            )
+            _blocked = _kept.enum_blockers(raw, _unit)
+            if _blocked:
+                _rel = ext_c_path.relative_to(root).as_posix()
+                C._refuse(
+                    [f"{_rel}: {_b}" for _b in _blocked]
+                    + [_kept.ENUM_KEPT_FIX]
+                )
+            raw = _kept.refresh_enum_tables(raw, _unit)[0]
             monolith_bodies = _extract_c_function_bodies(raw)
 
     _fallback: "dict[str, dict] | None" = None
@@ -3725,10 +3740,14 @@ def _regenerate_module_now(
             else None
         )
         if existing_frag is not None:
-            # gh-2948: the kept file's enum names follow the render, before
-            # anything reads it -- one jm cannot parse included, since the
-            # aggregator below publishes its tables by name.
-            renamed, _names = _enumc.migrate(existing_frag, unit)
+            # gh-2948: the kept file's enum names follow the render before
+            # anything reads it. One jm cannot parse included, since the
+            # aggregator publishes its tables by name; and a `generated`
+            # one, whose older lookups would otherwise be carried over as
+            # hand-added functions.
+            renamed, _names = _enumc.migrate(
+                existing_frag, module_enum_c(comp_ctxs)
+            )
             if _names and C.may_write_module_file(
                 cfg, module, root, frag_path
             ):
@@ -3782,6 +3801,7 @@ def _regenerate_module_now(
                 R.render_module_ext_fragment(_fallback[comp]),
                 drop_members,
                 released_conditions,
+                held=not C.may_write_module_file(cfg, module, root, frag_path),
             )
             _put(frag_path, frag, "update")
             continue
@@ -3797,6 +3817,24 @@ def _regenerate_module_now(
             _force += tuple(
                 f"{ctx['ComponentW']}_{m}" for m in _reglued_members(cfg, ctx)
             )
+            # gh-2948: nor, in a `generated` fragment, any function naming
+            # an enum. It is what `apply` renders, and an old body (jm's own
+            # lookups among them) reads the new tables with old bounds. A
+            # monolith's bodies are the author's, and were settled above.
+            if ctx.get("fragment_kind") == C.FRAGMENT_GENERATED:
+                from . import _docsync as _ds
+
+                _tables = _enumc.jm_tables(
+                    _ds._file_scope_decls(existing_frag or ""),
+                    _ds._file_scope_decls(frag),
+                )
+                _force += tuple(
+                    fn
+                    for fn, body in preserved.items()
+                    if fn.startswith("_enum")
+                    or _enumc.tables_used(body, _tables)
+                    or "_enum_index" in body
+                )
             frag = _restore_c_function_bodies(
                 frag, preserved, force_regen=_force
             )

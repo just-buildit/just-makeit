@@ -79,6 +79,9 @@ _NOT_PER_PROCESS = {
         "jm's installed metadata: the same in every process, and a fresh "
         "read cost ~0.6 s on 3.9 (#2633)"
     ),
+    ("_docsync", "_enum_blocks"): (
+        "read off jm's own emitters: the same in every process"
+    ),
     ("_createonly", "_compile"): (
         "a pure function of its arguments: a cold cache answers the same"
     ),
