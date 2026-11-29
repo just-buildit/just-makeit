@@ -13,7 +13,8 @@ compiled extension. A view reads nothing back; its parent still does.
 
 An object whose manifest supplies ``create_impl`` is the same case: jm does
 not write that body, so neither its Examples nor its generated C and Python
-tests say what a field holds after construction.
+tests say what a field holds after construction. ``jm object --impl
+create::`` records the body it lifts as that key, so it is the same case.
 """
 
 from __future__ import annotations
@@ -50,9 +51,22 @@ VIEWS = {
     ),
 }
 PARENTS = {"Rc": "m", "Ip": "m"}
-#: {class: module} of the objects whose constructor body the manifest
-#: supplies, inline and from a file; "" is a standalone object.
-SUPPLIED = {"Cm": "m", "Cs": ""}
+#: {class: module} of the objects whose constructor body is supplied: by the
+#: manifest, inline and from a file, or lifted by ``--impl create::``. "" is
+#: a standalone object.
+SUPPLIED = {"Cm": "m", "Cs": "", "Lm": "m", "Ls": ""}
+#: The ones ``jm object --impl create::`` makes.
+LIFTED = {n: m for n, m in SUPPLIED.items() if n.startswith("L")}
+
+#: What ``--impl`` lifts: a string literal holding what TOML must escape, and
+#: a name ``--replace`` changes.
+_LIFTED_C = r"""
+void body(void)
+{
+    if ("a\n\"\"\""[0] == 'a')
+        obj->gain = gain * SCALE;
+}
+"""
 
 _CREATE_IMPL = """\
 [cm]
@@ -120,6 +134,25 @@ def _run(cmd: "list[str]", cwd: Path) -> str:
     return r.stdout
 
 
+def _lift(root: Path, source: Path, name: str, module: str):
+    """``jm object NAME --impl create::SOURCE::body``."""
+    return run_cli(
+        "object", name, *(("--module", module) if module else ()),
+        "--arg-type", "float", "--return-type", "float",
+        "--state", "gain:double:1.0",
+        "--impl", f"create::{source}::body", "--replace", "SCALE::3.0",
+        cwd=root,
+    )  # fmt: skip
+
+
+def _create_body(root: Path, comp: str) -> str:
+    """The body of *comp*'s constructor in its ``_core.c``."""
+    text = (root / f"native/src/{comp}/{comp}_core.c").read_text("utf-8")
+    _, found, tail = text.partition(f"\npp_{comp}_create(")
+    assert found, text
+    return tail.partition("\n}\n")[0]
+
+
 @pytest.fixture(scope="module")
 def project(tmp_path_factory) -> Path:
     """Parents and views, each view's constructor written by hand."""
@@ -168,6 +201,15 @@ def project(tmp_path_factory) -> Path:
     )
     write_text(base / "supplied.toml", _CREATE_IMPL)
     _jm("apply", str(base / "supplied.toml"), cwd=root)
+    write_text(base / "lifted.c", _LIFTED_C)
+    after = {}
+    for name, module in LIFTED.items():
+        r = _lift(root, base / "lifted.c", name.lower(), module)
+        assert r.returncode == 0, r.stdout + r.stderr
+        # Right after the creation, before anything else re-renders.
+        r = run_cli("status", "--check", cwd=root)
+        after[name] = [r.returncode, r.stdout + r.stderr]
+    write_text(base / "status-after.json", json.dumps(after))
     # A member verb re-renders the object's tests from the manifest.
     _jm("method", "cm", "extra", "--module", "m", cwd=root)
     _jm("method", "cs", "extra", cwd=root)
@@ -211,8 +253,10 @@ def test_every_class_example_holds(faces, name, face):
 @pytest.mark.parametrize("name", [*VIEWS, *SUPPLIED])
 def test_nothing_is_read_back(faces, name, face):
     got = faces[f"{name}.{face}"]
-    # Armed: the construction demo is still there to be run.
-    assert any(f"obj = {name}(" in line for line in got["lines"]), got
+    # Armed: the construction demo is still there to be run. A lifted
+    # object declares no `doc`, so its `tp_doc` carries no block at all.
+    if face == "pyi" or name not in LIFTED:
+        assert any(f"obj = {name}(" in line for line in got["lines"]), got
     assert not [x for x in got["lines"] if ".get_" in x], got["doc"]
     assert "Reset restores defaults" not in got["doc"]
 
@@ -254,6 +298,48 @@ def test_the_generated_tests_pass_over_a_supplied_body(project, faces, name):
         timeout=600,
     )
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("name", LIFTED)
+def test_status_is_clean_right_after_a_lift(project: Path, name: str) -> None:
+    after = json.loads(
+        (project.parent / "status-after.json").read_text("utf-8")
+    )
+    code, said = after[name]
+    assert code == 0, said
+
+
+@pytest.mark.parametrize("name", LIFTED)
+def test_the_recorded_body_replays_as_it_was_lifted(
+    project: Path, tmp_path: Path, name: str
+) -> None:
+    """``apply`` writes the lifted constructor again, byte for byte."""
+    root = tmp_path / "pp"
+    shutil.copytree(project, root, ignore=shutil.ignore_patterns("build"))
+    comp = name.lower()
+    lifted = _create_body(root, comp)
+    assert "obj->gain = gain * 3.0;" in lifted, lifted
+    (root / f"native/src/{comp}/{comp}_core.c").unlink()
+    _jm("apply", cwd=root)
+    assert _create_body(root, comp) == lifted
+
+
+@pytest.mark.parametrize(
+    "source, why",
+    [
+        ("void body(void)\n{\n}\n", "an empty body"),
+        ('void body(void)\n{\n    puts("{component}");\n}\n', "placeholder"),
+    ],
+)
+def test_a_body_that_would_not_replay_is_refused(
+    project: Path, tmp_path: Path, source: str, why: str
+) -> None:
+    root = tmp_path / "pp"
+    shutil.copytree(project, root, ignore=shutil.ignore_patterns("build"))
+    write_text(tmp_path / "no.c", source)
+    r = _lift(root, tmp_path / "no.c", "no", "")
+    assert r.returncode != 0 and why in r.stderr, r.stdout + r.stderr
+    assert not (root / "native/src/no").exists()
 
 
 def test_status_is_clean(project: Path) -> None:

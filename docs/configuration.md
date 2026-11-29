@@ -13,21 +13,22 @@ ______________________________________________________________________
 
 ## What is stored
 
-| Category                                                          | Stored in TOML                                    |
-| ----------------------------------------------------------------- | ------------------------------------------------- |
-| Project name and version                                          | Yes                                               |
-| Build system (`--build-system`)                                   | Yes                                               |
-| Performance annotations (`--perf`)                                | Yes                                               |
-| Test runner (`--pytest`, `--pytest-benchmark`)                    | Yes                                               |
-| Objects and their state variables                                 | Yes                                               |
-| `arg-type`, `return-type`, `--mutable`, `--no-state`, `--no-step` | Yes                                               |
-| Constructor parameters (`--init-param`)                           | Yes                                               |
-| Extra methods, properties, module-level functions                 | Yes                                               |
-| Module subpackage structure                                       | Yes                                               |
-| `--impl` / `--replace` lifted code                                | No — spliced into the source once, never recorded |
+| Category                                                          | Stored in TOML                                     |
+| ----------------------------------------------------------------- | -------------------------------------------------- |
+| Project name and version                                          | Yes                                                |
+| Build system (`--build-system`)                                   | Yes                                                |
+| Performance annotations (`--perf`)                                | Yes                                                |
+| Test runner (`--pytest`, `--pytest-benchmark`)                    | Yes                                                |
+| Objects and their state variables                                 | Yes                                                |
+| `arg-type`, `return-type`, `--mutable`, `--no-state`, `--no-step` | Yes                                                |
+| Constructor parameters (`--init-param`)                           | Yes                                                |
+| Extra methods, properties, module-level functions                 | Yes                                                |
+| Module subpackage structure                                       | Yes                                                |
+| `--impl` / `--replace` lifted code                                | Only `jm object --impl create::`, as `create_impl` |
 
 A lifted `--impl` body is spliced into the sacred source once and is **not**
-written to the manifest. To make a body re-stampable by `jm apply` /
+written to the manifest, except the `create::` slot, recorded as `create_impl`
+(gh-2959). To make another body re-stampable by `jm apply` /
 `jm regenerate`, declare it there yourself: `impl` or `impl_file`,
 `create_impl`, `reset_impl`, `destroy_impl` (each with a `_file` form), and
 `replace` — see [lifecycle impl bodies](#component-lifecycle-impl-bodies).
@@ -901,7 +902,7 @@ still succeeds, and *neither* tree is formatted, so they still compare equal.
 | `destroy`                                | (manifest only)                                   | ✅ (gh-541)  | `[<obj>.destroy]`: the destructor's name, aliases, return and error — see [declarative scaffolding](declarative-scaffolding.md).                                                                                                                                                                                                                        |
 | `extra_methods`                          | (manifest only)                                   | ✅ (gh-1997) | Rows for methods whose CPython function you write in the object's `_extra.c` — see [below](#componentextra_methods-entries).                                                                                                                                                                                                                            |
 | `module`                                 | (manifest only)                                   | ✅           | In a fragment passed to `jm apply <fragment>`, the module the object joins.                                                                                                                                                                                                                                                                             |
-| `impl`, `create_impl`, …                 | (manifest only)                                   | ✅           | Lifecycle bodies `jm apply` re-stamps — see [below](#component-lifecycle-impl-bodies).                                                                                                                                                                                                                                                                  |
+| `impl`, `create_impl`, …                 | `--impl create::` (`create_impl` only)            | ✅           | Lifecycle bodies `jm apply` re-stamps — see [below](#component-lifecycle-impl-bodies).                                                                                                                                                                                                                                                                  |
 | `depends_on`                             | (manifest only)                                   | ✅           | Objects this one calls into: names, or `{ name, link = true }` / `{ name, test_only = true }` tables — see [`depends_on`](#depends_on-link-and-include-a-dependency). Never set automatically.                                                                                                                                                          |
 | `extra_link_libs`                        | (component scope: TOML only)                      | 🟡           | Per-module is `jm module --extra-link-libs`; per-component still TOML-only (rare case).                                                                                                                                                                                                                                                                 |
 | `extra_include_dirs`                     | `jm object --extra-include-dirs DIR` (repeatable) | ✅ (0.13.23) |                                                                                                                                                                                                                                                                                                                                                         |
@@ -1464,15 +1465,15 @@ struct. `jm script` names the rows in a NOTE, since no flag spells them.
 
 ### `[<component>]` lifecycle impl bodies
 
-| TOML field                                     | CLI flag        | Status       |
-| ---------------------------------------------- | --------------- | ------------ |
-| `impl = "..."` (step body)                     | (manifest only) | ✅           |
-| `impl_file = "path::funcname"` / `"path::N:M"` | (manifest only) | ✅ (0.14)    |
-| `create_impl = "..."` / `create_impl_file`     | (manifest only) | ✅ (0.13.23) |
-| `reset_impl = "..."` / `reset_impl_file`       | (manifest only) | ✅ (0.13.23) |
-| `destroy_impl = "..."` / `destroy_impl_file`   | (manifest only) | ✅ (0.13.23) |
-| `replace = { "old" = "new" }`                  | (manifest only) | ✅           |
-| `init_post_parse = "..."`                      | (TOML only)     | 🟡           |
+| TOML field                                     | CLI flag                    | Status       |
+| ---------------------------------------------- | --------------------------- | ------------ |
+| `impl = "..."` (step body)                     | (manifest only)             | ✅           |
+| `impl_file = "path::funcname"` / `"path::N:M"` | (manifest only)             | ✅ (0.14)    |
+| `create_impl = "..."` / `create_impl_file`     | `jm object --impl create::` | ✅ (0.13.23) |
+| `reset_impl = "..."` / `reset_impl_file`       | (manifest only)             | ✅ (0.13.23) |
+| `destroy_impl = "..."` / `destroy_impl_file`   | (manifest only)             | ✅ (0.13.23) |
+| `replace = { "old" = "new" }`                  | (manifest only)             | ✅           |
+| `init_post_parse = "..."`                      | (TOML only)                 | 🟡           |
 
 `jm apply` and `jm regenerate` re-stamp these bodies from the manifest. Each
 `_impl` and its `_impl_file` are mutually exclusive, and `replace` applies to
@@ -1483,12 +1484,19 @@ construction, so the class Examples read no state back and the generated
 accessor tests assert no initial value (gh-2959).
 
 `jm object --impl` is a different thing: a one-shot lift at scaffold time that
-splices a body into the generated source and records nothing in the manifest
-(`--impl file::funcname`, `--impl create::file::funcname` and the other slot
-prefixes, `--replace old::new`). Its `--impl file::N:M` form lifts source
-lines `N..M` (inclusive, 1-based) instead of a named function body; it
-composes with the slot prefixes (`create::file::N:M`) and out-of-bounds
-ranges error cleanly.
+splices a body into the generated source (`--impl file::funcname`,
+`--impl create::file::funcname` and the other slot prefixes,
+`--replace old::new`). Its `--impl file::N:M` form lifts source lines `N..M`
+(inclusive, 1-based) instead of a named function body; it composes with the
+slot prefixes (`create::file::N:M`) and out-of-bounds ranges error cleanly.
+
+Only the `create::` slot is recorded in the manifest, as an inline
+`create_impl` holding the lifted body after `--replace` (gh-2959); the other
+slots record nothing. It refuses an empty body, and one holding a
+[placeholder](porting-guide.md#inline-impl-placeholder) such as
+`{component}`, since neither would replay as it was lifted. The recorded body
+replaces every assignment jm would write, so a state field added later with
+`jm add` is assigned only once the body assigns it.
 
 ### `[module.<name>]` keys
 

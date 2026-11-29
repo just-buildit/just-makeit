@@ -315,6 +315,17 @@ files jm itself declares it in, so a tree already partly moved onto the
 prefix is not refused, and a project with no `c_prefix` is never asked: with
 nothing renamed, the two never meet.
 
+## A body lifted by `--impl create::` (gh-2959)
+
+An object an older jm made with `jm object --impl create::` has no record of
+the lift, so its class Examples still read the state defaults back. To drop
+them, add the lifted lines (not the whole function) to the object's table as
+`create_impl`, above its first `[[<obj>.state]]`, and run `jm apply`, which
+rewrites the pytest file too. Your C test is not rewritten: delete its
+post-`create()` default `CHECK`s yourself.
+
+______________________________________________________________________
+
 ## Packaging (`adopt --packaging`)
 
 Three things carry what a C consumer reads through pkg-config and
