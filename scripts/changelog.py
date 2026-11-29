@@ -173,12 +173,19 @@ _WS_RUN = re.compile(r"\s{2,}")
 def _blank_fences(text: str) -> str:
     """*text* with every fenced block's lines emptied, line count kept.
 
+    Lines are split at "\\n" alone, the one way every helper here counts
+    them: `str.splitlines` also breaks at "\\r", "\\x0c" and U+2028, so
+    one of those inside a fence became a line of its own and every line
+    number after it was one too many.
+
     >>> _blank_fences("a\\n```\\n`x  y`\\n```\\nb\\n")
     'a\\n\\n\\n\\nb\\n'
+    >>> _blank_fences("```\\nx\\u2028y\\n```\\nb")
+    '\\n\\n\\nb'
     """
     out: List[str] = []
     fence = ""
-    for line in text.splitlines(keepends=True):
+    for line in text.split("\n"):
         m = _FENCE.match(line)
         if fence:
             if (
@@ -187,13 +194,13 @@ def _blank_fences(text: str) -> str:
                 and len(m.group(1)) >= len(fence)
             ):
                 fence = ""
-            out.append("\n")
+            out.append("")
         elif m:
             fence = m.group(1)
-            out.append("\n")
+            out.append("")
         else:
             out.append(line)
-    return "".join(out)
+    return "\n".join(out)
 
 
 def code_spans(text: str) -> List[Tuple[int, str]]:
@@ -259,6 +266,133 @@ def _span_error(where: str, content: str) -> str:
     )
 
 
+# ── literal escapes ──────────────────────────────────────────────────────────
+# A fragment written through an escaped string -- a shell `printf '%s'`, a
+# JSON or Python literal -- carries its line breaks as the two characters
+# backslash and `n`. Markdown renders those verbatim, so the entry ships as
+# one line with `\n` through it: just-makeit's 0.140.0 notes did
+# (just-makeit gh-2963), caught only by reading the assembled section.
+#
+# Outside code -- a code span, a fenced block or an indented code block -- an
+# odd run of backslashes before `n`, `t` or `r` is refused. An even run is
+# the author escaping the backslash (`\\n` renders as `\n`), which is
+# deliberate, and so is anything in code, where a backslash is content. A
+# Windows path, a regex or LaTeX in prose (`C:\new`, `$\theta$`, `\nu`) trips
+# it too; a code span is where those belong.
+#
+# Lines are counted by "\n" alone, everywhere here: `str.splitlines` also
+# breaks at "\r", "\x0c" and the Unicode separators, so a line number from
+# one and a lookup by the other name different lines.
+
+_ESCAPE = re.compile(r"(?<!\\)(?:\\\\)*\\([ntr])")
+_ITEM = re.compile(r"( *)([-+*]|\d{1,9}[.)])([ \t]+|$)")
+
+
+def _blank_indented(text: str) -> str:
+    r"""*text* with every indented code block's lines emptied, lines kept.
+
+    An indented code block opens after a blank line, on a line indented
+    four columns past the content of the list item it sits in (past the
+    margin at the top level), and runs while lines stay that deep or are
+    blank. A paragraph's continuation line is never one however deep, nor
+    is a line four columns into a ``- `` item, whose content starts at two.
+    Spaces only: a fragment's indent is spaces. Every approximation errs
+    toward prose, so toward a refusal: code right after a heading, a gap
+    of five or more spaces after a marker, ``* * *`` read as an item and a
+    line indented by tabs are all checked as prose.
+
+    >>> _blank_indented("- x\n\n        a\\nb\n- y\\n")
+    '- x\n\n\n- y\\n'
+    >>> _blank_indented("    a\\nb\nc\n")
+    '\nc\n'
+    >>> _blank_indented("- x\n    a\\nb\n\n    c\\nd\n")
+    '- x\n    a\\nb\n\n    c\\nd\n'
+    >>> _blank_indented("- x\n  - y\n\n      a\\nb\n\n          c\\nd\n")
+    '- x\n  - y\n\n      a\\nb\n\n\n'
+    """
+    out: List[str] = []
+    stack = [0]  # content columns of the open list items, margin first
+    blank, code = True, False
+    for line in text.split("\n"):
+        if not line.strip():
+            out.append(line)
+            blank = True
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if (code or blank) and indent >= stack[-1] + 4:
+            out.append("")
+            code, blank = True, False
+            continue
+        code = False
+        item = _ITEM.match(line)
+        if item or blank:
+            # A marker belongs to the item whose content it is not inside;
+            # after a blank line, so does a paragraph.
+            while len(stack) > 1 and stack[-1] > indent:
+                stack.pop()
+        if item:
+            # A tab after the marker: its content is placed past where a
+            # tab could reach, so a misjudged line is read as prose and
+            # checked, never passed as code.
+            gap = 4 if "\t" in item.group(3) else len(item.group(3) or " ")
+            stack.append(indent + len(item.group(2)) + gap)
+        out.append(line)
+        blank = False
+    return "\n".join(out)
+
+
+def literal_escapes(text: str) -> List[Tuple[int, str]]:
+    r"""(line, escape) of each literal backslash escape outside code.
+
+    >>> literal_escapes("- **a.** One.\\nTwo.\\tThree")
+    [(1, '\\n'), (1, '\\t')]
+    >>> literal_escapes("- a `x\\n` b\n\n```\nx\\n\n```\n- ``y\\r``\n")
+    []
+    >>> literal_escapes("- escaped \\\\n, but not \\\\\\n\n- x\\r")
+    [(1, '\\n'), (2, '\\r')]
+    >>> literal_escapes("- x\n\n        a\\nb\n")
+    []
+    """
+    flat = _blank_indented(_blank_fences(text))
+    plain = list(flat)
+    for off, content in code_spans(flat):
+        # `off` is where the opening ticks start; blank them, the content
+        # and the closing ticks, keeping line breaks so lines still count.
+        ticks = len(flat[off:]) - len(flat[off:].lstrip("`"))
+        for i in range(off, off + len(content) + 2 * ticks):
+            if plain[i] != "\n":
+                plain[i] = " "
+    flat = "".join(plain)
+    return [
+        (flat.count("\n", 0, m.start()) + 1, "\\" + m.group(1))
+        for m in _ESCAPE.finditer(flat)
+    ]
+
+
+def escape_lines(text: str) -> List[str]:
+    r"""The line of *text* that holds each literal escape, once per escape.
+
+    What the ratchet compares: a line, not a number, so an entry that moved
+    is still the one the base had. Looked up by "\n" as the numbers count.
+
+    >>> escape_lines("a\rb\n- c\\nd")
+    ['- c\\nd']
+    """
+    lines = text.split("\n")
+    return [lines[n - 1] for n, _ in literal_escapes(text)]
+
+
+def _escape_error(where: str, escape: str) -> str:
+    return (
+        f"{where}: a literal `{escape}` outside a code span or fenced block, "
+        "which renders as those two characters. That is text written "
+        "through an escaped string (printf, JSON, a Python literal): put the "
+        "real line break or tab in. If the backslash is meant -- a Windows "
+        "path, a regex or LaTeX, such as `C:\\new` or `$\\theta$` -- put it "
+        "in a code span"
+    )
+
+
 # ── fragments ────────────────────────────────────────────────────────────────
 
 
@@ -273,7 +407,8 @@ def fragment_errors(
     carry no ``### `` line -- the directory is its heading, and a heading in
     the body captures every fragment promoted after it (doppler 0.43.0
     published five ``changed/`` entries under **Removed** that way). Nor may
-    a code span in it hold a run of whitespace (see ``span_runs``).
+    a code span in it hold a run of whitespace (see ``span_runs``), nor
+    its prose a literal backslash escape (see ``literal_escapes``).
     """
     base = root / frag_dir
     if not base.is_dir():
@@ -308,6 +443,8 @@ def fragment_errors(
                 )
         for n, content in span_runs(entry):
             errs.append(_span_error(f"{rel} line {n}", content))
+        for n, escape in literal_escapes(entry):
+            errs.append(_escape_error(f"{rel} line {n}", escape))
     return errs
 
 
@@ -606,6 +743,17 @@ def check(
                 base_spans.remove(c)
             else:
                 problems.append(_span_error(f"{changelog} [Unreleased]", c))
+        # The same way in for a literal escape, ratcheted the same way: by
+        # the line that holds it, so one already at the base is not new.
+        base_esc = escape_lines(unreleased_body(show(base, changelog)))
+        head_body = unreleased_body(show("HEAD", changelog))
+        for (_, e), line in zip(
+            literal_escapes(head_body), escape_lines(head_body)
+        ):
+            if line in base_esc:
+                base_esc.remove(line)
+            else:
+                problems.append(_escape_error(f"{changelog} [Unreleased]", e))
         code = [p for _, p in changed if _under(p, code_paths)]
         if code and not added and not consumed:
             problems.append(
@@ -1030,6 +1178,18 @@ def assemble(
 
     path = root / changelog
     text = path.read_text(encoding="utf-8")
+    # The fragments are checked above; what [Unreleased] already holds is
+    # promoted with them, and `check` lets an escape that was there at the
+    # base stand (its ratchet). A release is what gets published, so here
+    # there is no ratchet: every line it will ship is clean, or none is
+    # written (just-makeit gh-2963).
+    held = literal_escapes(unreleased_body(text))
+    if held:
+        print("changelog-assemble: refusing -- [Unreleased] holds:")
+        for n, e in held:
+            where = f"{changelog} [Unreleased], its line {n}"
+            print(f"  - {_escape_error(where, e)}")
+        return 1
     if version:
         # Before anything is written: the fragments still hold the answer.
         ok, line = judge(
