@@ -207,9 +207,11 @@ def _stub_params(
                     # gh-1724: the one helper. gh-1733: an `out` / `mutable`
                     # array takes only a writable ndarray, never a byte buffer.
                     T.array_param_annotation(pt, writable=T.param_writable(p)),
-                    # gh-2657: omittable, so the signature says so -- `...`,
-                    # gh-611's spelling for the constructor's defaulted array.
-                    " = ..." if _coerce.defaulted_array(p) else "",
+                    # gh-2657: omittable, so the signature says so, in the
+                    # constructor's defaulted array's spelling (gh-2945).
+                    T.OMITTABLE_ARRAY_SUFFIX
+                    if _coerce.defaulted_array(p)
+                    else "",
                 )
             )
         elif p.get("enum"):
@@ -3722,11 +3724,17 @@ def make_methods_ctx(
                 # buffer. Fall back to the method's own <name>_max_out(),
                 # always available per the standard variable_output triplet.
                 # gh-1996: in samples, as the kernel is handed it above.
-                _lazy_fallback = (
-                    _coerce.array_count_c(f"{_sizing['name']}_arr", _vo_e)
-                    if _sizing is not None
-                    else f"{mo_fn}({_st})"
-                )
+                # gh-2945: an omittable sizing array may have no ndarray
+                # to measure (PyArray_SIZE(NULL) crashed), so its length is
+                # the local the parse zeroes and fills.
+                if _sizing is None:
+                    _lazy_fallback = f"{mo_fn}({_st})"
+                elif _coerce.defaulted_array(_sizing):
+                    _lazy_fallback = f"{_sizing['name']}_len"
+                else:
+                    _lazy_fallback = _coerce.array_count_c(
+                        f"{_sizing['name']}_arr", _vo_e
+                    )
                 # gh-607: an all-scalar params shape (no array to size from)
                 # has no count for the kernel to take either — max_out()
                 # stays zero-arg for this one shape, matching

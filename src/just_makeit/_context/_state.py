@@ -300,8 +300,9 @@ def _two_dispatches(component: str, first: str, second: str) -> str:
         " optional = true).\n"
         "  Dispatch picks ONE constructor, so two of them have no combined"
         " meaning. Dispatch on one array; declare the others"
-        ' default = "[]" -- omitted, they reach the constructor as NULL with'
-        " length 0."
+        ' default = "[]" in place of their real_type/real_create_fn or'
+        " optional = true -- omitted, they reach the constructor as NULL,"
+        " their length or extents 0."
     )
 
 
@@ -495,8 +496,9 @@ def _build_no_state_init_ctx(
                         " dispatch: it selects a DIFFERENT constructor when"
                         " the array is supplied, so it needs one to name.\n"
                         "  To make the array omittable instead, use default"
-                        ' = "[]" — an omitted argument then reaches create()'
-                        " as NULL with length 0."
+                        ' = "[]" in place of `optional` (and of any'
+                        " real_type/real_create_fn) — an omitted argument then"
+                        " reaches create() as NULL, its length or extents 0."
                     )
                 # gh-1005: and dispatch does not compose. Each optional array
                 # emits its own if/else assigning `self->handle`, so with two
@@ -522,9 +524,11 @@ def _build_no_state_init_ctx(
                         " so two of them have no combined meaning — the"
                         " generated tp_init would build with one and then"
                         " overwrite it with the other.\n"
-                        '  Declare them default = "[]" instead: every absent'
-                        " array reaches create() as NULL with length 0, in a"
-                        " single call, and any number of them compose."
+                        '  Declare them default = "[]" in place of'
+                        " `optional` (and of any real_type/real_create_fn):"
+                        " every absent array reaches create() as NULL, its"
+                        " length or extents 0, in a single call, and any"
+                        " number of them compose."
                     )
                 opt_arr_ip.append(
                     (
@@ -541,12 +545,6 @@ def _build_no_state_init_ctx(
                         f"'{component}': array init-param '{name}' cannot"
                         " combine a default with dtype dispatch"
                         " (real_type/real_create_fn)."
-                    )
-                if ndim == 2:
-                    raise ValueError(
-                        f"'{component}': array init-param '{name}' — a"
-                        " defaulted (optional) array is only supported for"
-                        " 1-D arrays."
                     )
                 if dflt != "[]":
                     raise ValueError(
@@ -636,6 +634,23 @@ def _build_no_state_init_ctx(
                 f" derived one, which already carries the array's element"
                 f" count."
             )
+
+    # gh-2945: the same collision made by hand -- a `derived` name that is
+    # another parameter's, or one another array's `derived` already took.
+    # Either puts one name into a prototype twice, which does not compile.
+    _taken = {p[0]: f"init-param '{p[0]}'" for p in params}
+    for _p in params:
+        _n, _derived = _p[0], _p[12] if len(_p) > 12 else ""
+        if not _derived or not is_array_param_type(_p[1]):
+            continue
+        for _e in [_derived] if isinstance(_derived, str) else _derived:
+            if _e in _taken:
+                raise Refusal(
+                    f"'{component}': array init-param '{_n}' names '{_e}' in"
+                    f" `derived`, which {_taken[_e]} already declares."
+                    " create() takes each parameter name once; rename one."
+                )
+            _taken[_e] = f"the `derived` of '{_n}'"
 
     # gh-515: a path borrow must be released right after the C create() copies
     # it (gh-219). On the dtype-dispatch / optional-array paths create() is
@@ -844,14 +859,32 @@ def _build_no_state_init_ctx(
         )
         c_create_parts_ordered.append((name, "NULL, 0"))
 
-    def _array_parts(pname: str, adisp: str, andim: int):
-        """``(signature, @param doc, call, C seed)`` for one required array,
-        its elements typed *adisp*.
+    def _array_parts(
+        pname: str, adisp: str, andim: int, omittable: bool = False
+    ):
+        """``(signature, @param doc, call, C seed)`` for one array, its
+        elements typed *adisp*.
 
         gh-1827: one rule for both constructors a dtype dispatch names, so
         ``real_create_fn``'s prototype differs from ``create()``'s in the
         element type and nothing else.
+
+        gh-2945: and one rule for a required array and an *omittable* one
+        (``default = "[]"``), of either rank. The defaulted branch wrote its
+        own 1-D signature, so it had no 2-D form and dropped ``derived``.
+        The two differ only in that the omittable array's data pointer is
+        ``NULL`` when the caller passed none, and its ``@param`` says so;
+        its length or extents are locals the acquisition zeroes.
         """
+        data = f"(const {adisp} *)PyArray_DATA({pname}_arr)"
+        omitted = ""
+        if omittable:
+            data = f"{pname}_arr ? {data} : NULL"
+            omitted = (
+                "; omitted -> NULL, 0 x 0"
+                if andim == 2
+                else "; omitted -> empty"
+            )
         if andim == 2:
             # gh-1097: the extents are already here and already passed;
             # `derived` only decides what they are CALLED. The C locals
@@ -864,9 +897,8 @@ def _build_no_state_init_ctx(
                 f"const {adisp} *{pname}, "
                 + ", ".join(f"size_t {e}" for e in _ext),
                 f" * @param {pname}  Input {adisp} 2-D array"
-                f" (shape: {_ext[0]} x {_ext[1]}).",
-                f"(const {adisp} *)PyArray_DATA({pname}_arr),"
-                f" {pname}_dim0, {pname}_dim1",
+                f" (shape: {_ext[0]} x {_ext[1]}{omitted}).",
+                f"{data}, {pname}_dim0, {pname}_dim1",
                 "NULL, 0, 0",
             )
         if pname in _derived_len:
@@ -884,15 +916,15 @@ def _build_no_state_init_ctx(
                 f" * @param {_dname}  Number of {adisp} elements in"
                 f" {pname}.\n"
                 f" * @param {pname}  Input {adisp} array"
-                f" (length passed as {_dname}).",
-                f"{pname}_len, (const {adisp} *)PyArray_DATA({pname}_arr)",
+                f" (length passed as {_dname}{omitted}).",
+                f"{pname}_len, {data}",
                 "0, NULL",
             )
         return (
             f"const {adisp} *{pname}, size_t {pname}_len",
             f" * @param {pname}  Input {adisp} array"
-            f" (length passed as {pname}_len).",
-            f"(const {adisp} *)PyArray_DATA({pname}_arr), {pname}_len",
+            f" (length passed as {pname}_len{omitted}).",
+            f"{data}, {pname}_len",
             "NULL, 0",
         )
 
@@ -905,9 +937,13 @@ def _build_no_state_init_ctx(
         param[2] if len(param) > 2 else ""
         if pname in _opt_arr_names:
             continue
-        if pname in _arr_meta:
-            act, andim = _arr_meta[pname]
-            _sig, _doc, _call, _seed = _array_parts(pname, act, andim)
+        if pname in _arr_meta or pname in _def_arr_meta:
+            # gh-611: a defaulted array's C signature is a required array's;
+            # only the call and the `@param` know it may be omitted.
+            act, andim = _arr_meta.get(pname) or _def_arr_meta[pname]
+            _sig, _doc, _call, _seed = _array_parts(
+                pname, act, andim, omittable=pname in _def_arr_meta
+            )
             if pname in dispatch_meta:
                 # gh-1827: the real constructor's parameter list is this one
                 # with the dispatched array's element type swapped, built by
@@ -920,22 +956,6 @@ def _build_no_state_init_ctx(
             doc_parts.append(_doc)
             call_parts.append(_call)
             c_create_parts_ordered.append((pname, _seed))
-        elif pname in _def_arr_meta:
-            # gh-611: a defaulted array's C signature is identical to a
-            # required array's — the only difference is that `{pname}_arr`
-            # may be NULL (omitted), so the data pointer is ternary-guarded.
-            act, andim = _def_arr_meta[pname]
-            adisp = act
-            sig_parts.append(f"const {adisp} *{pname}, size_t {pname}_len")
-            doc_parts.append(
-                f" * @param {pname}  Input {adisp} array"
-                f" (length passed as {pname}_len; omitted -> empty)."
-            )
-            call_parts.append(
-                f"{pname}_arr ? (const {adisp} *)PyArray_DATA({pname}_arr)"
-                f" : NULL, {pname}_len"
-            )
-            c_create_parts_ordered.append((pname, "NULL, 0"))
         elif pname in _str_enum_meta:
             choices, _ = _str_enum_meta[pname]
             # gh-1096: the Python face is unchanged — a choice STRING,
@@ -1529,24 +1549,44 @@ def _build_no_state_init_ctx(
             )
             allocated.append(aname)
 
-    # gh-611: a defaulted array's `{aname}_arr` starts NULL/len 0 (the "[]"
-    # default) and is only converted when the caller actually supplied it —
-    # unlike opt_arr_ip below, this always feeds the same create() call
-    # (create_call_args, via the ternary-guarded call_parts entry emitted in
-    # the sig_parts loop above), never an alternate create_fn.
+    # gh-611: a defaulted array's `{aname}_arr` starts NULL and its length
+    # (or, 2-D, both extents: gh-2945) 0 -- the "[]" default -- and is only
+    # converted when the caller actually supplied it. Unlike opt_arr_ip
+    # below, this always feeds the same create() call (create_call_args, via
+    # the ternary-guarded call_parts entry `_array_parts` emits), never an
+    # alternate create_fn.
     for aname, act, andim, anpy in def_arr_ip:
         cleanup = _held()
+        if andim == 2:
+            unset = (
+                f"    size_t {aname}_dim0 = 0;\n    size_t {aname}_dim1 = 0;\n"
+            )
+            guard = _rank_guard(aname, cleanup, implied=2)
+            measure = _coerce.array_extents_c(
+                aname,
+                f"{aname}_arr",
+                _ranks.get(aname),
+                declare=False,
+            )
+        else:
+            unset = f"    size_t {aname}_len = 0;\n"
+            guard = _rank_guard(aname, cleanup)
+            count = _coerce.array_count_c(f"{aname}_arr", _eps[aname])
+            measure = f"    {aname}_len = {count};\n"
         aapb_lines.append(
             f"    PyArrayObject *{aname}_arr = NULL;\n"
-            f"    size_t {aname}_len = 0;\n"
-            f"    if ({aname}_obj && {aname}_obj != Py_None) {{\n"
+            + unset
+            + f"    if ({_coerce.array_given_c(f'{aname}_obj')}) {{\n"
             f"        {aname}_arr =\n"
             f"            {_coerce.array_arg(f'{aname}_obj', anpy, 'NPY_ARRAY_C_CONTIGUOUS', aname, _hints.get(aname, ''))};\n"
             f"        if (!{aname}_arr) {{{cleanup} return -1; }}\n"
-            + _rank_guard(aname, cleanup, " " * 8)
-            + f"        {aname}_len ="
-            f" {_coerce.array_count_c(f'{aname}_arr', _eps[aname])};\n"
-            f"    }}\n"
+            # gh-2945: an empty input is an omitted one, whatever its rank.
+            + _coerce.unless_empty_c(
+                f"{aname}_arr",
+                f"Py_DECREF({aname}_arr);\n            {aname}_arr = NULL;",
+                guard + measure,
+            )
+            + "\n    }\n"
         )
         maybe_allocated.append(aname)
 
@@ -1725,11 +1765,15 @@ def _build_no_state_init_ctx(
             choices, sdflt = _str_enum_by_name[name]
             pyi_parts.append(f'{name}: {T.enum_literal(choices)} = "{sdflt}"')
         elif kind == "opt_arr":
-            pyi_parts.append(f"{name}: {_arr_ann(name)} | None = None")
+            pyi_parts.append(
+                f"{name}: {_arr_ann(name)}{T.OMITTABLE_ARRAY_SUFFIX}"
+            )
         elif kind == "def_arr":
-            # gh-611: genuinely optional (empty when omitted), not None —
-            # distinct from opt_arr's dispatch-flavoured `| None = None`.
-            pyi_parts.append(f"{name}: {_arr_ann(name)} = ...")
+            # gh-611: omitted or None, it reaches create() as NULL, so the
+            # stub says None is a value (gh-2945), as opt_arr's does.
+            pyi_parts.append(
+                f"{name}: {_arr_ann(name)}{T.OMITTABLE_ARRAY_SUFFIX}"
+            )
         else:
             ct, dflt, _dr = _opt_scalar_meta[name]
             # gh-1099: `default_raw` is C jm cannot evaluate, so the stub says

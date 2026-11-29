@@ -91,7 +91,8 @@ class TestDefaultedArrayPreservesDeclOrder:
         assert (
             "def __init__(self, sample_rate_hz: float = 0.0, "
             "symbol_rate_hz: float = 0.0, resolution_hz: float = 0.0, "
-            "psd_template: npt.NDArray[np.float32] = ..., pfa: float = 1e-3)"
+            "psd_template: npt.NDArray[np.float32] | None = None, "
+            "pfa: float = 1e-3)"
             " -> None: ..." in pyi
         )
 
@@ -109,7 +110,8 @@ class TestDefaultedArrayPreservesDeclOrder:
         )
         ext = _ext_c(root, "carrier_acq")
         assert "PyObject *psd_template_obj = NULL;" in ext
-        assert "if (psd_template_obj && psd_template_obj != Py_None) {" in ext
+        # gh-2945: and nothing empty is converted either.
+        assert "if (psd_template_obj && psd_template_obj != Py_None &&" in ext
         assert (
             "psd_template_arr ? (const float *)PyArray_DATA(psd_template_arr)"
             " : NULL, psd_template_len" in ext
@@ -186,18 +188,6 @@ class TestRequiredArrayModulePyiOrder:
 
 
 class TestDefaultedArrayValidation:
-    def test_2d_default_array_rejected(self, tmp_path):
-        root = tmp_path / "wfm"
-        new_run("wfm", root)
-        with pytest.raises(ValueError, match="1-D"):
-            object_run(
-                root,
-                "corr2d",
-                None,
-                no_state=True,
-                init_params=[("mat", "float[][]", "[]")],
-            )
-
     def test_non_empty_literal_default_rejected(self, tmp_path):
         root = tmp_path / "wfm"
         new_run("wfm", root)

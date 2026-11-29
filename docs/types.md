@@ -531,7 +531,7 @@ path doesn't — filepaths, format names, optional buffers.
 | ------------------------------------------------------------ | ------------------------------------------- | ----------------------------------------------- |
 | Any [scalar](#state-variable-types) including `const char *` | flags, options, paths                       | `--init-param filepath:"const char *"`          |
 | Any [array shape](#array-element-types) `T[]`                | required positional ndarray                 | `--init-param coeffs:"float _Complex[]"`        |
-| `T[][]` (2-D array)                                          | required 2-D ndarray (e.g. polyphase banks) | `--init-param bank:"float _Complex[][]"`        |
+| `T[][]` (2-D array)                                          | required 2-D ndarray unless defaulted `[]`  | `--init-param bank:"float _Complex[][]"`        |
 | `string_enum:a,b,c`                                          | a choice string mapped to a C enum index    | `--init-param mode:"string_enum:read,write,rw"` |
 | `enum:<name>`                                                | a named `[[enum]]` (single source of truth) | `--init-param mode:"enum:io_mode"`              |
 | `T[N]` (fixed length)                                        | not accepted here — use `--state` for that  | —                                               |

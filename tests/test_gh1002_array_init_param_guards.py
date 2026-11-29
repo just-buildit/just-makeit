@@ -201,7 +201,7 @@ class TestTheWorkingSpellingStillWorks:
         for n in ("preamble", "sync", "payload"):
             assert (
                 f"{n}: npt.NDArray[np.uint8] | bytes | bytearray | memoryview"
-                " = ..."
+                " | None = None"
             ) in pyi
 
     def test_single_optional_with_create_fn_is_untouched(self, tmp_path):
