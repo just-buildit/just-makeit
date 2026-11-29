@@ -473,8 +473,12 @@ def _object_kwargs(cfg: dict, comp: str) -> dict:
         # later one (a method's `.pyi`, the module aggregate) asks the
         # SCRATCH manifest whether reset() is the author's, and without the
         # declaration there it answered no and demonstrated a reset the
-        # author's body does not do: a doctest that fails.
-        "reset_impl_decl": Ctx.declared_reset_impl(cfg, comp),
+        # author's body does not do: a doctest that fails. gh-2959: the
+        # same for `create_impl` and what a field holds after construction.
+        "impl_decl": {
+            **Ctx.declared_create_impl(cfg, comp),
+            **Ctx.declared_reset_impl(cfg, comp),
+        },
         # gh-2215: `jm object --variable-output` adds a method AS it creates
         # the object, and the manifest holds that method as a
         # `[[<obj>.methods]]` row like any other, which `_replay_method`
