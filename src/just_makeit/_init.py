@@ -1671,8 +1671,9 @@ def run(
     # final one for an object with no other members.
     extra_methods: "list[dict] | None" = None,
     # gh-1882, gh-2959: the manifest's own `reset_impl` / `create_impl`
-    # keys (and their `_file`), as written. Only the replay passes them, so
-    # every later render of its scratch tree reads whose body each is.
+    # keys (and their `_file`), as written, so every later render reads whose
+    # body each is. The replay passes them, and `jm object --impl create::`
+    # passes the body it lifted.
     impl_decl: "dict[str, str] | None" = None,
 ) -> None:
     C.require_name(component, "component")
@@ -1954,7 +1955,7 @@ def run(
             no_reset=no_reset,
         ),
         csym=ctx["csym"],
-        readback_vars=vars_ or [],
+        readback_vars=[] if _authors_create else vars_ or [],
     )
 
     if create_impl_body is not None:

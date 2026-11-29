@@ -1117,10 +1117,12 @@ under the default fragment layout, objects are read back from
 instead — harmless for correctness (each `object` command is independent) but
 the sequence may not match how you originally typed it.
 
-**Note:** `--impl` / `--replace` are not stored in `just-makeit.toml` (the
-lifted body is patched directly into the generated files), so they are not
-reproduced. Implemented function and step bodies are preserved in your C
-source files and are unaffected.
+**Note:** lifted `--impl` bodies are not reproduced. The `create::` slot of
+`jm object` records its body in `just-makeit.toml` as `create_impl` (gh-2959),
+but `script` does not yet replay it (gh-2998). The other `--impl` forms are not
+stored: the body is patched directly into the generated files. Implemented
+function and step bodies are preserved in your C source files and are
+unaffected.
 
 **Example**
 
