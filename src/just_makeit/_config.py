@@ -350,6 +350,11 @@ def load(root: Path) -> dict:
     clashes = namespace_errors(cfg)
     if clashes:
         _refuse(clashes)
+    # gh-2927: a module member is a component, so an entry naming no table
+    # refers to nothing -- and every reader built a default object for it.
+    ghosts = member_table_errors(cfg)
+    if ghosts:
+        _refuse(ghosts)
     # gh-2215: a cycle of `object` init-param references leaks every object
     # in it and has no construction order. Here, so every command that
     # reads the manifest -- `status` included -- refuses it.
@@ -2441,6 +2446,11 @@ def save(root: Path, cfg: dict) -> None:
     clashes = namespace_errors(cfg)
     if clashes:
         _refuse(clashes)
+    # gh-2927: a module member is a component, so an entry naming no table
+    # refers to nothing -- and every reader built a default object for it.
+    ghosts = member_table_errors(cfg)
+    if ghosts:
+        _refuse(ghosts)
     # gh-999: contract the group expansion, HERE, for the same reason `load`
     # expands there — this is the one place every manifest write passes
     # through. `save` and `load` are the symmetric pair: what `load` unfolds,
@@ -3165,6 +3175,48 @@ def reserved_package_dirs(cfg: dict) -> "frozenset[str]":
         for base in ["", *(f"{p}/" for p in packages)]
         for d in PACKAGE_DIRS
     )
+
+
+def member_table_errors(cfg: dict) -> "list[str]":
+    """Every ``[module.X] objects`` entry that names no component (gh-2927).
+
+    A module's objects are components: each has its own table, ``[<obj>]``,
+    which `jm object --module` writes beside the entry. An entry naming no
+    table referred to nothing, and every reader went on as if it were a
+    declaration -- `apply` built a default object under the name, with a
+    core, a binding fragment, a stub and tests, and said nothing; a
+    misspelt ``biqaud`` built a ghost and left the real ``biquad`` out of
+    the module. A name that refers to nothing is refused (gh-1914's rule),
+    by `load` and by `save` alike, naming the entry, the table it lacks,
+    and the command that adds one.
+
+    >>> member_table_errors({"module": {"m": {"objects": ["fir"]}},
+    ...                      "fir": {}})
+    []
+    >>> print(member_table_errors(
+    ...     {"module": {"m": {"objects": ["fir", "biqaud"]}},
+    ...      "fir": {}, "biquad": {}})[0])
+    [module.m] objects names 'biqaud', which has no [biqaud] table, so it \
+declares nothing: did you mean 'biquad'? Add an object with `jm object \
+biqaud --module m`, or correct the entry.
+    """
+    import difflib
+
+    have = set(components(cfg))
+    out: "list[str]" = []
+    for mod in modules(cfg):
+        for obj in module_objects(cfg, mod):
+            if obj in have:
+                continue
+            near = difflib.get_close_matches(str(obj), sorted(have), n=1)
+            hint = f" did you mean '{near[0]}'?" if near else ""
+            out.append(
+                f"[module.{mod}] objects names '{obj}', which has no"
+                f" [{obj}] table, so it declares nothing:{hint} Add an"
+                f" object with `jm object {obj} --module {mod}`, or correct"
+                " the entry."
+            )
+    return out
 
 
 def namespace_errors(cfg: dict) -> "list[str]":

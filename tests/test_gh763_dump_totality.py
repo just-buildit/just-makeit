@@ -146,6 +146,8 @@ class TestItDoesNotDisturbWhatItKnows:
         a section `_dump` already renders must not gain a second copy."""
         cfg = _cfg()
         cfg["module"] = {"dsp": {"objects": ["fir"]}}
+        # gh-2927: a member is a component, with the table that says so.
+        cfg["fir"] = {"arg_type": "float", "return_type": "float"}
         C.save(tmp_path, cfg)
         text = (tmp_path / C.FILENAME).read_text(encoding="utf-8")
         assert text.count("[module.dsp]") == 1
