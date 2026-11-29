@@ -11,6 +11,9 @@ A view's own ``init_params`` are its ``create_fn``'s prototype, so their
 headers go where that is declared: the parent, or the ``create_core``
 object. A view's method params go to the parent, whose core holds every view
 method. Each line is jm's, tagged for gh-2962's removal.
+
+A view method or property added by editing the manifest also got no
+prototype in the module object's header, only a call and a stub.
 """
 
 from __future__ import annotations
@@ -167,6 +170,116 @@ def test_apply_includes_a_view_method_params_header(tmp_path: Path) -> None:
     assert _lines(root) == [TAGGED]
 
 
+@_NEEDS_BUILD
+def test_a_view_method_with_a_capsule_param_builds(tmp_path: Path) -> None:
+    """The issue's case B."""
+    root = _project(tmp_path)
+    _view(root)
+    _edit_view(root, methods=[_method("vpush", PARAM)])
+    _apply_view_edit(root)
+    _build(root)
+
+
+#: A view's own member added in the manifest, and the prototype it is owed.
+MANIFEST_MEMBERS = {
+    "method": (
+        {"methods": [_method("vpush")]},
+        "void demo_lo_vpush(demo_lo_state_t *state);",
+    ),
+    "signature-override": (
+        {"methods": [{**_method("reset"), "fn": "demo_lo_reset_slow"}]},
+        "void demo_lo_reset_slow(demo_lo_state_t *state);",
+    ),
+    "variable-output": (
+        {
+            "methods": [
+                {
+                    "name": "vdrain",
+                    "arg_type": "void",
+                    "return_type": "float",
+                    "variable_output": True,
+                }
+            ]
+        },
+        "size_t demo_lo_vdrain_max_out(demo_lo_state_t *state, size_t n);",
+    ),
+    "property": (
+        {"properties": [{"name": "vlevel", "type": "int"}]},
+        "int demo_lo_get_vlevel(const demo_lo_state_t *state);",
+    ),
+    "writable-property": (
+        {"properties": [{"name": "vgain", "type": "int", "writable": True}]},
+        "void demo_lo_set_vgain(demo_lo_state_t *state, int val);",
+    ),
+}
+
+
+def _flat(root: Path, obj: str = "lo") -> str:
+    text = INC.core_h(root, obj).read_text(encoding="utf-8")
+    return " ".join(text.split())
+
+
+@pytest.mark.parametrize("case", MANIFEST_MEMBERS)
+def test_a_view_member_added_in_the_manifest_is_declared(
+    tmp_path: Path, case: str
+) -> None:
+    keys, proto = MANIFEST_MEMBERS[case]
+    root = _project(tmp_path)
+    _view(root)
+    _edit_view(root, **keys)
+    _apply_view_edit(root)
+    assert _flat(root).count(proto) == 1, _flat(root)
+    _jm(root, "status", "--check")
+    _jm(root, "apply")
+    assert _flat(root).count(proto) == 1, _flat(root)
+
+
+def test_status_reports_a_view_prototype_that_is_missing(
+    tmp_path: Path,
+) -> None:
+    """A tree an earlier jm applied: the stub is there, the prototype not."""
+    root = _project(tmp_path)
+    _view(root)
+    _edit_view(root, methods=[_method("vpush")])
+    _apply_view_edit(root)
+    h = INC.core_h(root, "lo")
+    lines = h.read_text(encoding="utf-8").splitlines(keepends=True)
+    kept = [ln for ln in lines if "demo_lo_vpush(" not in ln]
+    assert len(kept) < len(lines), lines
+    _textio.write_text(h, "".join(kept))
+    r = run_cli("status", "--check", cwd=root)
+    assert r.returncode != 0 and "lo_core.h" in r.stdout, r.stdout
+
+
+def test_a_property_the_view_overrides_is_declared_once(
+    tmp_path: Path,
+) -> None:
+    root = _project(tmp_path)
+    cfg = C.load(root)
+    cfg["lo"]["properties"] = [{"name": "level", "type": "int"}]
+    C.save(root, cfg)
+    _view(root)
+    _edit_view(
+        root, properties=[{"name": "level", "type": "int", "doc": "Mine."}]
+    )
+    _apply_view_edit(root)
+    proto = "int demo_lo_get_level(const demo_lo_state_t *state);"
+    assert _flat(root).count(proto) == 1, _flat(root)
+
+
+@_NEEDS_BUILD
+def test_the_view_members_build(tmp_path: Path) -> None:
+    root = _project(tmp_path)
+    _view(root)
+    keys: dict = {}
+    for members, _proto in MANIFEST_MEMBERS.values():
+        for key, rows in members.items():
+            keys.setdefault(key, []).extend(rows)
+    _edit_view(root, **keys)
+    _apply_view_edit(root)
+    _build(root)
+
+
 # -- views in another module, and create_core --------------------------------
 
 
@@ -205,6 +318,19 @@ def test_a_hosted_view_builds(tmp_path: Path, home: str) -> None:
     where = ("--create-core", home) if home == "burst" else ()
     _view(root, "--init-param", SPEC, *where, module="far")
     _jm(root, "apply")
+    _build(root)
+
+
+@_NEEDS_BUILD
+def test_a_hosted_views_method_builds(tmp_path: Path) -> None:
+    """The method is the parent's core's, whichever module the class is in."""
+    root = _hosted(tmp_path)
+    _view(root, module="far")
+    _edit_view(root, methods=[_method("vpush", PARAM)])
+    (INC.src_path(root, "far") / "far_ext_slow.c").unlink()
+    _jm(root, "apply")
+    assert _lines(root) == [TAGGED]
+    assert _lines(root, "burst") == []
     _build(root)
 
 
