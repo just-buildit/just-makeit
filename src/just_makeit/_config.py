@@ -5798,6 +5798,116 @@ def enums(cfg: dict) -> dict[str, list[str]]:
     return out
 
 
+#: gh-2941: ``[project.applied_enums]``, jm's record of each derived-number
+#: enum's order as a full `apply` last rendered it: ``<enum> = [values]``.
+#: Written only by :func:`record_applied`; read by :func:`renumbered`.
+APPLIED_ENUMS = "applied_enums"
+
+
+def derived_enum_orders(cfg: dict) -> "dict[str, list[str]]":
+    """Every ``[[enum]]`` whose C ints jm derives from position (gh-2941).
+
+    Position is the C int by contract unless the enum declares
+    ``enumerators`` (gh-1450): then each value binds to the author's C
+    constant, its number is pinned, and an order says nothing.
+
+    >>> derived_enum_orders({"enum": [
+    ...     {"name": "m", "values": ["a", "b"]},
+    ...     {"name": "k", "values": ["x"], "enumerators": ["K_X"]}]})
+    {'m': ['a', 'b']}
+    """
+    return {
+        name: list(choices)
+        for name, choices in enums(cfg).items()
+        if choices.constants is None
+    }
+
+
+class Renumbered(NamedTuple):
+    """An enum whose order moved off its record by more than an append."""
+
+    name: str
+    recorded: "list[str]"
+    now: "list[str]"
+
+    def describe(self) -> str:
+        return (
+            f"[[enum]] {self.name}: {', '.join(self.recorded)} -> "
+            f"{', '.join(self.now)}. Its position is its C int, so every "
+            "value already stored -- in a file, a serialized state, a peer "
+            "built against the old header -- now means another choice."
+        )
+
+
+def renumbered(cfg: dict) -> "list[Renumbered]":
+    """Each derived-number enum whose order differs from its record by more
+    than an append (gh-2941): the one comparison `apply`'s refusal and
+    `status`'s RENUMBER read.
+
+    An enum with no record yet -- a first `apply`, or a project from before
+    the record -- is never renumbered: there is nothing to compare.
+
+    >>> cfg = {"project": {"applied_enums": {"m": ["a", "b"]}},
+    ...        "enum": [{"name": "m", "values": ["a", "b", "c"]}]}
+    >>> renumbered(cfg)
+    []
+    >>> cfg["enum"][0]["values"] = ["b", "a"]
+    >>> [r.name for r in renumbered(cfg)]
+    ['m']
+    """
+    record = (cfg.get("project") or {}).get(APPLIED_ENUMS) or {}
+    out = []
+    for name, now in derived_enum_orders(cfg).items():
+        was = record.get(name)
+        if was is not None and now[: len(was)] != list(was):
+            out.append(Renumbered(name, list(was), now))
+    return out
+
+
+def enum_record(
+    cfg: dict, accepted: "frozenset[str]" = frozenset()
+) -> "dict[str, list[str]]":
+    """The ``[project.applied_enums]`` record *cfg* should carry (gh-2941).
+
+    One rule for both writers: `save`, so a verb leaves the record a later
+    `apply` would, and `record_applied`, after a full `apply`. A
+    derived-number enum is recorded when it has no record, and its record
+    follows an append; an enum gone, or now pinned by ``enumerators``, drops
+    out. A RENUMBERED enum keeps its record -- that is what `apply` refuses
+    and `status` reports against -- unless it is *accepted*, which only
+    ``jm apply --renumber`` passes.
+
+    >>> cfg = {"project": {"applied_enums": {"m": ["a", "b"]}},
+    ...        "enum": [{"name": "m", "values": ["b", "a"]},
+    ...                 {"name": "n", "values": ["x"]}]}
+    >>> enum_record(cfg)
+    {'m': ['a', 'b'], 'n': ['x']}
+    >>> enum_record(cfg, frozenset({"m"}))
+    {'m': ['b', 'a'], 'n': ['x']}
+    """
+    record = (cfg.get("project") or {}).get(APPLIED_ENUMS) or {}
+    out = {}
+    for name, now in derived_enum_orders(cfg).items():
+        was = record.get(name)
+        if was is None or now[: len(was)] == list(was) or name in accepted:
+            out[name] = now
+        else:
+            out[name] = list(was)
+    return out
+
+
+def renumber_refusal(found: "list[Renumbered]") -> str:
+    """`apply`'s refusal for *found*, naming both routes (gh-2941)."""
+    names = " ".join(f"--renumber {r.name}" for r in found)
+    return "\n".join(
+        [*(r.describe() for r in found),
+         "Append new values instead (only an append keeps every stored int), "
+         "or bind each value to a C constant with `enumerators`, which pins "
+         "its number (gh-1450). To renumber on purpose -- nothing stored "
+         f"yet -- run `jm apply {names}`."]
+    )  # fmt: skip
+
+
 class EnumChoices(list):
     """An ``[[enum]]``'s choices, carrying the C constant each binds to.
 
@@ -9780,7 +9890,11 @@ def set_jm_version(cfg: dict, ver: str) -> dict:
     return cfg
 
 
-def record_applied(root: Path, cfg: dict) -> "list[str]":
+def record_applied(
+    root: Path,
+    cfg: dict,
+    renumbered_on_purpose: "frozenset[str]" = frozenset(),
+) -> "list[str]":
     """Record in the manifest what this `apply` placed (gh-2459).
 
     The one writer of `_incpath`'s :data:`~_incpath.APPLIED_LAYOUT` and
@@ -9824,6 +9938,31 @@ def record_applied(root: Path, cfg: dict) -> "list[str]":
         else:
             project[INC.APPLIED_LAYOUT] = want
         notes.append(f"[project] {INC.APPLIED_LAYOUT} = {want!r}")
+    # gh-2941: each derived-number enum's order, as this apply rendered it.
+    # It refused a renumbering not asked for, so what it records is what
+    # it rendered on purpose.
+    enums_now = enum_record(cfg, renumbered_on_purpose)
+    enums_had = dict(project.get(APPLIED_ENUMS) or {})
+    if enums_now != enums_had:
+        path = root / FILENAME
+        for name in sorted(set(enums_had) - set(enums_now)):
+            _set_table_key(path, rf"project\.{APPLIED_ENUMS}", name, None)
+        for name, values in enums_now.items():
+            if enums_had.get(name) != values:
+                _set_table_key(
+                    path,
+                    rf"project\.{APPLIED_ENUMS}",
+                    name,
+                    values,
+                    spelled=f"project.{APPLIED_ENUMS}",
+                )
+        if not enums_now:
+            _drop_empty_table(path, rf"project\.{APPLIED_ENUMS}")
+        if enums_now:
+            project[APPLIED_ENUMS] = enums_now
+        else:
+            project.pop(APPLIED_ENUMS, None)
+        notes.append(f"[project] {APPLIED_ENUMS} = {enums_now!r}")
     _owners, module_owners, _ = _provenance(root)
     for mod in modules(cfg):
         table = cfg.setdefault("module", {}).setdefault(mod, {})
@@ -9952,6 +10091,14 @@ def _toml_key(key: str) -> str:
     if _re.fullmatch(r"[A-Za-z0-9_-]+", key):
         return key
     return _toml_basic_string(key)
+
+
+def _drop_empty_table(path: Path, header: str) -> None:
+    """Remove the table *header* (a regex) from *path* when it holds no key."""
+    text = path.read_text(encoding="utf-8")
+    m = _re.search(rf"^\[{header}\][ \t]*\n((?:[ \t]*\n)*)", text, _re.M)
+    if m and not _re.match(r"[ \t]*[^\s\[]", text[m.end() :]):
+        _textio.write_text(path, text[: m.start()] + text[m.end() :])
 
 
 def _set_table_key(

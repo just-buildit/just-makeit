@@ -483,6 +483,10 @@ Commands:
                                 regenerate glue (binding/stub/cmake), preserve sacred
                                 _core.c. With a fragment path, copy it into objects/,
                                 add to include, then materialize.
+    --renumber ENUM             Accept a deliberate renumbering of [[enum]] ENUM
+                                (repeatable): its order moved off the one jm last
+                                applied by more than an append, which apply
+                                otherwise refuses (gh-2941).
   regenerate <component>        Delete a component's generated files and rebuild them
                                 from just-makeit.toml, lifting hand-written _core.c/
                                 _core.h bodies back in afterward (--discard skips this
@@ -545,8 +549,9 @@ Commands:
                                 deviation, which is not counted. Repeatable;
                                 combines with [project] status_allow. Cannot
                                 exempt: CTOR, DANGLING, DRIFT, DROPPED, FAMILY,
-                                GUARD, ORDER, STRICT EXAMPLES, UNDEFINED,
-                                UNEXPLAINED OPT-OUT, UNPARSEABLE, WHY.
+                                GUARD, ORDER, RENUMBER, STRICT EXAMPLES,
+                                UNDEFINED, UNEXPLAINED OPT-OUT, UNPARSEABLE,
+                                WHY.
     --json                      Emit a structured report ({path, state, allowed,
                                 dropped_symbols}).
     --diff                      Print a unified diff per stale file (and the
@@ -2192,9 +2197,22 @@ def _main() -> None:
 
         only: str | None = None
         positional: list[str] = []
-        for a in args[1:]:
+        renumber: set[str] = set()
+        rest = iter(args[1:])
+        for a in rest:
             if a.startswith("--only="):
                 only = a[len("--only=") :]
+            elif a.startswith("--renumber="):
+                renumber.add(a[len("--renumber=") :])
+            elif a == "--renumber":
+                name = next(rest, None)
+                if not name or name.startswith("-"):
+                    print(
+                        "error: --renumber requires an [[enum]] name.",
+                        file=sys.stderr,
+                    )
+                    sys.exit(1)
+                renumber.add(name)
             elif a == "--only":
                 print(
                     "error: --only requires a value (--only=NAME).",
@@ -2210,7 +2228,12 @@ def _main() -> None:
             )
             sys.exit(1)
         fragment = Path(positional[0]) if positional else None
-        _apply.run(Path.cwd(), fragment=fragment, only=only)
+        _apply.run(
+            Path.cwd(),
+            fragment=fragment,
+            only=only,
+            renumber=frozenset(renumber),
+        )
 
     elif cmd == "regenerate":
         _warn_schema()

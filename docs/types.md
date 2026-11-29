@@ -570,7 +570,11 @@ type = "enum:io_mode"
 codegen read path, so it behaves identically everywhere `string_enum:` does
 (choice flags, stubs, the C enum index) — the manifest just keeps the value
 list in one place. Value order is the C integer value, so **append only; never
-reorder**. Referring to an undeclared enum is an error. (Requires schema 7;
+reorder**: `jm apply` refuses a reorder, a removal or an insertion against the
+order it last applied, and `jm status --check` fails on one as `RENUMBER`, until
+it is restored, the values are bound with `enumerators` (below), or it is
+accepted on purpose with `jm apply --renumber <enum>` (gh-2941). Referring to an
+undeclared enum is an error. (Requires schema 7;
 run `jm upgrade`.)
 
 #### When the C values are not `0..n-1` — `enumerators`
