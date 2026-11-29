@@ -98,14 +98,14 @@ ______________________________________________________________________
 
 ## What is NOT automatically tested
 
-| Gap                                                       | Risk                                           | Mitigation                                                                             |
-| --------------------------------------------------------- | ---------------------------------------------- | -------------------------------------------------------------------------------------- |
-| New flag added to CLI but not to `_config.py`             | Flag silently dropped on `jm script` replay    | Add a round-trip test                                                                  |
-| New flag added but Makefile/template content not asserted | Wrong content ships                            | Add a content assertion in the relevant `test_*.py`                                    |
-| `make test` runner choice                                 | Shipped wrong once (v0.11.0)                   | `TestMakeTestRunner` in `test_new.py` now covers both Makefile variants and both modes |
-| Help text completeness                                    | New flags invisible in `--help`                | `tests/test_cli_flag_docs.py`, derived from the parsers                                |
-| Windows-specific template paths                           | Wrong on Windows only                          | `Examples (windows-latest, clang-cl)` in `ci.yml`, which feeds `CI passed` (gh-1368)   |
-| `--impl` / `--replace`                                    | Only `create::` is stored; no replay (gh-2998) | Tested in `TestImplCLI` in `test_cli.py`                                               |
+| Gap                                                       | Risk                                        | Mitigation                                                                             |
+| --------------------------------------------------------- | ------------------------------------------- | -------------------------------------------------------------------------------------- |
+| New flag added to CLI but not to `_config.py`             | Flag silently dropped on `jm script` replay | Add a round-trip test                                                                  |
+| New flag added but Makefile/template content not asserted | Wrong content ships                         | Add a content assertion in the relevant `test_*.py`                                    |
+| `make test` runner choice                                 | Shipped wrong once (v0.11.0)                | `TestMakeTestRunner` in `test_new.py` now covers both Makefile variants and both modes |
+| Help text completeness                                    | New flags invisible in `--help`             | `tests/test_cli_flag_docs.py`, derived from the parsers                                |
+| Windows-specific template paths                           | Wrong on Windows only                       | `Examples (windows-latest, clang-cl)` in `ci.yml`, which feeds `CI passed` (gh-1368)   |
+| `--impl` / `--replace`                                    | Only `create::`/`reset::` stored (gh-2998)  | Tested in `TestImplCLI` in `test_cli.py`                                               |
 
 ______________________________________________________________________
 

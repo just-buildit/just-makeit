@@ -95,23 +95,22 @@ def _expand_presets(args: list[str]) -> list[str]:
     return out
 
 
-def _unrecordable_create(
-    body: str, object_name: str, module: "str | None"
-) -> str:
-    """Why *body* cannot be recorded as ``create_impl``, or ``""``.
+def _unrecordable(body: str, object_name: str, module: "str | None") -> str:
+    """Why *body* cannot be recorded as a manifest ``*_impl``, or ``""``.
 
-    ``jm object --impl create::`` records the lifted body in the manifest
-    (gh-2959), so what `apply` replays has to be that body. Two are not: an
+    ``jm object --impl create::`` and ``reset::`` record the lifted body in
+    the manifest, as ``create_impl`` (gh-2959) and ``reset_impl``
+    (gh-2991), so what `apply` replays has to be that body. Two are not: an
     empty one reads back as no declaration, and ``apply`` substitutes the
     ``{component}`` family of placeholders into a manifest body.
 
     Examples
     --------
-    >>> _unrecordable_create("obj->n = 1;", "o", None)
+    >>> _unrecordable("obj->n = 1;", "o", None)
     ''
-    >>> _unrecordable_create("", "o", None)
+    >>> _unrecordable("", "o", None)
     'lifted an empty body, which the manifest cannot record.'
-    >>> print(_unrecordable_create('puts("{component}");', "o", None))
+    >>> print(_unrecordable('puts("{component}");', "o", None))
     lifted a body holding a `{...}` placeholder that `apply` substitutes.
     Change it with --replace.
     """
@@ -440,6 +439,16 @@ def run(args: list[str]) -> None:
         )
         sys.exit(1)
 
+    # gh-2991: there is no reset() to hold the lifted body, and dropping it
+    # would discard the author's code without saying so.
+    if no_reset and reset_impl_spec is not None:
+        print(
+            "error: --impl reset:: lifts a body into reset(), and --no-reset"
+            " removes reset(). Drop one.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
     # gh-208: delegation only makes sense for a per-sample scalar step().
     if step_delegates and (
         no_step
@@ -472,18 +481,30 @@ def run(args: list[str]) -> None:
             impl_body_obj = _I.load_impl(impl_spec, replacements)
         if create_impl_spec is not None:
             create_impl_body_obj = _I.load_impl(create_impl_spec, replacements)
-            why = _unrecordable_create(
-                create_impl_body_obj, object_name, module
-            )
-            if why:
-                print(f"error: --impl create:: {why}", file=sys.stderr)
-                sys.exit(1)
         if reset_impl_spec is not None:
             reset_impl_body_obj = _I.load_impl(reset_impl_spec, replacements)
         if destroy_impl_spec is not None:
             destroy_impl_body_obj = _I.load_impl(
                 destroy_impl_spec, replacements
             )
+
+    # gh-2959, gh-2991: the lifted bodies the manifest records, as its own
+    # `create_impl` / `reset_impl`, so every later render and `apply` read
+    # whose body each is. Inline, after `--replace`: the `_file` forms
+    # honour no `replace`.
+    impl_decl_obj: dict[str, str] = {}
+    for slot, body in (
+        ("create", create_impl_body_obj),
+        ("reset", reset_impl_body_obj),
+    ):
+        if body is None:
+            continue
+        why = _unrecordable(body, object_name, module)
+        if why:
+            print(f"error: --impl {slot}:: {why}", file=sys.stderr)
+            sys.exit(1)
+        impl_decl_obj[f"{slot}_impl"] = body
+
     # --streamable needs a block producer: a void-arg source (built-in steps)
     # or a variable_output method (blockwise). With neither, the flag is
     # recorded but stream() stays dormant until a variable_output method is
@@ -520,14 +541,7 @@ def run(args: list[str]) -> None:
         stream_block_default=stream_block_default_obj,
         impl_body=impl_body_obj,
         create_impl_body=create_impl_body_obj,
-        # gh-2959: recorded as the manifest's own `create_impl`, so every
-        # later render and `apply` read whose create() body it is. Inline,
-        # after `--replace`: `create_impl_file` honours no `replace`.
-        impl_decl=(
-            None
-            if create_impl_body_obj is None
-            else {"create_impl": create_impl_body_obj}
-        ),
+        impl_decl=impl_decl_obj or None,
         reset_impl_body=reset_impl_body_obj,
         destroy_impl_body=destroy_impl_body_obj,
         init_params=init_params_obj,
