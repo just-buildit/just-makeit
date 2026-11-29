@@ -254,8 +254,23 @@ def assert_a_rebuild_agrees(root: Path, kinds: tuple[str, ...]) -> None:
 # --------------------------------------------------------------------------
 
 
+#: The project `project` builds, once per worker (gh-2949): its fifteen
+#: commands cost more than most of the tests that use it, and every test
+#: gets a fresh COPY, never this tree, so none sees another's edits.
+_BUILT: "list[Path]" = []
+
+
 @pytest.fixture
-def project(tmp_path: Path) -> Path:
+def project(tmp_path_factory, tmp_path: Path) -> Path:
+    """A fresh copy of the project `_build` makes, built once per worker."""
+    if not _BUILT:
+        _BUILT.append(_build(tmp_path_factory.mktemp("gh1181-built")))
+    root = tmp_path / "sw"
+    shutil.copytree(_BUILT[0], root, symlinks=True)
+    return root
+
+
+def _build(tmp_path: Path) -> Path:
     """One project carrying a row of every table the replay reconstructs.
 
     Module object with a method, a property and a view; a module-level

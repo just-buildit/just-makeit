@@ -79,6 +79,15 @@ run exactly what the workflow runs:
     jobs, its ``install-deps-smoke`` and ``consumer-smoke`` are planned
     this way (gh-2626, gh-2832), and artifact.yml's pre-publish smoke legs.
 
+Every ``test`` leg holds a budget, its ``timeout`` in minutes, and may
+declare ``shards``; both come from ``MATRIX`` as an ``include`` entry per OS
+naming no Python, which GitHub's rule merges into that OS's legs (gh-2949).
+:func:`budgeted` refuses a leg without one, since the job's
+``timeout-minutes`` and its margin step (``make ci-leg-margin``) both read
+it, and :func:`sharded` splits a leg with ``shards`` N into N legs holding
+``shard = "K/N"``, which the job hands ``make test`` as ``TEST_SHARD``. Both
+apply to what is printed; :func:`owed` stays about which legs are owed.
+
 Prints ``matrix={"include": [...]}`` for ``$GITHUB_OUTPUT``, or ``matrix=``
 when nothing is owed: GitHub refuses an empty matrix, so the ``test`` job
 skips on an empty output instead. Then ``scope=`` (``pr``, ``tested`` or
@@ -418,9 +427,72 @@ def owed_named(
     return [x for x in legs if x not in on_pr]
 
 
+def budgeted(legs: "List[Leg]") -> "List[Leg]":
+    """*legs*, each holding its budget: a whole ``timeout`` in minutes.
+
+    The ``test`` job's ``timeout-minutes`` and its margin step both read a
+    leg's ``timeout`` (gh-2949), so it is declared once, in ``MATRIX``, as
+    an ``include`` entry per OS. A leg without one would run under an empty
+    ``timeout-minutes`` and a margin step with no budget, so it is refused.
+
+    Raises
+    ------
+    ValueError
+        Naming the first leg whose ``timeout`` is missing or not a whole
+        number of minutes above zero.
+
+    Examples
+    --------
+    >>> budgeted([{"os": "linux", "timeout": 45}])
+    [{'os': 'linux', 'timeout': 45}]
+    >>> budgeted([{"os": "mac"}])
+    Traceback (most recent call last):
+    ...
+    ValueError: test leg mac has no budget: give its os a whole "timeout" \
+in minutes, in MATRIX (gh-2949)
+    """
+    for leg in legs:
+        t = leg.get("timeout")
+        if not (isinstance(t, int) and not isinstance(t, bool) and t > 0):
+            raise ValueError(
+                f"test leg {_names([leg])} has no budget: give its os a "
+                'whole "timeout" in minutes, in MATRIX (gh-2949)'
+            )
+    return legs
+
+
+def sharded(legs: "List[Leg]") -> "List[Leg]":
+    """*legs*, each one declaring ``shards`` N split into N legs.
+
+    Leg K of N carries ``shard = "K/N"``, which ``make test TEST_SHARD=``
+    hands the suite as ``--jm-shard`` (tests/_shard.py: whole files, by a
+    digest of the path, so the N legs partition the suite). A leg with no
+    ``shards``, or 1, runs the whole suite and carries no ``shard``.
+
+    Examples
+    --------
+    >>> [x.get("shard") for x in sharded([{"os": "a", "shards": 2},
+    ...                                   {"os": "b"}])]
+    ['1/2', '2/2', None]
+    """
+    out: "List[Leg]" = []
+    for leg in legs:
+        n = int(leg.get("shards", 1))
+        out += (
+            [dict(leg, shard=f"{k}/{n}") for k in range(1, n + 1)]
+            if n > 1
+            else [leg]
+        )
+    return out
+
+
 def _names(legs: "List[Leg]") -> str:
     return ", ".join(
-        " ".join(str(x[k]) for k in ("name", "os", "python-version") if k in x)
+        " ".join(
+            str(x[k])
+            for k in ("name", "os", "python-version", "shard")
+            if k in x
+        )
         for x in legs
     )
 
@@ -446,6 +518,7 @@ def main(argv: "List[str] | None" = None) -> int:
             head_ref,
             pr_os,
         )
+        legs = sharded(budgeted(legs))
         value = json.dumps({"include": legs}) if legs else ""
         print(f"matrix={value}")
         print(

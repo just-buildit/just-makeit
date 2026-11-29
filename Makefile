@@ -381,7 +381,8 @@ EXAMPLES_IGNORE = $(addprefix --ignore=,$(PROJECT_ENV_TESTS))
 PYTEST_SUITE      = $(PYTEST) $(PYTEST_PARALLEL) $(EXAMPLES_IGNORE)
 # `test` is the default suite and, in a Python-only repo, IS the Python suite —
 # named once here rather than defined twice.
-TEST_PYTHON_CMD   = $(PYTEST_SUITE) -v
+TEST_PYTHON_CMD   = $(PYTEST_SUITE) -v \
+                    $(if $(TEST_SHARD),--jm-shard=$(TEST_SHARD))
 # The examples whose GOLDEN records what jm's generated code and drift
 # reports look like to an upgrading project. `test-examples` alone ran
 # them, so an emitter change passed `make test` and went red only in CI:
@@ -390,7 +391,12 @@ TEST_PYTHON_CMD   = $(PYTEST_SUITE) -v
 GOLDEN_EXAMPLES   = stale_project
 TEST_GOLDENS_CMD  = $(PYTEST_EXAMPLES) tests/test_examples.py -v \
                     -k "$(GOLDEN_EXAMPLES)"
-TEST_CMD          = $(TEST_PYTHON_CMD) && $(TEST_GOLDENS_CMD)
+# gh-2949: TEST_SHARD=K/N runs shard K of N of the suite (tests/_shard.py,
+# whole files by a digest of the path), one CI leg per K on the slow OSes;
+# the goldens ride in shard 1 alone. Empty, the whole suite and the goldens.
+TEST_SHARD       ?=
+TEST_CMD          = $(TEST_PYTHON_CMD) \
+                    $(if $(filter-out 1/%,$(TEST_SHARD)),,&& $(TEST_GOLDENS_CMD))
 TEST_FAST_CMD     = $(PYTEST_SUITE) -x -q
 # EXAMPLES_K narrows the run with pytest -k, e.g. to one example while
 # regenerating its golden (see stale_project). Empty = all.
