@@ -572,6 +572,7 @@ def replay_project(
     if prefix_checks:
         prefix_errors(cfg, temp_root, project_root)
     enum_hook_errors(cfg, temp_root, project_root)
+    enum_fragment_errors(cfg, project_root)
 
 
 def prefix_errors(cfg: dict, temp_root: Path, project_root: Path) -> None:
@@ -661,6 +662,76 @@ def enum_hook_errors(cfg: dict, temp_root: Path, project_root: Path) -> None:
         )
     if errors:
         C._refuse(errors)
+
+
+def refuse_stale_hooks(root: Path) -> None:
+    """Refuse the tree a command left if a hook no longer compiles in it.
+
+    gh-2948. `_cli.main` asks this after every command that changes the
+    project, whatever it regenerated -- a module's binding or a standalone
+    object's -- and `_undo` puts the tree back on the refusal.
+    """
+    hooks = [
+        p
+        for p in INC.src_root(root).rglob("*.c")
+        if p.name.endswith(_extrahook.HOOK_SUFFIXES)
+    ]
+    if any(
+        "_enum" in p.read_text(encoding="utf-8", errors="replace")
+        for p in hooks
+    ):
+        enum_hook_errors(C.load(root), root, root)
+
+
+def enum_fragment_errors(cfg: dict, project_root: Path) -> None:
+    """Refuse a kept fragment whose enum bodies cannot follow (gh-2948).
+
+    `_docsync.enum_blockers`, asked before `apply` writes anything and so
+    that `status` reports the same refusal. A member verb meets it in
+    `_docsync.reconcile_fragment`.
+    """
+    from . import _docsync
+    from . import _object as O
+    from . import _render as R
+
+    # `status` replays over a copy with the fragments deleted; the user's
+    # are where it says.
+    kept = Path(O._FRAGMENT_ROOT_OVERRIDE or project_root)
+    errors: "list[str]" = []
+    for mod in C.modules(cfg):
+        if C.is_no_generate_module(cfg, mod):
+            continue
+        cname = C.module_paths(mod).cname
+        ext_dir = INC.src_path(kept, cname, cfg)
+        if not any(
+            "_enum" in p.read_text(encoding="utf-8", errors="replace")
+            for p in ext_dir.glob(f"{cname}_ext_*.c")
+        ):
+            continue
+        ctxs = O.build_component_ctxs(
+            project_root, cfg, mod, C.project_name(cfg)
+        )
+        unit = O.module_enum_c(ctxs)
+        for ctx in ctxs:
+            name = INC.fragment_name(
+                cname, ctx.get("frag_id", ctx["component"])
+            )
+            frag = ext_dir / name
+            if not frag.is_file() or (
+                ctx.get("fragment_kind") == C.FRAGMENT_GENERATED
+            ):
+                continue
+            if not C.may_write_module_file(cfg, mod, kept, frag):
+                continue
+            have, _ = _enumc.migrate(frag.read_text(encoding="utf-8"), unit)
+            errors += [
+                f"{frag.relative_to(kept).as_posix()}: {why}"
+                for why in _docsync.enum_blockers(
+                    have, R.render_module_ext_fragment(ctx)
+                )
+            ]
+    if errors:
+        C._refuse(errors + [_docsync.ENUM_KEPT_FIX])
 
 
 def _cmake_is_jms(real: str, rendered: str, comp: str, cfg: dict) -> bool:

@@ -2585,6 +2585,15 @@ def run(
             " renumber on\n"
             "  purpose, run `jm apply --renumber <enum>`. See gh-2941."
         )
+        print(
+            textwrap.fill(
+                C.ENUMERATORS_RERENDER,
+                width=76,
+                initial_indent="  ",
+                subsequent_indent="  ",
+                break_on_hyphens=False,
+            )
+        )
         print(f"  {_report.verdict('RENUMBER')}")
         print()
     # gh-2465: printed under --check too, for gh-1076's reason above.

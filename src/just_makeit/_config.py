@@ -405,6 +405,13 @@ def load(root: Path) -> dict:
     dupes = duplicate_name_errors(cfg) + shared_record_errors(cfg)
     if dupes:
         _refuse(dupes)
+    # gh-2948: two [[enum]] rows one extension would publish as one
+    # attribute.
+    from ._enumc import attribute_errors
+
+    same_attribute = attribute_errors(cfg)
+    if same_attribute:
+        _refuse(same_attribute)
     # gh-2926: a name jm would derive a C name in `Py` / `_Py` from, which
     # is `Python.h`'s; here, so the compiler is not what reports it.
     from ._csym import reserved_errors
@@ -2470,6 +2477,13 @@ def save(root: Path, cfg: dict) -> None:
     clashes = namespace_errors(cfg)
     if clashes:
         _refuse(clashes)
+    # gh-2948: and two enums published as one attribute, so the command
+    # that would make the second is the one refused.
+    from ._enumc import attribute_errors
+
+    same_attribute = attribute_errors(cfg)
+    if same_attribute:
+        _refuse(same_attribute)
     # gh-2926: and a derived name in CPython's namespace, for the same one.
     from ._csym import reserved_errors
 
@@ -5980,6 +5994,17 @@ def enum_record(
     return out
 
 
+#: What taking the `enumerators` route costs where a module object's binding
+#: fragment is the author's: `apply`'s refusal and `status`'s RENUMBER both
+#: offer the route, so both say it (gh-2948).
+ENUMERATORS_RERENDER = (
+    "Binding `enumerators` changes what a function passes to C: in a module"
+    " object's kept binding fragment, `apply` then names each function still"
+    " passing positions. Delete each with its table row and apply again,"
+    " which renders them."
+)
+
+
 def renumber_refusal(found: "list[Renumbered]") -> str:
     """`apply`'s refusal for *found*, naming both routes (gh-2941)."""
     names = " ".join(f"--renumber {r.name}" for r in found)
@@ -5988,7 +6013,8 @@ def renumber_refusal(found: "list[Renumbered]") -> str:
          "Append new values instead (only an append keeps every stored int), "
          "or bind each value to a C constant with `enumerators`, which pins "
          "its number (gh-1450). To renumber on purpose -- nothing stored "
-         f"yet -- run `jm apply {names}`."]
+         f"yet -- run `jm apply {names}`.",
+         ENUMERATORS_RERENDER]
     )  # fmt: skip
 
 

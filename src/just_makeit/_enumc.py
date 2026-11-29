@@ -167,6 +167,49 @@ def reverse_name(prefix: str, name: str) -> str:
     return _REVERSE + _key(prefix, name)
 
 
+def family(table: str) -> "tuple[str, str]":
+    """``(values, reverse)``: the other names declared for *table*'s enum.
+
+    >>> family(symbols("Acq", "k")[1])
+    ('_enumval_3_Acq_k', '_enumstr_3_Acq_k')
+    >>> family(symbols("", "index")[1])
+    ('_enumval_index', '_enumstr_index')
+    """
+    key = table[len(_TABLE) :]
+    return (_VALUES + key, _REVERSE + key)
+
+
+#: A use of one enum's table, constants or reverse lookup; group 1 its key.
+_MEMBER = re.compile(r"\b(?:_enum_|_enumval_|_enumstr_)(\w+)")
+
+
+def tables_used(code: str, declared: "Iterable[str]") -> "set[str]":
+    """The tables among *declared* whose family *code* names. The lookups
+    are not a member of any: they search whatever table they are handed.
+
+    *declared* is the tables jm declares for the file (:func:`jm_tables`):
+    an author's own identifier may start the same way.
+
+    >>> code = "_enumstr_k(v); _enumfind_A(_enum_1_A_j, s); _enum_mine"
+    >>> sorted(tables_used(code, {"_enum_k", "_enum_1_A_j"}))
+    ['_enum_1_A_j', '_enum_k']
+    """
+    named = {_TABLE + m.group(1) for m in _MEMBER.finditer(code)}
+    return named & set(declared)
+
+
+def jm_tables(existing: "Iterable[str]", rendered: "Iterable[str]") -> "set":
+    """The enum tables jm declares for a kept file: every one the render
+    declares, and each class table the file still has from an earlier one.
+
+    >>> sorted(jm_tables(["_enum_1_A_j", "_enum_mine"], ["_enum_1_A_k"]))
+    ['_enum_1_A_j', '_enum_1_A_k']
+    """
+    return {n for n in rendered if n.startswith(_TABLE)} | {
+        n for n in existing if n.startswith(_TABLE) and old_name(n) is not None
+    }
+
+
 def _old_key(key: str) -> str:
     m = _SCOPED_KEY.fullmatch(key)
     if not m:
@@ -218,7 +261,13 @@ def renames(rendered: str) -> "tuple[dict[str, str], set[str]]":
     >>> sorted(tables)
     ['_enum_3_Acq_k', '_enum_index']
     """
-    found = set(_ANY_NAME.findall(rendered))
+    # Imported here: `_docsync` imports `_render`, which imports this
+    # module.
+    from ._docsync import _code_mask
+
+    # Code only: a comment mentioning an older name does not make it one
+    # jm still writes.
+    found = set(_ANY_NAME.findall(_code_mask(rendered)))
     out: "dict[str, str]" = {}
     # Tables first: where two old spellings coincide, the old C did not
     # compile, and the table is the one other C names.
@@ -338,6 +387,111 @@ def hook_errors(
                 " never edits this file, so respell each yourself"
             )
     return errors
+
+
+def _extensions(cfg: dict) -> "Iterable[tuple[str, list[tuple]]]":
+    """``(label, types)`` for each extension that publishes enums: a
+    module's objects and the views it registers, and each standalone object.
+    *types* are the arguments `_context.enum_publication` takes."""
+    from . import _config as C
+    from ._stubs import view_overlay
+
+    def one(owner: dict, name: str, cls: str) -> tuple:
+        return (name, cls, C.methods(owner, name), C.properties(owner, name))
+
+    grouped: "set[str]" = set()
+    for module in C.modules(cfg):
+        objects = C.module_objects(cfg, module)
+        grouped.update(objects)
+        types = [one(cfg, o, C.resolved_class_name(cfg, o)) for o in objects]
+        for parent, view in C.module_views(cfg, module):
+            synth, overlay = view_overlay(cfg, parent, view)
+            types.append(one(overlay, synth, view["class_name"]))
+        yield f"module `{module}`", types
+    for obj in C.components(cfg):
+        if obj not in grouped and isinstance(cfg.get(obj), dict):
+            cls = C.resolved_class_name(cfg, obj)
+            yield f"object `{obj}`", [one(cfg, obj, cls)]
+
+
+def attribute_errors(cfg: dict) -> "list[str]":
+    """Each published attribute two ``[[enum]]`` rows would both be.
+
+    gh-2948. An extension publishes each enum its types index under the name
+    upper-cased (:func:`py_name`), once: of ``kind`` and ``Kind`` in one
+    extension, the first was published and the other's choices silently
+    dropped. In two extensions they are two attributes, so only one that
+    would hold both is refused. So too for one name declared twice with
+    different choices, of which only one row is read: refused where an
+    extension publishes it. A row repeated word for word loses nothing.
+
+    The extensions' enums are asked of `_context.enum_publication`, which
+    the stub is written from.
+
+    >>> two = {"enum": [{"name": "kind", "values": ["a"]},
+    ...                 {"name": "Kind", "values": ["b"]}]}
+    >>> prop = lambda e: {"properties": [
+    ...     {"name": "p", "type": "int", "enum": e}]}
+    >>> attribute_errors({**two, "one": prop("kind"), "two": prop("Kind")})
+    []
+    >>> both = {"properties": prop("kind")["properties"] + [
+    ...     {"name": "q", "type": "int", "enum": "Kind"}]}
+    >>> print(attribute_errors({**two, "one": both})[0].split(" -- ")[0])
+    object `one` publishes [[enum]] 'kind' and [[enum]] 'Kind' as one \
+attribute `KIND`
+    >>> twice = {"enum": two["enum"][:1] * 2, "one": prop("kind")}
+    >>> attribute_errors(twice)
+    []
+    >>> twice["enum"] = [two["enum"][0], {"name": "kind", "values": ["z"]}]
+    >>> print(attribute_errors(twice)[0].split(" -- ")[0])
+    object `one` publishes [[enum]] 'kind', declared twice with different \
+choices
+    """
+    from . import _config as C
+
+    rows: "dict[str, set]" = {}
+    for e in cfg.get("enum", []):
+        if e.get("name"):
+            rows.setdefault(str(e["name"]), set()).add(
+                (
+                    tuple(e.get("values", [])),
+                    tuple(e.get("enumerators") or ()),
+                )
+            )
+    differing = {n for n, said in rows.items() if len(said) > 1}
+    if not differing and len({py_name(n) for n in rows}) == len(rows):
+        return []
+    # Imported here: `_context` imports this module.
+    from ._context._methods import enum_publication
+
+    enums = C.enums(cfg)
+    errors: "list[str]" = []
+    for label, types in _extensions(cfg):
+        first: "dict[str, str]" = {}
+        for name, cls, methods, properties in types:
+            try:
+                entries = enum_publication(
+                    name, cls, methods, properties, enums
+                )
+            except ValueError:
+                # An unknown enum, or a row the render refuses by itself.
+                continue
+            for entry in entries:
+                if entry["enum"] in differing:
+                    errors.append(
+                        f"{label} publishes [[enum]] '{entry['enum']}',"
+                        " declared twice with different choices -- only one"
+                        " row is read, so remove the other."
+                    )
+                other = first.setdefault(entry["py"], entry["enum"])
+                if other != entry["enum"]:
+                    errors.append(
+                        f"{label} publishes [[enum]] '{other}' and [[enum]]"
+                        f" '{entry['enum']}' as one attribute `{entry['py']}`"
+                        " -- an enum is published under its name in upper"
+                        " case, so rename one."
+                    )
+    return list(dict.fromkeys(errors))
 
 
 def render_tables(

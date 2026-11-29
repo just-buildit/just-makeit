@@ -877,7 +877,14 @@ def main() -> None:
     ):
         try:
             _refuse_while_files_wait(sys.argv[1:])
+            changes = _project_changed_by(args)
             _main()
+            # gh-2948: what it regenerated, its hand-written hooks compile
+            # against; refused here, `_undo` puts the tree back.
+            if changes is not None and not _HELP & set(args[1:]):
+                from ._apply import refuse_stale_hooks
+
+                refuse_stale_hooks(changes)
             _undo.commit()
         except Refusal as exc:
             if _debug():

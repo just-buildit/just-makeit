@@ -573,8 +573,11 @@ list in one place. Value order is the C integer value, so **append only; never
 reorder**: `jm apply` refuses a reorder, a removal or an insertion against the
 order it last applied, and `jm status --check` fails on one as `RENUMBER`, until
 it is restored, the values are bound with `enumerators` (below), or it is
-accepted on purpose with `jm apply --renumber <enum>` (gh-2941). Referring to an
-undeclared enum is an error. (Requires schema 7;
+accepted on purpose with `jm apply --renumber <enum>` (gh-2941). Binding
+`enumerators` changes what a function passes to C: in a module object's kept
+binding fragment, `apply` then names each function still passing positions;
+delete each with its table row and apply again, which renders them. Referring
+to an undeclared enum is an error. (Requires schema 7;
 run `jm upgrade`.)
 
 #### When the C values are not `0..n-1` — `enumerators`
@@ -605,6 +608,31 @@ list also attaches each constant's `///<` doc to its choice in the
 docstrings. Worked end to end:
 [Binding a C enum whose values are not 0..n-1](examples/enum_constants.md).
 
+#### Editing an enum a module object already uses
+
+A module object's binding fragment is yours, and `apply` never rewrites its
+wrapper bodies. It does keep what is jm's there in step with the `[[enum]]`:
+the choice strings, their C constants, the reverse lookup, and each getter's
+range check and its message all move together when a choice is added,
+removed, reordered or renamed. A member verb does the same. (Without
+`enumerators`, removing or reordering a choice renumbers it, which `apply`
+refuses until you pass `--renumber`.)
+
+Some edits change what a body itself has to say, so `apply`, `status` and a
+member verb refuse them, naming each function:
+
+- the enum gains or loses `enumerators`;
+- jm's own conversion in a function it renders by that name uses a table
+    the member no longer has: it was given another enum or none (renaming the
+    `[[enum]]` included). A body written before the member had an enum has no
+    conversion, and is left as it is, as are your own reads beside jm's;
+- the enum loses choices and your own code subscripts its table.
+
+Delete each named function together with its table row, then run `apply`
+until `status --check` passes; jm renders them again. Where a body of yours
+is right as it is, name the fragment in `[project] status_allow` and jm
+leaves the whole file alone.
+
 #### Reading an enum from Python — the published value
 
 An integer from the C side can reach Python without going through an
@@ -612,7 +640,9 @@ An integer from the C side can reach Python without going through an
 a file. Each `[[enum]]` that a module's or object's bindings index is
 therefore also published as an attribute of the extension module its object
 is built into, named by its `name` in upper case, so the reader decodes the
-integer with the same list the binding uses:
+integer with the same list the binding uses. Two names differing only in
+case would be one attribute, so an extension that would publish both is
+refused:
 
 ```python
 from proj.eng import ENG_STATE   # [[enum]] name = "eng_state"
