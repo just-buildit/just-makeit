@@ -1950,6 +1950,7 @@ def run(
             no_reset=no_reset,
         ),
         csym=ctx["csym"],
+        readback_vars=vars_ or [],
     )
 
     if create_impl_body is not None:
