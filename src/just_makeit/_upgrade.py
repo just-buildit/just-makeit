@@ -34,6 +34,7 @@ from __future__ import annotations
 
 from . import _textio
 
+import os
 import re
 import sys
 from dataclasses import dataclass
@@ -45,6 +46,7 @@ from . import _keys
 from . import _render as R
 from . import _incpath as INC
 from . import _csym as CSYM
+from . import _links as LK
 
 
 @dataclass
@@ -288,7 +290,9 @@ def _repair_complex_spelling(root: Path) -> "list[Path]":
         base = root / rel
         if not base.is_dir():
             continue
-        for path in sorted(base.rglob("*")):
+        for path in sorted(
+            LK.rglob(base, "*", why=LK.whole("the C an upgrade respells"))
+        ):
             if not path.is_file():
                 continue
             if path.suffix not in (".c", ".h"):
@@ -582,7 +586,7 @@ _INCLUDE_LINE = re.compile(
 _TOML_STRING = CSYM.TOML_STRING
 
 
-def _nested_projects(root: Path) -> "list[Path]":
+def _nested_projects(root: Path, *, why: "LK.Why") -> "list[Path]":
     """Directories below *root* holding a manifest of their own.
 
     Each is ANOTHER project -- a downstream example, a test fixture -- with
@@ -590,29 +594,49 @@ def _nested_projects(root: Path) -> "list[Path]":
     (``examples/downstream-jm``), and respelling its ``"clib_common.h"`` as
     this project's would have pointed it at the wrong file. Its own `jm
     upgrade` is what moves it.
+
+    *why* says what the caller does with the answer (`_links.whole` for the
+    upgrade that rewrites, `_links.check` for a check that must see what it
+    would): a directory that cannot be read is answered by `_links`.
     """
     return sorted(
         m.parent
-        for m in root.rglob(C.FILENAME)
+        for m in LK.rglob(root, C.FILENAME, why=why, prune=_is_skipped_name)
         if m.parent != root and not _skipped_dir(m.relative_to(root).parts)
     )
 
 
+def _is_skipped_name(name: str) -> bool:
+    """Whether a directory named *name* is one `_skipped_dir` drops."""
+    return name.startswith((".", "build"))
+
+
 def _skipped_dir(parts: "tuple[str, ...]") -> bool:
-    return any(p.startswith(".") or p.startswith("build") for p in parts[:-1])
+    return any(_is_skipped_name(p) for p in parts[:-1])
 
 
-def _project_files(root: Path, want) -> "list[Path]":
+def _project_files(root: Path, want, *, why: "LK.Why") -> "list[Path]":
     """The project's own files *want* accepts: not build trees, not dot-dirs,
-    not the virtualenv, and nothing inside a nested project."""
-    nested = _nested_projects(root)
+    not the virtualenv, and nothing inside a nested project.
+
+    A directory it would drop is not entered, so one that cannot be read
+    stops nothing; any other that cannot is answered by `_links` for *why*
+    (`_links.whole` where the files are rewritten, `_links.check` where they
+    are only read).
+    """
+    nested = _nested_projects(root, why=why)
+    away = LK.parked()
     out = []
-    for path in sorted(root.rglob("*")):
+    for path in sorted(LK.rglob(root, "*", why=why, prune=_is_skipped_name)):
         if _skipped_dir(path.relative_to(root).parts):
             continue
         if any(n in path.parents for n in nested):
             continue
-        if path.is_file() and want(path):
+        # gh-2947: the file a link now set aside led to is not a second
+        # file while the rebuild renders the link's name afresh.
+        if away and os.path.realpath(path) in away:
+            continue
+        if LK.is_file(path, why) and want(path):
             out.append(path)
     return out
 
@@ -651,7 +675,11 @@ def respell_includes(root: Path, moved: "dict[str, str]") -> "list[str]":
         return f"{lead}{open_}{moved[name]}{close}"
 
     touched: "list[str]" = []
-    for f in _project_files(root, lambda p: p.suffix in _C_SUFFIXES):
+    for f in _project_files(
+        root,
+        lambda p: p.suffix in _C_SUFFIXES,
+        why=LK.whole("every C file whose includes an upgrade respells"),
+    ):
         text = f.read_text(encoding="utf-8", errors="surrogateescape")
         new = _INCLUDE_LINE.sub(lambda m: spell(m, f), text)
         if new != text:
@@ -712,7 +740,11 @@ def _prefix_headers(root: Path) -> None:
         )
         return
     moved = {
-        p.relative_to(inc).as_posix() for p in inc.rglob("*") if p.is_file()
+        p.relative_to(inc).as_posix()
+        for p in LK.rglob(
+            inc, "*", why=LK.whole("the headers an upgrade moves")
+        )
+        if p.is_file()
     }
     # A configured template moves the header it produces, too: doppler's
     # `wfm/wfm_plan_dsp_hash.h.in` becomes `${CMAKE_BINARY_DIR}/native/inc/
@@ -731,7 +763,9 @@ def _prefix_headers(root: Path) -> None:
         re.M,
     )
     for f in _project_files(
-        root, lambda p: p.name == "CMakeLists.txt" or p.suffix == ".cmake"
+        root,
+        lambda p: p.name == "CMakeLists.txt" or p.suffix == ".cmake",
+        why=LK.whole("every CMake file whose paths an upgrade respells"),
     ):
         text = f.read_text(encoding="utf-8")
         new = (
@@ -743,12 +777,15 @@ def _prefix_headers(root: Path) -> None:
             _textio.write_text(f, new)
             touched.append(f.relative_to(root).as_posix())
 
-    # The move itself: the whole directory, one level down. Through a
-    # sibling so a component named after the package moves too.
-    staging = inc.with_name(inc.name + ".jm-upgrade")
-    inc.rename(staging)
-    inc.mkdir()
-    staging.rename(INC.header_root(root, to))
+    # The move itself: every entry, one level down. Through a staging
+    # directory so a component named after the package moves too, and entry
+    # by entry so a linked `native/inc` stays the link it is (gh-2947).
+    held = sorted(inc.iterdir())
+    staging = inc / ".jm-upgrade"
+    staging.mkdir()
+    for entry in held:
+        LK.move(entry, staging / entry.name)
+    LK.move(staging, INC.header_root(root, to))
     print(
         f"  move    {INC.INC_DIR}/* -> {INC.rel('', to)}"
         f"  ({len(moved)} file(s))"
@@ -759,7 +796,9 @@ def _prefix_headers(root: Path) -> None:
         if rel.startswith(moved_prefix):
             rel = INC.rel(rel[len(moved_prefix) :], to)
         print(f"  update  {rel}  (header references)")
-    for nested in _nested_projects(root):
+    for nested in _nested_projects(
+        root, why=LK.whole("the projects an upgrade leaves alone")
+    ):
         print(
             f"  skip    {nested.relative_to(root).as_posix()}/  (its own"
             f" project: run `jm upgrade` there; an include of this"
@@ -807,7 +846,7 @@ def _rename_superseded(
             print(f"\n{_apply.superseded_advice(root, old, new)}")
             continue
         (root / new).parent.mkdir(parents=True, exist_ok=True)
-        (root / old).rename(root / new)
+        LK.move(root / old, root / new)
         # An owned file's token names it (gh-1589): carry the ownership
         # across the rename, or the moved file silently becomes the author's.
         from . import _render as R
@@ -866,7 +905,11 @@ def _respell_c_prefix(root: Path) -> "tuple[list[Path], dict[str, str]]":
     # gh-1669: the macros that paste a stem, read before any file moves.
     macros = CSYM.project_macros(root)
     changed = []
-    for path in _project_files(root, lambda p: p.suffix in _C_SUFFIXES):
+    for path in _project_files(
+        root,
+        lambda p: p.suffix in _C_SUFFIXES,
+        why=LK.whole("every C file whose names an upgrade respells"),
+    ):
         text = path.read_text(encoding="utf-8")
         new = CSYM.respell_c(text, names, stems, macros)
         if new != text:

@@ -42,12 +42,14 @@ Python sites that still spell one by hand.
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
 from . import _incpath as INC
 from ._keys import truthy
 from ._docstring import TRIPLE_QUOTE
+from . import _links as LK
 
 #: The template slots whose value depends on the project's symbol stem.
 #: `render()` refuses a template that uses one when its context lacks it --
@@ -655,7 +657,9 @@ def _derived_by_dir(tree: Path, cfg: dict) -> "dict[str, set[str]]":
     echoed = _echoed(cfg)
     out: "dict[str, set[str]]" = {}
     root = INC.header_root(tree, cfg)
-    for h in sorted(root.rglob("*.h")):
+    for h in sorted(
+        LK.rglob(root, "*.h", why=LK.check("the names the headers derive"))
+    ):
         rel = h.relative_to(root).as_posix()
         where = h.parent.relative_to(root).as_posix() or "."
         text = h.read_text(encoding="utf-8", errors="replace")
@@ -975,7 +979,13 @@ def renames(tree: Path, cfg: dict) -> "dict[str, str]":
     # and declared in no header. Duplicates stay header-only -- there a
     # declaration and its definition would count twice.
     found = set(_derived_by_dir(tree, cfg)) | set(property_accessors(cfg))
-    for c in sorted((tree / "native").rglob("*.c")):
+    for c in sorted(
+        LK.rglob(
+            (tree / "native"),
+            "*.c",
+            why=LK.check("the C names a c_prefix respells"),
+        )
+    ):
         found |= {
             n
             for n in declared(c.read_text(encoding="utf-8", errors="replace"))
@@ -1077,7 +1087,13 @@ def collisions(root: Path, tree: Path, cfg: dict) -> "list[str]":
     if not new:
         return []
     owning: "dict[str, set[str]]" = {}
-    for f in sorted(tree.rglob("*")):
+    for f in sorted(
+        LK.rglob(
+            tree,
+            "*",
+            why=LK.check("the C files a derived name could collide in"),
+        )
+    ):
         if f.suffix not in _upgrade._C_SUFFIXES or not f.is_file():
             continue
         text = f.read_text(encoding="utf-8", errors="replace")
@@ -1138,23 +1154,37 @@ def collisions(root: Path, tree: Path, cfg: dict) -> "list[str]":
     # umbrella -- doppler's `dp_syncword.h`, the collision this was filed
     # for, gh-1657.)
     files = _upgrade._project_files(
-        root, lambda p: p.suffix in _upgrade._C_SUFFIXES
+        root,
+        lambda p: p.suffix in _upgrade._C_SUFFIXES,
+        why=LK.check("the C files a derived name could collide in"),
     )
     # gh-1669: a stem passed to a macro that pastes it into a derived name
     # AND one that is not -- no spelling of the argument is right, so the
     # upgrade must not guess and `apply` must not pass it.
     macros = project_macros(root)
     stems = macro_stems(cfg)
+    # gh-2947: a file has every name a link gives it. `native/src/eng/
+    # eng_core.c` linked to `held/eng_core.c` is ONE file, owned wherever
+    # any of its names is, so its target is not a second author file
+    # declaring what the owning file declares.
+    homes: "dict[str, set[str]]" = {}
+    for p in files:
+        homes.setdefault(os.path.realpath(p), set()).add(
+            INC.layout_free(p.relative_to(root).as_posix(), cfg)
+        )
+
+    def owned_in(p: Path, n: str) -> bool:
+        return not homes[os.path.realpath(p)].isdisjoint(owning.get(n, set()))
+
     for p in files:
         rel = p.relative_to(root).as_posix()
         text = p.read_text(encoding="utf-8", errors="replace")
         for at, end, why, _label in pasted_stems(text, names, stems, macros):
             if end is None:
                 out.append(f"{rel}:{text.count(chr(10), 0, at) + 1}: {why}")
-        where = INC.layout_free(rel, cfg)
         found = declared(text)
         for n in sorted(found & new):
-            if where in owning.get(n, set()):
+            if owned_in(p, n):
                 continue
             out.append(
                 f"{rel}:{_line_of(text, n)} already declares `{n}`, the name"
@@ -1165,7 +1195,7 @@ def collisions(root: Path, tree: Path, cfg: dict) -> "list[str]":
         # An old name is owned where its new spelling is: a sacred file
         # still spelling it bare is jm's, awaiting the respell.
         for old in sorted(found & names.keys()):
-            if where in owning.get(names[old], set()):
+            if owned_in(p, names[old]):
                 continue
             out.append(
                 f"{rel}:{_line_of(text, old)} declares its own `{old}`, which"
@@ -1199,7 +1229,9 @@ def _author_files(root: Path) -> "list[Path]":
             _createonly.PARTIAL,
         )
 
-    return _upgrade._project_files(root, mine)
+    return _upgrade._project_files(
+        root, mine, why=LK.check("the author's C files a refusal names")
+    )
 
 
 def old_names_pattern(names: "dict[str, str]") -> "re.Pattern":
@@ -1620,7 +1652,9 @@ def project_macros(root: Path) -> Macros:
     from . import _upgrade
 
     files = _upgrade._project_files(
-        root, lambda p: p.suffix in _upgrade._C_SUFFIXES
+        root,
+        lambda p: p.suffix in _upgrade._C_SUFFIXES,
+        why=LK.check("the macros that paste a name"),
     )
     found = paste_macros(
         p.read_text(encoding="utf-8", errors="replace") for p in files
@@ -2311,7 +2345,9 @@ def walked(root: Path) -> "set[Path]":
     from . import _upgrade
 
     files = _upgrade._project_files(
-        root, lambda p: p.suffix in _upgrade._C_SUFFIXES
+        root,
+        lambda p: p.suffix in _upgrade._C_SUFFIXES,
+        why=LK.check("the C files an impl file's function name follows"),
     )
     return {p.resolve() for p in files}
 

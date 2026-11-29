@@ -85,6 +85,8 @@ from ._context._destroy import PARK_FIELD
 from . import _inflight
 from ._perprocess import Bounded, per_process
 from ._keys import truthy
+from ._links import lexical
+from . import _links as LK
 
 # When `jm apply` regenerates glue, it replays the scaffold into a throwaway
 # temp tree whose headers carry only template Doxygen. Docstring derivation
@@ -168,7 +170,9 @@ def _resolve_quoted_include(
     # An absolute *rel* makes `base / rel` that path, so the one containment
     # test below refuses it as it refuses a `../` that climbs out.
     for base in ([here] if here is not None else []) + [root]:
-        path = (base / rel).resolve()
+        # gh-2947: contained by name, so a header the project links from
+        # elsewhere is still its own.
+        path = lexical(base / rel)
         if path.is_relative_to(root) and path.is_file():
             return path
     return None
@@ -219,7 +223,7 @@ def _included_member_docs(
     structs: dict[str, dict[str, str]] = {}
     blocks: dict[str, str] = {}
     seen: set[Path] = set()
-    root = inc_root.resolve()
+    root = lexical(inc_root)
     pending: list[tuple[str, Path | None]] = [(text, origin)]
     while pending:
         body_text, here = pending.pop()
@@ -1962,10 +1966,16 @@ def orphan_fragments(root: Path, cfg: dict) -> "list[str]":
         }
         texts = {
             p.name: p.read_text(encoding="utf-8", errors="replace")
-            for p in d.glob("*.c")
+            for p in LK.files(
+                d, "*.c", why=LK.check("the fragments no binding owns")
+            )
             if p.is_file()
         }
-        for f in sorted(d.glob(f"{cname}_ext_*.c")):
+        for f in LK.files(
+            d,
+            f"{cname}_ext_*.c",
+            why=LK.check("the fragments no binding owns"),
+        ):
             if f.name in owned or f.name.endswith(HOOK_SUFFIXES):
                 continue
             if any(

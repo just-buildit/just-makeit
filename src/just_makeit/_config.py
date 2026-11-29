@@ -21,6 +21,7 @@ default = "8"
 from __future__ import annotations
 
 from . import _textio
+from . import _links as LK
 from ._report import Refusal
 
 import copy as _copy
@@ -79,6 +80,22 @@ def _resolve_includes(root: Path, includes: list[str]) -> list[Path]:
                 )
         for p in matches:
             if p not in seen:
+                # A link to a directory matches `objects/*.toml` as any
+                # name does, and reading it ends in `IsADirectoryError`.
+                if p.is_dir():
+                    what = (
+                        "a symlink to a directory"
+                        if p.is_symlink()
+                        else "a directory"
+                    )
+                    _refuse(
+                        [
+                            f"{p} is {what}, and the `include` entry"
+                            f" {entry!r} reads it as a manifest fragment."
+                            " Remove it, or narrow the entry so it names"
+                            " TOML files only."
+                        ]
+                    )
                 seen.add(p)
                 out.append(p)
     return out
@@ -2615,10 +2632,21 @@ def save(root: Path, cfg: dict) -> None:
             fragment_path.parent.mkdir(parents=True, exist_ok=True)
             _write_doc(fragment_path, sections, None)
         else:
-            fragment_path.unlink(missing_ok=True)
-            # gh-2095: a write the merged manifest depends on, and the only
-            # one here that is not a `_textio.write_text`.
-            _textio.wrote_toml()
+            if LK.linked_on(fragment_path) is not None:
+                # gh-2947: nothing is deleted through a link; the fragment
+                # is emptied, so nothing declares the sections any more.
+                # One outside the project is refused by that write.
+                if fragment_path.is_file() and fragment_path.read_bytes():
+                    _textio.write_text(fragment_path, "")
+                    print(
+                        f"  empty   {fragment_path}  (behind a symlink;"
+                        " nothing it declared is left)"
+                    )
+            else:
+                fragment_path.unlink(missing_ok=True)
+                # gh-2095: a write the merged manifest depends on, and the
+                # only one here that is not a `_textio.write_text`.
+                _textio.wrote_toml()
 
     # Brand-new fragment files (new object/module in a split project).
     for fragment_path, sections in by_file.items():
@@ -5094,8 +5122,11 @@ def may_write_module_file(
         return False
     if root is None or path is None or not path.is_file():
         return True
-    rel = path.resolve().relative_to(root.resolve()).as_posix()
-    return not status_allowed(cfg, rel)
+    from ._links import name_in
+
+    # gh-2947: named by where the project has it, a link included.
+    rel = name_in(path, root)
+    return rel is None or not status_allowed(cfg, rel)
 
 
 def hand_written_module(cfg: dict, component: str) -> "str | None":

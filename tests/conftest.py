@@ -462,6 +462,19 @@ def _provision_worker_env() -> None:
 
 
 @pytest.fixture(autouse=True)
+def _lift_unreadable_directories():
+    """After every test, make readable again each directory the gh-2947
+    tests made unreadable and did not lift, so a failing test leaves nothing
+    pytest cannot remove (`tests/_unlistable.py`)."""
+    yield
+    import sys
+
+    made = sys.modules.get("_unlistable")
+    while made is not None and made.PENDING:
+        made.PENDING.pop()()
+
+
+@pytest.fixture(autouse=True)
 def _cmake_configures_name_their_interpreter(monkeypatch):
     """Fail any test whose cmake configure names no interpreter (gh-2857).
 

@@ -104,6 +104,7 @@ from . import _config as C
 from . import _incpath as INC
 from . import _render as R
 from . import _targets
+from . import _links as LK
 
 #: Where jm puts each kind of generated C target, and the filename shape it
 #: uses. A file in one of these directories matching the pattern is jm-shaped
@@ -262,7 +263,13 @@ def _build_files(root: Path) -> list[tuple[str, str]] | None:
     from . import _apply
 
     files: list[tuple[str, str]] = []
-    for cml in sorted(root.rglob("CMakeLists.txt")):
+    for cml in sorted(
+        LK.rglob(
+            root,
+            "CMakeLists.txt",
+            why=LK.check("the CMakeLists that compile the sources"),
+        )
+    ):
         # gh-1031: `build/` is generated output. `vendor/` is somebody else's
         # build system, and reading it was actively harmful: one vendored
         # dependency globbing its own sources stood this scan down for the

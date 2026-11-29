@@ -30,6 +30,7 @@ from __future__ import annotations
 
 from . import _textio
 
+import os
 import sysconfig
 import sys
 from pathlib import Path
@@ -47,6 +48,7 @@ from ._object import (
 )
 from ._remove import _confirm, _object_paths, _rm
 from ._report import Refusal
+from . import _links as LK
 
 
 def deleted_impl_sources(
@@ -302,6 +304,30 @@ def _stale_ext_modules(
     return [so] if so.exists() else []
 
 
+def _set_links_aside(paths: "list[Path]") -> "list[tuple[Path, str]]":
+    """Take away every link to a file that a rebuild of *paths* would meet,
+    and return them for `_links.put_back` (gh-2947).
+
+    A rebuild deletes and then has `apply` write again, and `apply` writes
+    only what is missing for the files it creates once: left in place, a
+    linked ``_core.h`` would keep the old declarations. A linked directory
+    is not taken: its files are rebuilt through it.
+    """
+    found: "list[Path]" = []
+    for p in paths:
+        if p.is_dir():
+            found += [
+                Path(base) / n
+                for base, _dirs, names in os.walk(
+                    p, onerror=LK.refuse_unlisted
+                )
+                for n in names
+            ]
+        else:
+            found.append(p)
+    return LK.set_aside(found)
+
+
 def run(
     root: Path,
     component: str,
@@ -481,10 +507,21 @@ def run(
     # so apply's reconcile never sees it. Held here, through the one
     # question every member verb's writes ask, and put back after the
     # rebuild. Not the sacred core, whose bodies are carried above.
+    aside: "list[tuple[Path, Path]]" = []
     held = {
         f: f.read_bytes()
         for p in paths
-        for f in (sorted(p.rglob("*")) if p.is_dir() else [p])
+        for f in (
+            sorted(
+                LK.rglob(
+                    p,
+                    "*",
+                    why=LK.writes("the files a rebuild deletes and rewrites"),
+                )
+            )
+            if p.is_dir()
+            else [p]
+        )
         if f.is_file()
         and f not in (core_h, core_c)
         and not C.may_write_module_file(cfg, module, root, f)
@@ -511,8 +548,10 @@ def run(
         if not _confirm(f"Regenerate '{component}'?", force):
             print("aborted.")
             return
+        # gh-2947: set aside, so `apply` renders those places afresh.
+        aside = _set_links_aside(paths)
         for p in paths:
-            _rm(p)
+            _rm(p, rebuild=True)
         # gh-2910: the fragments are kept, so their constructors still take
         # the old arguments. The member verbs' one in-place reconcile
         # (gh-2918) brings them to the manifest first -- the constructor
@@ -545,6 +584,7 @@ def run(
     from . import _apply
 
     _apply.run(root)
+    LK.put_back(aside)
     if collocated and carry_module_core(
         cfg, component, module, core_h, old_core_h, core_c, old_core_c
     ):
@@ -617,7 +657,9 @@ def run(
 
         for f, data in held.items():
             f.parent.mkdir(parents=True, exist_ok=True)
-            f.write_bytes(data)
+            # gh-2947: unchanged is no write, through a link or not.
+            if not (f.is_file() and f.read_bytes() == data):
+                f.write_bytes(data)
             kept(f)
         # The link-check table is derived from the binding, which may be
         # one of the files just put back -- unless the table is held too
@@ -632,5 +674,5 @@ def run(
 
     # Delete any pre-built extension module so cmake is forced to relink.
     for so in _stale_ext_modules(root, cfg, pkg, component, module):
-        so.unlink()
+        LK.remove(so)
         print(f"  remove  {so}  (stale build artefact; cmake will rebuild)")

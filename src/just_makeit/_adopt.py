@@ -42,6 +42,7 @@ from . import _incpath as INC
 from . import _docsync
 from . import _object as O
 from . import _render as R
+from . import _links as LK
 
 
 class Verdict(NamedTuple):
@@ -435,7 +436,7 @@ def adopt(
         for obj in flips:
             for v in groups[obj]:
                 if v.state != "generated":
-                    (root / v.frag).unlink()
+                    LK.remove(root / v.frag)
         print()
         _apply.run(root)
     if blocked:

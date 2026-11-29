@@ -61,6 +61,7 @@ from pathlib import Path
 from . import _config as C
 from . import _incpath as INC
 from . import _fmtprobe
+from . import _links as LK
 
 
 def _generated_c_files(root: Path) -> list[Path]:
@@ -114,7 +115,11 @@ def _generated_c_files(root: Path) -> list[Path]:
         return []
     return sorted(
         p
-        for p in src.rglob("*_ext*.c")
+        for p in LK.rglob(
+            src,
+            "*_ext*.c",
+            why=LK.writes("the generated C the formatter rewrites"),
+        )
         # `<comp>_ext_extra.c` / `<module>_ext_<obj>_extra.c` — hand-written,
         # #included by the glue, and never touched by jm. The glob above
         # reaches it (`*_ext` then `ra.c`), so it is excluded by name rather
@@ -220,10 +225,11 @@ def format_files(
         # Silent here, unlike `format_project`: this runs inside `apply`,
         # which has already warned through that path in the same run.
         return
-    wanted = set(_generated_c_files(root))
+    # gh-2947: matched by name, so a linked file is formatted where the
+    # project has it, under the project's own style file.
     files = sorted(
-        {(root / p if not p.is_absolute() else p).resolve() for p in paths}
-        & {f.resolve() for f in wanted}
+        {LK.lexical(root / p) for p in paths}
+        & {LK.lexical(f) for f in _generated_c_files(root)}
     )
     if not files:
         return
@@ -234,6 +240,15 @@ def format_files(
 
 
 def _run_formatter(command: "list[str]", files: "list[Path]") -> None:
+    """Run *command* over *files* until the bytes stop changing, leaving
+    each link among them a link (gh-2947)."""
+    # The hook does not see another program's writes.
+    LK.refuse_outside(files)
+    with LK.keeping(files):
+        _to_fixed_point(command, files)
+
+
+def _to_fixed_point(command: "list[str]", files: "list[Path]") -> None:
     """Run *command* over *files* until the bytes stop changing."""
 
     # Each pass re-runs only the files the previous one changed, so reaching

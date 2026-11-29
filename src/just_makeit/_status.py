@@ -76,6 +76,7 @@ import ast
 import contextlib
 import difflib
 import fnmatch
+import functools
 import io
 import json
 import shutil
@@ -98,6 +99,7 @@ from . import _textio
 from . import _incpath as INC
 from ._apply import _SKIP_DIRS
 from ._report import Refusal
+from . import _links as LK
 
 # Directories/files never copied into the scratch tree (build artefacts,
 # VCS, caches) — not manifest-owned, and copying them only slows status.
@@ -115,7 +117,11 @@ _COPY_IGNORE_NAMES = shutil.ignore_patterns(
 )
 
 
-def _COPY_IGNORE(directory: str, names: list) -> set:
+#: What `_COPY_IGNORE` asks of a name before it copies it.
+_COPY_WHY = LK.check("the project's files, copied to compare")
+
+
+def _COPY_IGNORE(root: Path, directory: str, names: list) -> set:
     """`copytree` ignore: the fixed names above, any build tree, and any
     nested checkout.
 
@@ -124,7 +130,7 @@ def _COPY_IGNORE(directory: str, names: list) -> set:
     scratch -- and so out of every count `_walk_managed` makes from it.
 
     gh-1713: so is another checkout -- a git worktree or clone below the
-    root, `_apply.is_nested_checkout`. An agent worktree under ``.claude/``
+    *root*, `_apply.is_other_checkout`. An agent worktree under ``.claude/``
     was copied, counted, and its own branch's edits reported as STALE here.
     """
     here = Path(directory)
@@ -133,7 +139,15 @@ def _COPY_IGNORE(directory: str, names: list) -> set:
         n
         for n in names
         if _apply.is_build_tree(here / n)
-        or _apply.is_nested_checkout(here / n)
+        or _apply.is_other_checkout(here / n, root)
+        # gh-2947: the copy reads through every link, so what holds no
+        # bytes -- a link whose target is missing, a pipe or a device, one
+        # behind a link or not -- is no file, and a link back to a parent
+        # is not entered.
+        or not (
+            LK.is_file(here / n, _COPY_WHY) or LK.is_dir(here / n, _COPY_WHY)
+        )
+        or LK.loops(here / n)
     }
 
 
@@ -165,7 +179,10 @@ def _walk_managed(base: Path) -> list[Path]:
     # case-insensitively, so `sorted(paths)` put `bootstrap.toml` before
     # `CMakePresets.json` there and after it everywhere else -- one report,
     # two orders (found by gh-1443's stale_project golden on clang-cl).
-    for p in sorted(base.rglob("*"), key=lambda q: q.as_posix()):
+    for p in sorted(
+        LK.rglob(base, "*", why=LK.check("the files status compares")),
+        key=lambda q: q.as_posix(),
+    ):
         if not p.is_file():
             continue
         rel = p.relative_to(base)
@@ -668,7 +685,12 @@ def run(
         # nothing can move under it, and `_COPY_IGNORE` has already kept the
         # caches and build trees out of both.
         snap = Path(tmp) / "snapshot" / _name
-        shutil.copytree(root, snap, ignore=_COPY_IGNORE)
+        LK.copytree(
+            root,
+            snap,
+            ignore=functools.partial(_COPY_IGNORE, root),
+            why=_COPY_WHY,
+        )
         shutil.copytree(snap, scratch, symlinks=True)
         # gh-767: drop the glue `apply` renders but never writes back, so the
         # replay below materializes jm's current output for it and the
@@ -1448,6 +1470,10 @@ def run(
                     "orphan_procglobal_headers": list(_orphan_pg),
                     "declined_python_benches": list(_declined_bench),
                     "orphan_fragments": list(_orphan_frag),
+                    # gh-2947: what could not be read, so was not looked at:
+                    # left out of the copy status compares, and never
+                    # counted as checked.
+                    "unchecked": LK.unchecked(),
                     # gh-1566: the UNRECONCILED buckets, from the same
                     # classifier the text prints -- one source, two faces.
                     "unreconciled": {
