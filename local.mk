@@ -14,7 +14,8 @@ LOCAL_TARGETS = start-here examples-clean install-deps-dev tool-install \
                 coverage-subprocess-check coverage-shard \
                 gates-index gates-declared-check \
                 doppler-pin-check consumer-smoke install-history-update \
-                ci-test-legs ci-pythons ci-nightly-red site-files \
+                ci-test-legs ci-pythons ci-leg-margin ci-nightly-red \
+                site-files \
                 test-compiled
 
 # The entry point for someone new to this repo. It is a SIGNPOST, not a copy:
@@ -255,6 +256,12 @@ ci-test-legs: ## Print a CI run's legs (MATRIX, TRIM, EVENT, TESTED, LEGS_*)
 
 ci-pythons: ## Print the Pythons jm supports (the pyproject classifiers)
 	@python3 scripts/ci-test-legs.py pythons
+
+# gh-2949: a `test` leg's last step. Fails the leg past 75% of its budget
+# (LEG_BUDGET, the leg's `timeout` from ci-test-legs' MATRIX), timed from
+# LEG_START, naming the leg (LEG) and the CPU it drew.
+ci-leg-margin: ## Fail a CI test leg past 75% of its budget (LEG_START, LEG_BUDGET, LEG)
+	@python3 scripts/ci-leg-margin.py
 
 # gh-2773: a red nightly opens ONE issue labelled `nightly-red`, or comments
 # on the open one, and never closes anything. ci.yml's `nightly-red` job

@@ -1631,6 +1631,13 @@ def _extract_c_function_bodies(
 ) -> dict[str, str]:
     """Extract function bodies from C source.
 
+    A pure function of its arguments, so it is answered once per text
+    (gh-2949): `apply`'s fragment reconcile asks it of one fragment for
+    every member, and the scan (`_scan_function_bodies`) is a Python loop
+    over each character -- a command over a large module spent most of its
+    time there. The
+    caller gets its own dict, so mutating it cannot reach the next caller.
+
     Returns ``{function_name: full_function_text}`` for every
     ``static <returntype>\\n<name>(`` function in *source* (or, with
     ``require_static=False``, every ``<returntype>\\n<name>(`` function,
@@ -1658,6 +1665,26 @@ def _extract_c_function_bodies(
     hand-patched body in the fragment. Silent, total, and only visible once
     the code is already gone.
     """
+    key = (source, require_static)
+    if key not in _FUNCTION_BODIES:
+        _FUNCTION_BODIES[key] = _scan_function_bodies(source, require_static)
+    return dict(_FUNCTION_BODIES[key])
+
+
+#: `_extract_c_function_bodies`'s answers, keyed by the text itself and the
+#: flag -- never by a path or an object's identity, so a file rewritten in
+#: place is a different key (gh-2949). For one command: `run_cli` empties
+#: it between commands, and a process is one command.
+_FUNCTION_BODIES: "dict[tuple[str, bool], tuple[tuple[str, str], ...]]" = (
+    per_process({})
+)
+
+
+def _scan_function_bodies(
+    source: str, require_static: bool
+) -> "tuple[tuple[str, str], ...]":
+    """`_extract_c_function_bodies`'s answer, uncached, as ``(name, text)``
+    pairs in source order."""
     # Match "[static ]<return-type>\n<name>[ ](" for any return type.
     # [^\n]+ stops at the newline so struct/array definitions (which have
     # no "(" after the identifier) are not captured. Only spaces and tabs
@@ -1703,7 +1730,7 @@ def _extract_c_function_bodies(
                     break
             end += 1
         result[fn_name] = source[start:end]
-    return result
+    return tuple(result.items())
 
 
 def _restore_c_function_bodies(

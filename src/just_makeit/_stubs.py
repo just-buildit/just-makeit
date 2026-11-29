@@ -29,6 +29,7 @@ import textwrap
 from typing import Sequence
 
 from . import _borrow
+from ._perprocess import per_process
 from . import _codec as _codec
 from . import _coerce
 from . import _config as C
@@ -206,6 +207,25 @@ MANUAL_STUB_DOC = (
 )
 
 
+#: `_line_starts`'s answers, keyed by the text itself (gh-2949). For one
+#: command: `run_cli` empties it between commands.
+_LINE_STARTS: "dict[str, tuple[list[str], list[int]]]" = per_process({})
+
+
+def _line_starts(text: str) -> "tuple[list[str], list[int]]":
+    """*text*'s lines and the offset each starts at, computed once per text
+    (gh-2949): `_node_span` is asked for every member of one stub, and
+    splitting the whole stub for each made a regen quadratic in its size.
+    Read-only to every caller."""
+    if text not in _LINE_STARTS:
+        lines = text.splitlines(keepends=True)
+        starts = [0]
+        for line in lines:
+            starts.append(starts[-1] + len(line))
+        _LINE_STARTS[text] = (lines, starts)
+    return _LINE_STARTS[text]
+
+
 def _node_span(text: str, node: ast.AST) -> tuple[int, int]:
     """Absolute (start, end) character offsets for *node* within *text*.
 
@@ -216,10 +236,7 @@ def _node_span(text: str, node: ast.AST) -> tuple[int, int]:
     after it. Each line's byte column is re-decoded back to a character
     column before combining with the (character-based) line start offset.
     """
-    lines = text.splitlines(keepends=True)
-    starts = [0]
-    for line in lines:
-        starts.append(starts[-1] + len(line))
+    lines, starts = _line_starts(text)
 
     def _char_offset(lineno: int, byte_col: int) -> int:
         line = lines[lineno - 1]

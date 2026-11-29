@@ -1633,7 +1633,8 @@ def test_the_whole_matrix_has_an_execution_home():
     steps = re.split(r"\n      - ", block)
     (suite,) = [s for s in steps if s.startswith("run: make test\n")]
     m = re.search(
-        r"\n {8}env:\n(?: {10}#[^\n]*\n)* {10}CI_FULL: (.*?)(?=\n {0,8}\S|$)",
+        # The value ends at the next key or comment of the env, or the step.
+        r"\n {8}env:\n(?: {10}#[^\n]*\n)* {10}CI_FULL: (.*?)(?=\n {0,10}\S|$)",
         suite,
         re.S,
     )

@@ -536,7 +536,12 @@ just-buildit/.github README under "Makefile standard".
     (gh-2626, `make ci-pythons`): the planner fills every matrix from them
     and a workflow names one by its place (`oldest`/`middle`/`newest`/
     `next`), so promoting a Python is adding its classifier;
-    `tests/test_own_ci_matrix.py` refuses a job naming two. The examples
+    `tests/test_own_ci_matrix.py` refuses a job naming two. Each OS's
+    budget (`timeout`) and `shards` are an `include` in that `MATRIX`
+    (gh-2949): the job's `timeout-minutes` and its last step,
+    `make ci-leg-margin` (fails past 75% of the budget, naming the CPU),
+    read the one value, and ubuntu-latest and macOS run the suite in two
+    shards (`make test TEST_SHARD=K/N`). The examples
     build at the middle Python everywhere and the newest on ubuntu and
     Windows. Windows: the examples, under clang-cl, in a job that feeds
     `CI passed` (see the Windows section).
