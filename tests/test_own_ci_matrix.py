@@ -635,6 +635,23 @@ class TestEachLegHasOneBudget:
             sharded += 1
         assert sharded, "no leg is sharded: the split this file holds is gone"
 
+    def test_a_legs_own_shards_override_its_os(self) -> None:
+        """The verb_gate_full leg declares its own `shards`, after its OS's
+        entry: a later include overrides an earlier one, so the order is
+        what makes the leg's count win."""
+        decl = _declared()["include"]
+        (own,) = [i for i in decl if i.get("verb_gate_full")]
+        assert "shards" in own, own
+        legs = [
+            x for x in _test_legs("workflow_dispatch", "")
+            if x.get("verb_gate_full")
+        ]  # fmt: skip
+        assert len(legs) == own["shards"], legs
+        os_entry = [
+            i for i in decl if i["os"] == own["os"] and "timeout" in i
+        ][0]  # fmt: skip
+        assert own["shards"] != os_entry.get("shards", 1)
+
     def test_the_suite_step_runs_its_shard(self) -> None:
         suite = [x for x in _test_steps() if x.get("id") == "suite"][0]
         assert suite["run"] == "make test"
