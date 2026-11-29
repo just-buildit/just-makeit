@@ -188,3 +188,62 @@ def test_the_key_inside_a_component_still_loads(project):
     assert "Traceback" not in out, out[-2000:]
     assert "top-level key" not in out, out[-2000:]
     assert not [ln for ln in r.stderr.splitlines() if ln.startswith("error:")]
+
+
+#: A root array of tables, as a fragment would hold one.
+_STRAY_AOT = '\n[[widget]]\nname = "a"\n'
+
+
+def _errors(r) -> "list[str]":
+    return [ln for ln in r.stderr.splitlines() if ln.startswith("error:")]
+
+
+def test_a_fragments_stray_key_names_the_fragment(project):
+    """A stray key in an included fragment is refused naming that file,
+    not only the key: the merged manifest no longer says where it was."""
+    with (project / "objects" / "w.toml").open("a", encoding="utf-8") as f:
+        f.write(_STRAY_AOT)
+    with pytest.raises(Refusal) as got:
+        load_manifest(project)
+    want = str(Path("objects") / "w.toml") + ": top-level key 'widget'"
+    assert want in str(got.value), str(got.value)
+    r = run_cli("status", cwd=project)
+    assert r.returncode != 0 and _errors(r), (r.stdout + r.stderr)[-2000:]
+    assert all(want in e for e in _errors(r)), r.stderr[-2000:]
+
+
+def test_two_fragments_with_one_stray_key_are_refused_for_the_key(project):
+    """Two fragments holding the same stray key: the stray-key refusal
+    fires first. The merge's "'widget' already exists" would advise
+    `jm remove object widget`, for an object that never existed."""
+    for name in ("w", "x"):
+        with (project / "objects" / f"{name}.toml").open(
+            "a", encoding="utf-8"
+        ) as f:
+            f.write(_STRAY_AOT)
+    r = run_cli("status", cwd=project)
+    out = r.stdout + r.stderr
+    assert r.returncode != 0 and _errors(r), out[-2000:]
+    assert "already exists" not in out, out[-2000:]
+    assert "top-level key 'widget'" in out, out[-2000:]
+
+
+def test_apply_fragment_refuses_a_stray_key_before_copying(project, tmp_path):
+    """`jm apply <fragment>` refuses a stray root key naming the fragment,
+    and copies nothing into `objects/`."""
+    incoming = tmp_path / "incoming" / "s.toml"
+    incoming.parent.mkdir()
+    incoming.write_text(
+        'n = 1\n[s]\narg_type = "float"\nreturn_type = "float"\n',
+        encoding="utf-8",
+    )
+    before = _tree(project)
+    r = run_cli("apply", str(incoming), cwd=project)
+    out = r.stdout + r.stderr
+    assert r.returncode != 0, out[-2000:]
+    assert "Traceback" not in out, out[-2000:]
+    assert any(f"{incoming}: top-level key 'n'" in e for e in _errors(r)), out[
+        -2000:
+    ]
+    assert not (project / "objects" / "s.toml").exists()
+    assert _tree(project) == before, "a refused apply wrote"
