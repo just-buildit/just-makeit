@@ -101,6 +101,11 @@ _DOC_ROOT_OVERRIDE: Path | None = None
 # root (`_DOC_ROOT_OVERRIDE`) is the project.
 _FRAGMENT_ROOT_OVERRIDE: Path | None = None
 
+# gh-2948: the project's manifest, as the replay loaded it. What jm may write
+# in the real tree (`status_allow`) is the project's to say, and the replay's
+# own manifest does not. Set for the replay, so no render loads a manifest.
+_REPLAYED_CFG: "dict | None" = None
+
 
 # A project-local include: `#include "psd/psd_core.h"`. Angle-bracket includes
 # are system or third-party headers and are never followed.
@@ -2860,8 +2865,26 @@ def _module_extra_files(
     return found
 
 
+def module_enum_c(comp_ctxs: "list[dict]") -> str:
+    """The C jm renders that a kept file of a module can name (gh-2948).
+
+    Each object's fragment as *comp_ctxs* renders it: what the module's
+    fragments and hooks have to agree with (`_enumc.migrate`,
+    `_enumc.hook_errors`). The module functions' enum names are not here:
+    the aggregator defines them after every ``#include``, so no kept file
+    can use one.
+
+    >>> module_enum_c([])
+    ''
+    """
+    return "\n".join(R.render_module_ext_fragment(c) for c in comp_ctxs)
+
+
 def _fragment_enum_ctxs(
-    root: Path, cname: str, comp_ctxs: list[dict]
+    root: Path,
+    cname: str,
+    comp_ctxs: list[dict],
+    writable: "Callable[[Path, Path], bool] | None" = None,
 ) -> list[dict]:
     """*comp_ctxs* with each object's enums cut to what its fragment defines.
 
@@ -2879,6 +2902,7 @@ def _fragment_enum_ctxs(
                 cname,
                 ctx.get("frag_id", ctx["component"]),
                 ctx.get("enum_publish_entries") or [],
+                writable,
             ),
         }
         for ctx in comp_ctxs
@@ -2917,7 +2941,15 @@ def render_module_ext_c(
         functions = C.resolved_functions(cfg, module)  # gh-2889
     if extra_files is None:
         extra_files = _module_extra_files(root, mp.cname, comp_ctxs, cfg)
-    comp_ctxs = _fragment_enum_ctxs(root, mp.cname, comp_ctxs)
+    comp_ctxs = _fragment_enum_ctxs(
+        root,
+        mp.cname,
+        comp_ctxs,
+        # gh-2948: a fragment jm may not write keeps its older enum names.
+        lambda real, frag: C.may_write_module_file(
+            _REPLAYED_CFG or cfg, module, real, frag
+        ),
+    )
     module_ctx = Ctx.make_module_ctx(
         module,
         pkg,
@@ -3656,6 +3688,14 @@ def _regenerate_module_now(
     ext_dir = INC.src_path(root, cname, cfg)
     ext_c_path = ext_dir / f"{cname}_ext.c"
 
+    # gh-2948: a hook jm cannot rewrite, spelling a name this render no
+    # longer has, is refused before anything is written.
+    unit = module_enum_c(comp_ctxs)
+    if C.may_write_module_file(cfg, module):
+        _refused = _enumc.hook_errors(root, cfg, ext_dir, unit)
+        if _refused:
+            C._refuse(_refused)
+
     # Load migration source once: existing monolith bodies (used as fallback
     # when a fragment file does not yet exist).
     monolith_bodies: dict[str, str] = {}
@@ -3665,6 +3705,9 @@ def _regenerate_module_now(
         # (i.e. it does not yet contain #include lines for fragments).
         first_frag = INC.fragment_name(cname, comp_ctxs[0]["component"])
         if first_frag not in raw:
+            # gh-2948: its bodies land beside the new tables, so they
+            # follow the rename first, as a kept fragment's do.
+            raw, _ = _enumc.migrate(raw, module_enum_c(comp_ctxs))
             monolith_bodies = _extract_c_function_bodies(raw)
 
     _fallback: "dict[str, dict] | None" = None
@@ -3682,6 +3725,15 @@ def _regenerate_module_now(
             else None
         )
         if existing_frag is not None:
+            # gh-2948: the kept file's enum names follow the render, before
+            # anything reads it -- one jm cannot parse included, since the
+            # aggregator below publishes its tables by name.
+            renamed, _names = _enumc.migrate(existing_frag, unit)
+            if _names and C.may_write_module_file(
+                cfg, module, root, frag_path
+            ):
+                existing_frag = renamed
+                _put(frag_path, renamed, "update")
             preserved = _extract_c_function_bodies(existing_frag)
             # gh-770: an empty extraction is not the same fact as an empty
             # file, and conflating them is what destroyed hand-written C for

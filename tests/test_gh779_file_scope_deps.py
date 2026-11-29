@@ -165,7 +165,7 @@ class TestItCompiles:
 
         frag = root / "native" / "src" / "wfm" / "wfm_ext_reader.c"
         text = frag.read_text(encoding="utf-8")
-        assert "_enum_Reader_fs_source[]" in text, "declaration missing"
+        assert "_enum_6_Reader_fs_source[]" in text, "declaration missing"
 
         proc = subprocess.run(
             [

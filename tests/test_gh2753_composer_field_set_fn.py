@@ -147,7 +147,7 @@ class TestTheSourceSetter:
         src = _composer.render_source_type(_cfg(), "win")
         body = _body(src, "Src_set_a")
         order = [
-            "_enum_index(_enum_ab, s);",
+            "_enumfind(_enum_ab, s);",
             "const char *_why = win_set_a(&self->src, _i);",
             "PyErr_SetString(PyExc_ValueError, _why);",
             "return 0;",

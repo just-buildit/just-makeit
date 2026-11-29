@@ -92,6 +92,7 @@ _NOT_PER_PROCESS = {
     ),
     ("_object", "_DOC_ROOT_OVERRIDE"): SCOPED,
     ("_object", "_FRAGMENT_ROOT_OVERRIDE"): SCOPED,
+    ("_object", "_REPLAYED_CFG"): SCOPED,
     ("_config", "_SCRATCH_WRITES"): SCOPED,
     ("_config", "_REPLAY_GRAPH"): SCOPED,
     ("_config", "_DEFERRED"): SCOPED,

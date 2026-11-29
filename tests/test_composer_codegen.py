@@ -109,7 +109,7 @@ class TestEnumTables:
         assert "static const char *const _enum_wfm_type[] = {" in s
         assert "static const char *const _enum_snr_mode[] = {" in s
         assert "static const char *const _enum_lfsr[] = {" in s
-        assert "_enum_index(const char *const *tab, const char *s)" in s
+        assert "_enumfind(const char *const *tab, const char *s)" in s
         # values in declared order, NULL-terminated
         idx_tone = s.index('"tone"')
         idx_qpsk = s.index('"qpsk"')
@@ -140,7 +140,7 @@ class TestSourceType:
             in s
         )
         # enum field validated into the struct int
-        assert "_enum_index(_enum_wfm_type, type)" in s
+        assert "_enumfind(_enum_wfm_type, type)" in s
         # gh-2864: into the copy `__init__` commits whole.
         assert "_jm_copy.type = _i;" in s
         # scalar assigned directly
@@ -263,7 +263,7 @@ class TestSegmentType:
         assert "self->gap_noise = 0;" in s
         assert "self->gap_noise = auto;" not in s
         # kwarg parses a validated string through the shared enum table
-        assert "_enum_index(_enum_gap_noise, _s)" in s
+        assert "_enumfind(_enum_gap_noise, _s)" in s
         assert "invalid gap_noise" in s
         # getset round-trips the string
         # gh-1450: through `_enumc.decode_c`, range-checked.
@@ -290,7 +290,7 @@ class TestSegmentType:
             'cJSON_AddStringToObject(sj, "gap_noise", '
             "_enum_gap_noise[g->gap_noise]);" in s
         )
-        assert "_enum_index(_enum_gap_noise," in s
+        assert "_enumfind(_enum_gap_noise," in s
         assert '_s ? _s : "auto"' in s
 
     def test_getsets_and_dealloc(self):
@@ -443,7 +443,7 @@ class TestComposerJsonGenerated:
             'cJSON_AddStringToObject(so, "type", _enum_wfm_type[src->type])'
             in s
         )
-        assert "_enum_index(_enum_wfm_type" in s  # parse side
+        assert "_enumfind(_enum_wfm_type" in s  # parse side
         # uniform schema: a sources array, version stamped from the module name
         assert 'cJSON_AddArrayToObject(sj, "sources")' in s
         assert '"wfm_compose-1"' in s
@@ -491,7 +491,7 @@ class TestComposerCli:
         # source-field flags; enum validated via the SSOT table (no hand table)
         assert '"--type"' in s and '"--freq"' in s
         # gh-2140: the flag's text, looked up where it is read.
-        assert "_enum_index(_enum_wfm_type, _s)" in s
+        assert "_enumfind(_enum_wfm_type, _s)" in s
         # segment-field flag + --from-file (backing parser) + build/exec/destroy
         assert '"--num_samples"' in s and '"--from-file"' in s
         assert "wfm_compose_create(&seg, 1, repeat, continuous)" in s
@@ -1400,7 +1400,7 @@ class TestDelegatedSerializers:
         assert 'static char *kwlist[] = {"kind", "fs", "fc", NULL};' in s
         assert 'ParseTupleAndKeywords(args, kwds, "|sdd"' in s
         # enum param validates to its SSOT int.
-        assert "int _e_kind = _enum_index(_enum_wfm_type, kind);" in s
+        assert "int _e_kind = _enumfind(_enum_wfm_type, kind);" in s
         # fetch the resolved segments, then delegate: fn(<params>, segs, n).
         assert "wfm_compose_segments(self->state, &_n, &_rep, &_cont);" in s
         assert "wfm_sigmf_meta_json(_e_kind, fs, fc, segs, _n);" in s

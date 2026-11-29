@@ -43,6 +43,7 @@ from . import _coerce
 from . import _config as C
 from . import _gluedoc
 from . import _inflight
+from . import _enumc
 from . import _record
 from . import _report
 from . import _retain
@@ -2119,11 +2120,9 @@ _C_STR_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
 #: still jm's and not something the author reworded.
 _CHOICES_RE = re.compile(r"invalid (\w+) '%s' \(choices: ([^)\"]*)\)")
 
-#: The enum tables `_enumc.render_tables` emits, and only those. The lookup
-#: helper shares the prefix and never changes, so it is excluded by name
-#: rather than by shape.
+#: The enum tables `_enumc.render_tables` emits, and only those: no other
+#: name it derives starts so (gh-2948).
 _ENUM_TABLE_PREFIX = "_enum_"
-_ENUM_INDEX_PREFIX = "_enum_index"
 
 
 def _table_values(decl: str) -> list:
@@ -2149,7 +2148,7 @@ def refresh_enum_tables(existing: str, reference: str) -> tuple:
     third value to an existing ``[[enum]]`` a NULL dereference --
     ``jm apply`` moved the ``.pyi`` to ``Literal["none", "timecode",
     "sigmf"]`` while the table kept two entries, so the getter's
-    ``PyUnicode_FromString(_enum_Reader_t0_source[2])`` read the terminator.
+    ``PyUnicode_FromString(<table>[2])`` read the terminator.
     Only for the value that was just added, which is precisely the case a
     smoke test does not reach.
 
@@ -2182,11 +2181,11 @@ def refresh_enum_tables(existing: str, reference: str) -> tuple:
 
     Examples
     --------
-    >>> one = 'static const char *const _enum_A_k[] = {"x", NULL,};'
+    >>> one = 'static const char *const _enum_1_A_k[] = {"x", NULL,};'
     >>> two = one.replace('"x",', '"x", "y",')
     >>> text, changed, _ = refresh_enum_tables(one, two)
     >>> changed
-    [('_enum_A_k', ['x'], ['x', 'y'])]
+    [('_enum_1_A_k', ['x'], ['x', 'y'])]
     >>> text == two
     True
     """
@@ -2196,8 +2195,6 @@ def refresh_enum_tables(existing: str, reference: str) -> tuple:
     changed: list = []
     for name, decl in ref.items():
         if not name.startswith(_ENUM_TABLE_PREFIX):
-            continue
-        if name.startswith(_ENUM_INDEX_PREFIX):
             continue
         cur = ex.get(name)
         if cur is None:
@@ -4063,6 +4060,7 @@ def refresh_module_fragment_docs(
         cname = C.module_paths(mod).cname
         ext_dir = INC.src_path(root, cname, cfg)
         derived = O.build_component_ctxs(root, cfg, mod, pkg)
+        unit = O.module_enum_c(derived)
         # gh-504: key by frag_id, not component — a view shares its parent's
         # `component` but owns a distinct fragment (`<mod>_ext_<frag_id>.c`), so
         # keying by component would collapse the view onto the parent and
@@ -4091,6 +4089,7 @@ def refresh_module_fragment_docs(
                 fb,
                 dry_run=dry_run,
                 property_findings=property_findings,
+                unit=unit,
             )
             if updated != existing:
                 if not dry_run:
@@ -4110,6 +4109,7 @@ def reconcile_fragment(
     dry_run: bool = False,
     property_findings: "list[tuple[str, str]] | None" = None,
     released_conditions: "frozenset[str]" = frozenset(),
+    unit: str = "",
 ) -> str:
     """Bring a kept fragment on disk to the manifest, in place.
 
@@ -4151,6 +4151,10 @@ def reconcile_fragment(
     released_conditions : frozenset of str
         The warning conditions this command released (gh-2827), whose
         constructor block is jm's to drop.
+    unit : str, optional
+        Every fragment of the module as jm renders it
+        (`_object.module_enum_c`), whose enum names this one follows
+        (`_enumc.migrate`, gh-2948). *reference* alone when omitted.
 
     Returns
     -------
@@ -4161,6 +4165,13 @@ def reconcile_fragment(
 
     comp = ctx.get("frag_id", ctx["component"])
     _rel = rel
+    # gh-2948: first, so every step below meets the names the render has.
+    existing, _renamed = _enumc.migrate(existing, unit or reference)
+    if _renamed:
+        print(
+            f"  update  {_rel}: enum names "
+            + ", ".join(f"{o} -> {n}" for o, n in _renamed)
+        )
     _reclaimed: list[str] = []
     # gh-1191: a manifest `doc` is the author's declaration of what
     # this text is, so a fragment slot that disagrees is stale rather

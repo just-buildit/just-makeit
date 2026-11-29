@@ -115,7 +115,7 @@ def test_each_choice_is_validated_into_the_local_the_call_passes(
     for ident, m, body, _anns in choice_cases:
         used = set(re.findall(r"\b_arg_(\w+)\b", body))
         declared = set(
-            re.findall(r"int _arg_(\w+) = _enum_index\(_enum_zqmode,", body)
+            re.findall(r"int _arg_(\w+) = _enumfind\(_enum_zqmode,", body)
         )
         choices = {a["name"] for a in m["args"] if a.get("enum")}
         if used != choices or declared != choices:

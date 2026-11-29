@@ -18,7 +18,7 @@ it emits one CPython class over an OPAQUE hand-C resource handle::
     with Writer(path) as w: ...                              # RAII -> *_close
 
 Almost everything is **reused** from the two generators: enum-string ↔ index
-tables + ``_enum_index`` (composer SSOT), scalar format-char machinery
+tables + ``_enumfind`` (composer SSOT), scalar format-char machinery
 (:data:`_types._CTYPE_META`), numpy in/out marshaling (capsule), and the
 context-manager + idempotent-close + ``tp_dealloc`` pattern (composer). The only
 **genuinely new** C is the *decoded-getter property* (getter → out-struct →
@@ -108,7 +108,7 @@ def _lookup_args(cfg: dict, module: str) -> list[dict]:
     The one predicate for both halves: :func:`render_tp_init`,
     :func:`_method_arg` and :func:`_emit_factory` emit a `_enumc.validate_c`
     block for each of these rows they parse, and :func:`render_enum_tables`
-    emits the ``_enum_index`` lookup only when there is one. A getter only
+    emits the ``_enumfind`` lookup only when there is one. A getter only
     decodes, so a handle whose enums are all on getters (doppler's
     ``wfm_plan``) used to carry a lookup nothing called -- and a method or
     factory arg reached none of it, so its call named an undeclared local.
@@ -135,7 +135,7 @@ def _decoded_enum(f: dict) -> str:
 
 
 def render_enum_tables(cfg: dict, module: str) -> str:
-    """Emit the per-enum ``_enum_<name>[]`` tables + the shared ``_enum_index``.
+    """Emit the per-enum ``_enum_<name>[]`` tables + the shared ``_enumfind``.
 
     One emitter with every other face (gh-1026) over the handle's own field
     set (:func:`_enums_used`) — the same lookup body and the same "order is
@@ -322,7 +322,7 @@ def render_tp_init(cfg: dict, module: str) -> str:
     run ``create_post`` setters, stash expr-referenced inits.
 
     Reuses the composer's keyword-``tp_init`` shape (all-optional ``|`` format,
-    enum-string → index via ``_enum_index``) and the capsule's create skeleton
+    enum-string → index via ``_enumfind``) and the capsule's create skeleton
     (call backing ctor, NULL → error). New only at the path coercion (``O&`` +
     ``PyUnicode_FSConverter``) and the weak-symbol guard.
 
@@ -1953,7 +1953,8 @@ def _decode_field(f: dict, scalar: bool, where: str) -> str:
     if f.get("expr"):
         return _to_py(f["type"], f["expr"], where)
     if f.get("enum"):
-        return f"PyUnicode_FromString(_enum_{f['enum']}[{acc}])"
+        table = _enumc.symbols("", f["enum"])[1]
+        return f"PyUnicode_FromString({table}[{acc}])"
     if "scale" in f:
         return _to_py(f["type"], f"{acc} * {f['scale']}", where)
     return _to_py(f["type"], acc, where)

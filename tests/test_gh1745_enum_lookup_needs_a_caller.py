@@ -1,6 +1,6 @@
 """gh-1745 item 1: the string-enum lookup is emitted only when something calls it.
 
-`_enumc.render_tables` emitted the ``static int _enum_index[_<Type>]`` lookup
+`_enumc.render_tables` emitted the ``static int _enumfind[_<Type>]`` lookup
 beside the choice tables on every face that referenced an ``[[enum]]``. Only a
 `_enumc.validate_c` call site -- a setter, a parameter, a constructor argument
 -- ever calls it; a face that only DECODES (a read-only property, a handle
@@ -58,22 +58,20 @@ def test_a_getter_only_handle_gets_the_table_and_no_lookup():
     cfg = _cfg(getter_fields=[_GETTER])
     tables = render_enum_tables(cfg, "rdr")
     assert "static const char *const _enum_ftype[]" in tables
-    assert "_enum_index(" not in tables
-    assert "_enum_index(" not in render_tp_init(cfg, "rdr")
+    assert "_enumfind(" not in tables
+    assert "_enumfind(" not in render_tp_init(cfg, "rdr")
 
 
 def test_a_create_arg_still_gets_the_lookup_it_calls():
     """The other direction: dropping the lookup where a call site needs it
     is a compile error, not a warning."""
     cfg = _cfg(create_args=[_ARG], getter_fields=[_GETTER])
-    assert "_enum_index(const char *const *tab" in render_enum_tables(
-        cfg, "rdr"
-    )
-    assert "_enum_index(_enum_ftype, kind)" in render_tp_init(cfg, "rdr")
+    assert "_enumfind(const char *const *tab" in render_enum_tables(cfg, "rdr")
+    assert "_enumfind(_enum_ftype, kind)" in render_tp_init(cfg, "rdr")
 
 
 def test_the_default_keeps_every_other_face_unchanged():
     """``looked_up=None`` is every face whose each reference is a lookup --
     module functions and composers -- and must still emit it."""
     out = _enumc.render_tables(["ftype"], {"ftype": ["raw"]})
-    assert "_enum_index(const char *const *tab" in out
+    assert "_enumfind(const char *const *tab" in out

@@ -47,6 +47,8 @@ from . import _report
 from . import _stubs as S
 from . import _incpath as INC
 from . import _csym as CSYM
+from . import _enumc
+from . import _extrahook
 from ._init import _to_title
 from ._keys import truthy
 
@@ -518,6 +520,8 @@ def replay_project(
 
     The scopes, each with its reason at its definition:
 
+    - ``_REPLAYED_CFG`` (gh-2948): the project's manifest, for what jm
+      may write in the real tree.
     - ``_DOC_ROOT_OVERRIDE``: docstrings derive from the REAL project's
       sacred ``_core.h`` (its hand-written Doxygen), not the template
       headers scaffolded into the temp tree.
@@ -532,6 +536,7 @@ def replay_project(
     from . import _object as _obj_mod
 
     _obj_mod._DOC_ROOT_OVERRIDE = project_root
+    _obj_mod._REPLAYED_CFG = cfg
     try:
         # gh-698: the replay runs one mutating command per method, and each
         # rewrites the whole manifest through tomlkit's comment-preserving
@@ -563,8 +568,10 @@ def replay_project(
             _replay(cfg, temp_root, project_root)
     finally:
         _obj_mod._DOC_ROOT_OVERRIDE = None
+        _obj_mod._REPLAYED_CFG = None
     if prefix_checks:
         prefix_errors(cfg, temp_root, project_root)
+    enum_hook_errors(cfg, temp_root, project_root)
 
 
 def prefix_errors(cfg: dict, temp_root: Path, project_root: Path) -> None:
@@ -627,6 +634,31 @@ def prefix_errors(cfg: dict, temp_root: Path, project_root: Path) -> None:
     if clash:
         clash = misplaced_advice(project_root, cfg) or clash
     errors += clash
+    if errors:
+        C._refuse(errors)
+
+
+def enum_hook_errors(cfg: dict, temp_root: Path, project_root: Path) -> None:
+    """Refuse a hand-written hook spelling an enum name jm renamed (gh-2948).
+
+    Asked of the render :func:`replay_project` just made, as
+    :func:`prefix_errors` is, of every directory that has a generated
+    binding -- a standalone object's, a module's, a handle's or a
+    composer's.
+    """
+    errors: "list[str]" = []
+    for made in INC.src_dirs(temp_root, cfg):
+        unit = "\n".join(
+            p.read_text(encoding="utf-8")
+            for p in sorted(made.glob(f"{made.name}_ext*.c"))
+            if not p.name.endswith(_extrahook.HOOK_SUFFIXES)
+        )
+        errors += _enumc.hook_errors(
+            project_root,
+            cfg,
+            project_root / made.relative_to(temp_root),
+            unit,
+        )
     if errors:
         C._refuse(errors)
 
@@ -919,8 +951,6 @@ def _refuse_unowned_new_places(
     instead -- jm's render there (:func:`_cmake_is_jms`) -- and is recorded
     by this apply; anything else is refused with what to do.
     """
-    from . import _extrahook
-
     kinds = _kind_cnames(cfg)
     errors: "list[str]" = []
     for name, (files, unknown) in new.items():
