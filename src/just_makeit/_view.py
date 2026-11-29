@@ -39,13 +39,13 @@ from . import _incpath as INC
 from . import _csym as CSYM
 from . import _ctorsig
 from ._init import _inject_decls_into_core_h, _inject_includes_into_core_h
+from ._libwiring import dep_core_libs
 from ._method import _append_to_core_c
 from ._object import (
     _regenerate_module,
     _view_frag_id,
     refuse_stale_fragment,
 )
-from ._keys import truthy
 
 
 def _fail(msg: str) -> None:
@@ -285,12 +285,10 @@ def run(
                 f"'{module}', where view '{class_name}' lives. Known: "
                 f"{sorted(mod_objs)}"
             )
-        linked = {
-            C.dep_names([d])[0]
-            for d in C.depends_on_raw(cfg, create_core)
-            if isinstance(d, dict) and truthy(d.get("link"))
-        }
-        if object_name not in linked:
+        # gh-2954: the one reader -- a `test_only` link neither includes
+        # the parent's header nor links its core into the extension.
+        linked = C.dep_link_libs(C.depends_on_raw(cfg, create_core))
+        if dep_core_libs([object_name])[0] not in linked:
             _fail(
                 f"--create-core '{create_core}' must depend on the view's "
                 f"parent with a link, so its core sees "

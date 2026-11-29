@@ -498,6 +498,11 @@ depends_on = [
 ]
 ```
 
+A table takes `name`, `link`, `test_only` and `doc`. A row with
+another key, with no `name`, or with a flag that is not `true` or `false` is
+refused: read without it, the entry would ship. A `test_only` core is folded
+into no library by the component that lists it, and `jm app` does not link it.
+
 The include follows the link (gh-2954). jm tags each line it writes:
 
 ```c

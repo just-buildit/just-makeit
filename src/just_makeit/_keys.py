@@ -898,7 +898,7 @@ KIND_METHOD_ARG_KEYS = frozenset(
         "str_hint",
     }
 )
-KIND_DEPENDS_ON_KEYS = frozenset({"name", "link", "test_only"})
+KIND_DEPENDS_ON_KEYS = frozenset({"name", "link", "test_only", "doc"})
 KIND_PROPERTY_KEYS = (
     frozenset({"name", "type", "writable", "doc", "enum"}) | SETTER_ERROR_KEYS
 )
@@ -2075,6 +2075,8 @@ def _object_tables(path, body):
     """An object's table, and every row table it can hold flags in."""
     yield path, body, "object"
     for key, scope in (
+        # gh-2954: the same row a kind module's `depends_on` holds.
+        ("depends_on", "kind depends_on"),
         ("state", "state"),
         ("init_params", "init_param"),
         ("properties", "property"),
@@ -2273,6 +2275,80 @@ def flag_errors(cfg: dict) -> "list[str]":
             )
         else:
             out.append(f"{where}: {key} = {value!r} must be true or false")
+    return out
+
+
+#: Every manifest list whose entry is a name or a table naming a link
+#: item, and the keys such a table may carry (gh-2954). One declaration:
+#: :func:`row_errors` checks exactly these.
+ROW_LISTS = {"depends_on": KIND_DEPENDS_ON_KEYS}
+
+
+def row_errors(cfg: dict) -> "list[str]":
+    """Every ``depends_on`` entry jm cannot read, by place (gh-2954).
+
+    An entry is a name, or a table with a ``name``. Refused rather than
+    warned about, as an unknown key elsewhere is: the table says what must
+    NOT ship, so a row read without its ``testonly`` or its missing name is
+    read as shipped, and nothing downstream can tell. A ``test_only`` that
+    is not a flag is :func:`flag_errors`'.
+
+    Examples
+    --------
+    >>> row_errors({"o": {"depends_on": ["a", {"name": "b"}]}})
+    []
+    >>> (err,) = row_errors(
+    ...     {"o": {"depends_on": [{"name": "a", "testonly": True}]}})
+    >>> print(err)  # doctest: +NORMALIZE_WHITESPACE
+    o.depends_on[0]: unknown key `testonly`; a depends_on entry takes
+    `doc`, `link`, `name`, `test_only` (gh-2954)
+    >>> row_errors({"o": {"depends_on": "a"}})
+    ["o.depends_on: must be a list, got 'a' (gh-2954)"]
+    """
+    from ._config import components
+
+    tables = [(name, cfg.get(name)) for name in components(cfg)]
+    tables += [
+        (f"module.{mod}", data)
+        for mod, data in (cfg.get("module") or {}).items()
+    ]
+    out: "list[str]" = []
+    for where, table in tables:
+        if not isinstance(table, dict):
+            continue
+        for key, known in ROW_LISTS.items():
+            if key not in table:
+                continue
+            # gh-1432: a plain module's `depends_on` is read by nothing; it
+            # is warned about as dropped (`unknown_keys`), not refused.
+            if (
+                key == "depends_on"
+                and where.startswith("module.")
+                and not table.get("kind")
+            ):
+                continue
+            rows = table[key]
+            if not isinstance(rows, list):
+                out.append(
+                    f"{where}.{key}: must be a list, got {rows!r} (gh-2954)"
+                )
+                continue
+            takes = ", ".join(f"`{k}`" for k in sorted(known))
+            for i, row in enumerate(rows):
+                at = f"{where}.{key}[{i}]"
+                name = row.get("name") if isinstance(row, dict) else row
+                if not isinstance(name, str) or not name:
+                    out.append(
+                        f"{at}: must be a name or a table with a `name` "
+                        "(gh-2954)"
+                    )
+                    continue
+                out += [
+                    f"{at}: unknown key `{k}`; a {key} entry takes {takes} "
+                    "(gh-2954)"
+                    for k in (row if isinstance(row, dict) else ())
+                    if k not in known and not k.startswith("_")
+                ]
     return out
 
 

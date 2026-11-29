@@ -1055,7 +1055,7 @@ def unlinked_includes(
         shipped = {_dep_stem(n) for n in C.depends_on(cfg, comp)}
         test_only = {
             INC.core_include(n, cfg): n
-            for n in C.dep_names(C.depends_on_raw(cfg, comp))
+            for n in C.dep_names(C.test_only_deps(C.depends_on_raw(cfg, comp)))
             if _dep_stem(n) not in shipped
         }
         extra = C.param_headers(cfg, comp)
@@ -1994,9 +1994,8 @@ def run(
     for core in C.transitive_dep_cores(
         cfg,
         [
-            {"name": C._dep_name(d), "link": True}
-            for d in depends_on
-            if C._dep_test_only(d)
+            {"name": n, "link": True}
+            for n in C.dep_names(C.test_only_deps(depends_on))
         ],
         link_only=True,
     ):
