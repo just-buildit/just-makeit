@@ -467,6 +467,30 @@ installed library. A path carries neither, and it would put this machine's
 layout into the installed package. See [When your library depends on another
 package](c-library.md#when-your-library-depends-on-another-package).
 
+#### A library only the C test needs
+
+An entry may be a table, in the spelling
+[`depends_on`](#depends_on-link-and-include-a-dependency) uses (gh-2955):
+
+```toml
+[async_receiver]
+extra_link_libs = [
+  "m",
+  { name = "wfm_dsp_core", test_only = true },
+]
+```
+
+`wfm_dsp_core` is linked into the component's C test and benchmark, and
+nowhere else: not the core's PUBLIC line, the extension, `lib<pkg>`, or the
+installed `.pc` and CMake config. It works on an object and on a plain
+`[module.<m>]`. A module's entry reaches the module's own C test and
+benchmark (a collocated object's are the same targets), not those of its
+other objects, which declare their own. A `kind` module has no C test, so it
+takes names only. The table takes `name`, `test_only` and `doc`; any other
+key is refused.
+
+For a library that is a jm component, use `depends_on`.
+
 ### `depends_on` — link *and* include a dependency
 
 When an object actually *calls* another object's C API (not just links it), use

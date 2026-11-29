@@ -2023,6 +2023,9 @@ _UNTYPED_SCOPES = {
     "codec": frozenset({"scalar_collapse"}),
     "codec entry": frozenset({"bytes"}),
     "object module": _SHARED_MODULE_KEYS,
+    # gh-2955: an `extra_link_libs` table row; `row_errors` checks the
+    # rest of it.
+    "link lib": frozenset({"name", "test_only", "doc"}),
 }
 
 #: Keys a typed vocabulary does not list that are still a flag on it: a
@@ -2075,6 +2078,7 @@ def _object_tables(path, body):
     for key, scope in (
         # gh-2954: the same row a kind module's `depends_on` holds.
         ("depends_on", "kind depends_on"),
+        ("extra_link_libs", "link lib"),
         ("state", "state"),
         ("init_params", "init_param"),
         ("properties", "property"),
@@ -2104,6 +2108,8 @@ def _module_tables(path, data):
     kind = data.get("kind")
     face = f"{kind} module" if f"{kind} module" in KIND_KEYS else None
     yield path, data, face or "object module"
+    for lpath, row in _rows(path, data, "extra_link_libs"):
+        yield lpath, row, "link lib"
     for fpath, fn in _rows(path, data, "functions"):
         yield fpath, fn, "function"
         for ppath, p in _rows(fpath, fn, "params"):
@@ -2277,29 +2283,39 @@ def flag_errors(cfg: dict) -> "list[str]":
 
 
 #: Every manifest list whose entry is a name or a table naming a link
-#: item, and the keys such a table may carry (gh-2954). One declaration:
-#: :func:`row_errors` checks exactly these.
-ROW_LISTS = {"depends_on": KIND_DEPENDS_ON_KEYS}
+#: item, and the keys such a table may carry (gh-2954, gh-2955). One
+#: declaration: :func:`row_errors` checks exactly these.
+ROW_LISTS = {
+    "depends_on": KIND_DEPENDS_ON_KEYS,
+    "extra_link_libs": _UNTYPED_SCOPES["link lib"],
+}
+
+
+#: The issue each list's rows are refused under, for the message.
+ROW_ISSUES = {"depends_on": "gh-2954", "extra_link_libs": "gh-2955"}
 
 
 def row_errors(cfg: dict) -> "list[str]":
-    """Every ``depends_on`` entry jm cannot read, by place (gh-2954).
+    """Every ``depends_on`` or ``extra_link_libs`` entry jm cannot read, by
+    place (gh-2954, gh-2955).
 
     An entry is a name, or a table with a ``name``. Refused rather than
     warned about, as an unknown key elsewhere is: the table says what must
     NOT ship, so a row read without its ``testonly`` or its missing name is
     read as shipped, and nothing downstream can tell. A ``test_only`` that
-    is not a flag is :func:`flag_errors`'.
+    is not a flag is :func:`flag_errors`'. A ``kind`` module has no C test,
+    so its ``extra_link_libs`` are names only.
 
     Examples
     --------
-    >>> row_errors({"o": {"depends_on": ["a", {"name": "b"}]}})
+    >>> row_errors({"o": {"depends_on": ["a", {"name": "b"}],
+    ...                   "extra_link_libs": ["m"]}})
     []
     >>> (err,) = row_errors(
-    ...     {"o": {"depends_on": [{"name": "a", "testonly": True}]}})
+    ...     {"o": {"extra_link_libs": [{"name": "a", "testonly": True}]}})
     >>> print(err)  # doctest: +NORMALIZE_WHITESPACE
-    o.depends_on[0]: unknown key `testonly`; a depends_on entry takes
-    `doc`, `link`, `name`, `test_only` (gh-2954)
+    o.extra_link_libs[0]: unknown key `testonly`; extra_link_libs takes
+    `doc`, `name`, `test_only` (gh-2955)
     >>> row_errors({"o": {"depends_on": "a"}})
     ["o.depends_on: must be a list, got 'a' (gh-2954)"]
     """
@@ -2326,24 +2342,33 @@ def row_errors(cfg: dict) -> "list[str]":
             ):
                 continue
             rows = table[key]
+            issue = ROW_ISSUES[key]
             if not isinstance(rows, list):
                 out.append(
-                    f"{where}.{key}: must be a list, got {rows!r} (gh-2954)"
+                    f"{where}.{key}: must be a list, got {rows!r} ({issue})"
                 )
                 continue
             takes = ", ".join(f"`{k}`" for k in sorted(known))
+            names_only = key == "extra_link_libs" and bool(
+                where.startswith("module.") and table.get("kind")
+            )
             for i, row in enumerate(rows):
                 at = f"{where}.{key}[{i}]"
+                if names_only and isinstance(row, dict):
+                    out.append(
+                        f"{at}: a {table['kind']} module has no C test, so "
+                        "its link libraries are names only (gh-2955)"
+                    )
+                    continue
                 name = row.get("name") if isinstance(row, dict) else row
                 if not isinstance(name, str) or not name:
                     out.append(
                         f"{at}: must be a name or a table with a `name` "
-                        "(gh-2954)"
+                        f"({issue})"
                     )
                     continue
                 out += [
-                    f"{at}: unknown key `{k}`; a {key} entry takes {takes} "
-                    "(gh-2954)"
+                    f"{at}: unknown key `{k}`; {key} takes {takes} ({issue})"
                     for k in (row if isinstance(row, dict) else ())
                     if k not in known and not k.startswith("_")
                 ]

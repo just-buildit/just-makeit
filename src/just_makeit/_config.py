@@ -3800,7 +3800,12 @@ def declared_names(cfg: dict) -> "list[tuple[str, str, str]]":
     def _walk(node: object, trail: list[str], table_key: str) -> None:
         if isinstance(node, dict):
             for key, value in node.items():
-                if isinstance(value, str) and _is_name_key(key):
+                if (
+                    isinstance(value, str)
+                    and _is_name_key(key)
+                    # gh-2955: a link row's `name` is a CMake link item.
+                    and table_key != "extra_link_libs"
+                ):
                     found.append(
                         (
                             _kind_label(table_key, key),
@@ -4917,8 +4922,16 @@ def extra_types(cfg: dict, module: str) -> list[str]:
     return list(v) if isinstance(v, (list, tuple)) else []
 
 
+def module_link_entries(cfg: dict, module: str) -> list:
+    """Raw ``[module.X] extra_link_libs`` entries: names and
+    ``{name, test_only}`` tables. For a caller that persists the list or
+    builds a C test's link line; what ships is :func:`extra_link_libs`."""
+    v = cfg.get("module", {}).get(module, {}).get("extra_link_libs", [])
+    return list(v) if isinstance(v, (list, tuple)) else []
+
+
 def extra_link_libs(cfg: dict, module: str) -> list[str]:
-    """Return hand-declared extra link targets for a module's CMakeLists.
+    """Return the extra link targets a module's shipped targets link.
 
     These are appended to the generated ``target_link_libraries`` block and
     survive every ``jm apply`` / ``jm object`` call.  Declare them in TOML as:
@@ -4927,9 +4940,16 @@ def extra_link_libs(cfg: dict, module: str) -> list[str]:
 
         [module.resample]
         extra_link_libs = ["resamp_core", "hbdecim_core", "m"]
+
+    gh-2955: a ``{ name = "x", test_only = true }`` entry is not one of
+    them; it reaches the C test and benchmark only
+    (:func:`test_only_libs` of :func:`module_link_entries`).
+
+    >>> extra_link_libs({"module": {"m": {"extra_link_libs": [
+    ...     "m", {"name": "t", "test_only": True}]}}}, "m")
+    ['m']
     """
-    v = cfg.get("module", {}).get(module, {}).get("extra_link_libs", [])
-    return list(v) if isinstance(v, (list, tuple)) else []
+    return dep_names(shipped_deps(module_link_entries(cfg, module)))
 
 
 def extra_include_dirs(cfg: dict, module: str) -> list[str]:
@@ -5300,9 +5320,11 @@ def capsule_depends_on(cfg: dict, module: str) -> list:
 
 
 def capsule_extra_link_libs(cfg: dict, module: str) -> list[str]:
-    """Non-component link targets for a capsule ``.so`` (e.g. ``["m"]``)."""
-    v = cfg.get("module", {}).get(module, {}).get("extra_link_libs", [])
-    return list(v) if isinstance(v, (list, tuple)) else []
+    """Non-component link targets for a capsule ``.so`` (e.g. ``["m"]``).
+
+    Names only: a table row is refused on a ``kind`` module, which has no C
+    test for a ``test_only`` one to reach (`_keys.row_errors`)."""
+    return extra_link_libs(cfg, module)
 
 
 def is_composer_module(cfg: dict, module: str) -> bool:
@@ -6992,20 +7014,47 @@ def public_defines(cfg: dict) -> list[str]:
     return out
 
 
-def component_extra_link_libs(cfg: dict, component: str) -> list[str]:
-    """Return hand-declared extra link targets for a standalone component.
+def component_link_entries(cfg: dict, component: str) -> list:
+    """Raw ``[<component>] extra_link_libs`` entries: names and
+    ``{name, test_only}`` tables, as :func:`module_link_entries`."""
+    v = cfg.get(component, {}).get("extra_link_libs", [])
+    return list(v) if isinstance(v, (list, tuple)) else []
 
-    Appended to the generated ``target_link_libraries`` blocks for both the
-    Python extension and the CTest executable.  Survive every ``jm apply``.
-    Declare in TOML as:
+
+def component_extra_link_libs(cfg: dict, component: str) -> list[str]:
+    """Return the extra link targets a component's shipped targets link.
+
+    Counterpart to :func:`extra_link_libs` (modules), for the core, the
+    extension and the combined libraries. Declare in TOML as:
 
     .. code-block:: toml
 
         [tone]
         extra_link_libs = ["PkgConfig::DOPPLER"]
+
+    gh-2955: a ``test_only`` entry is not returned.
     """
-    v = cfg.get(component, {}).get("extra_link_libs", [])
-    return list(v) if isinstance(v, (list, tuple)) else []
+    return dep_names(shipped_deps(component_link_entries(cfg, component)))
+
+
+def test_only_libs(entries: list) -> "list[str]":
+    """The names *entries* link into a C test and benchmark and nowhere else
+    (gh-2955), by the reader ``depends_on`` has (:func:`shipped_deps`).
+
+    >>> test_only_libs(["m", {"name": "t", "test_only": True}])
+    ['t']
+    """
+    return dep_names(test_only_deps(entries))
+
+
+def every_link_name(entries: list) -> "list[str]":
+    """Every name *entries* holds, ``test_only`` ones included: what a C
+    test and benchmark link, and nothing else.
+
+    >>> every_link_name(["m", {"name": "t", "test_only": True}])
+    ['m', 't']
+    """
+    return dep_names(entries)
 
 
 def component_extra_include_dirs(cfg: dict, component: str) -> list[str]:
@@ -11637,6 +11686,7 @@ _KEY_ORDER: "dict[str, tuple[str, ...]]" = {
         for kind, vocab in _MODULE_KEYS_BY_KIND.items()
     },
     "module.*.depends_on": ("name", "link", "test_only"),
+    "module.*.extra_link_libs": ("name", "test_only"),
     "module.*.functions": _then_sorted(_FUNCTION_ORDER, _FUNCTION_KEYS),
     "module.*.functions.params": (
         "name", "type", "out", "default", "capsule", "header",
@@ -11681,6 +11731,7 @@ _KEY_ORDER: "dict[str, tuple[str, ...]]" = {
     "module.*.settings": ("name", "setter_fn", "getter_fn", "type", "enum"),
     "<obj>": _OBJECT_ORDER,
     "<obj>.depends_on": ("name", "link", "test_only"),
+    "<obj>.extra_link_libs": ("name", "test_only"),
     "<obj>.destroy": (
         "name", "aliases", "returns", "error", "error_message", "exit",
         "wake",
