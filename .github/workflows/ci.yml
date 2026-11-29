@@ -425,7 +425,8 @@ jobs:
       - name: Where the test report goes
         run: >-
           echo "PYTEST_ADDOPTS=--junitxml=$GITHUB_WORKSPACE/pytest-report.xml
-          -o junit_family=legacy" >> "$GITHUB_ENV"
+          -o junit_family=legacy --durations=0 --durations-min=0.5"
+          >> "$GITHUB_ENV"
 
       - run: make test
         id: suite
@@ -470,8 +471,14 @@ jobs:
           echo "::warning::Python ${{ matrix.python-version }} (pre-release):
           install=${{ steps.install.outcome }} suite=${{ steps.suite.outcome }}"
 
+      - name: Runner CPU (gh-2949 measurement)
+        if: always()
+        run: >-
+          { nproc; uname -m; (lscpu 2>/dev/null | grep -E 'Model name|^CPU\(s\)')
+          || sysctl -n machdep.cpu.brand_string hw.ncpu; } || true
+
       - name: Upload the test report when the suite fails
-        if: failure() || steps.suite.outcome == 'failure'
+        if: always()
         uses: actions/upload-artifact@v7.0.1
         with:
           name: pytest-${{ matrix.os }}-py${{ matrix.python-version }}
