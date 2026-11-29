@@ -4185,7 +4185,8 @@ def reconcile_fragment(
                 "against the old order now means something else. "
                 "`jm status` does not report this once it is written",
                 # gh-1922: not marked `!`. No `status` row carries it: this
-                # apply rewrites the table, and `--check` then passes.
+                # apply rewrites the table, and `--check` then passes. A
+                # detector of its own is filed as gh-2941.
                 gates=False,
             )
     if _emsgs:

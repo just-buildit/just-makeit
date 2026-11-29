@@ -3455,7 +3455,8 @@ def _refresh_family_invocation(path: Path, family: "C.CoreFamily") -> bool:
             _report.warn(
                 f"{path.name}: the {family.macro}( invocation never closes;"
                 " jm leaves the header alone until it does.",
-                # gh-1922: no `status` row, so not marked as one.
+                # gh-1922: no `status` row, so not marked as one; one is
+                # filed as gh-2942.
                 gates=False,
             )
             return False
@@ -3468,6 +3469,7 @@ def _refresh_family_invocation(path: Path, family: "C.CoreFamily") -> bool:
             f"{path.name} invokes {family.macro} {len(spans)} times; jm keeps"
             " exactly one in sync with the manifest's core_args and cannot"
             " tell which is meant. Remove the others.",
+            # As above (gh-2942).
             gates=False,
         )
         return False
@@ -4452,7 +4454,8 @@ def _splice_missing_core_definitions(
                 "cannot enumerate and appending it could define the symbol "
                 "twice -- write it yourself, or say where by putting it in "
                 f"{INC.src_dir(comp, cfg)}/.",
-                # gh-1922: the build fails on it; no `status` row does.
+                # gh-1922: the build fails on it; no `status` row does
+                # yet (gh-2942).
                 gates=False,
             )
             continue
