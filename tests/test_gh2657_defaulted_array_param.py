@@ -280,8 +280,9 @@ def test_a_refusal_in_the_branch_releases_what_it_holds(built, call, says):
 def test_both_stubs_mark_the_parameter_optional(built):
     thing = (built / "src/p/thing.pyi").read_text("utf-8")
     ops = (built / "src/p/ops/ops.pyi").read_text("utf-8")
-    assert "xs: npt.NDArray[np.complex64] = ...," in thing, thing
-    assert "xs: npt.NDArray[np.complex64] = ...," in ops, ops
+    want = "xs: npt.NDArray[np.complex64] | None = None,"
+    assert want in thing, thing
+    assert want in ops, ops
 
 
 # -- the refusals -------------------------------------------------------------
@@ -339,6 +340,6 @@ def test_a_module_function_default_is_refused_too(tmp_path):
         dest,
         "[module.ops]\nobjects = []\n\n"
         '[[module.ops.functions]]\nname = "f"\nreturn_type = "int"\n'
-        'params = [{name = "xs", type = "int[]", default = "[0]"}]\n',
+        'params = [{name = "xs", type = "int32_t[]", default = "[0]"}]\n',
     )
     assert "'xs' declares default = '[0]'" in got, got

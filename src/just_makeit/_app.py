@@ -2279,10 +2279,42 @@ def _missing(cfg: dict, entry: dict) -> "str | None":
             f"object '{obj}' requires constructor parameter(s) {names},"
             " which have no command-line form (an array, a path, a byte"
             " buffer or a handle), and the app is regenerated whole, so"
-            " nothing written into it could supply them. Give an array"
-            ' `default = "[]"` to make it omittable.'
+            " nothing written into it could supply them."
+            + _omittable_advice(cfg, obj, unflagged)
         )
     return None
+
+
+def _omittable_advice(cfg: dict, component: str, names: "list[str]") -> str:
+    """Which of *names* ``default = "[]"`` would make omittable, if any.
+
+    gh-2945: a refusal names a remedy only where jm accepts it. A path, a
+    byte buffer and a handle take no default, nor does an ``--array-arg``
+    (it is not an init-param row), nor a dtype-dispatched array
+    (``real_type`` / ``real_create_fn``), so none of those is offered one.
+
+    >>> cfg = {"o": {"init_params": [
+    ...     {"name": "taps", "type": "float[]"},
+    ...     {"name": "p", "type": "path"}]}}
+    >>> _omittable_advice(cfg, "o", ["taps", "p"])
+    ' Declare \\'taps\\' `default = "[]"` to make it omittable.'
+    >>> _omittable_advice(cfg, "o", ["p"])
+    ''
+    """
+    takes = [
+        f"'{p[0]}'"
+        for p in C.init_params(cfg, component)
+        if p[0] in names
+        and T.is_array_param_type(p[1])
+        and not (p[4] and p[5])
+    ]
+    if not takes:
+        return ""
+    them = "it" if len(takes) == 1 else "them"
+    return (
+        f' Declare {", ".join(takes)} `default = "[]"` to make {them}'
+        " omittable."
+    )
 
 
 def _not_an_object(cfg: dict, name: str) -> str:

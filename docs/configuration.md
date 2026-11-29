@@ -1908,18 +1908,39 @@ type    = "uint8_t[]"
 default = "[]"
 ```
 
-Omitted — or passed `None` — it reaches `create()` as `NULL` with length `0`,
-which is the convention C already uses for "no array". Any number of arrays
-compose: they share **one** `create()` call with a `NULL`/`0` pair each, so a
-constructor describing a composite of independently-absent parts is spelled
-directly:
+Omitted, passed `None`, or passed anything empty (`[]`, or a size-0 array of
+any rank or shape), it reaches `create()` as `NULL` with length `0`, which is
+the convention C already uses for "no array". The stub says so:
+`preamble: npt.NDArray[np.uint8] | bytes | bytearray | memoryview | None = None`. Any number of arrays compose: they share **one** `create()` call with a
+`NULL`/`0` pair each, so a constructor describing a composite of
+independently-absent parts is spelled directly:
 
 ```python
 Frame(sync=sync, crc="crc16")        # preamble and payload absent
 ```
 
 `"[]"` is the only accepted default (an array has no other zero jm could
-invent), and it is 1-D only.
+invent). A 2-D array takes it too (gh-2945): omitted, it reaches `create()` as
+`NULL, 0, 0`, a `NULL` pointer and both extents zero, under whatever names
+[`derived`](#naming-what-the-constructor-declares) gives them. A 1-D array's
+`derived` applies the same way, as `0, NULL`.
+
+```toml
+[[resampler.init_params]]
+name    = "bank"
+type    = "float[][]"
+default = "[]"
+derived = ["num_phases", "num_taps"]
+```
+
+```c
+my_project_resampler_state_t *my_project_resampler_create(const float *bank,
+                                  size_t num_phases, size_t num_taps);
+```
+
+An array with elements must be 2-D, as a required one must (`rank = [1, 2]`
+reads a 1-D one as a single row); an empty one is absent whatever its rank. An array has at most two dimensions; `T[][][]` is
+refused.
 
 **This is not `optional`.** That key is array *dispatch*: the array's presence
 selects a different `create_fn` instead of `<pkg>_<comp>_create`. Dispatch
@@ -2004,9 +2025,11 @@ refused: release the GIL in that function (gh-2259).
 
 A param with a `default` is optional, and every param after it must have one
 too. A scalar's default is its C literal, and an enum param's is its choice
-string. An array param takes only `default = "[]"`. Omitted, or passed
-`None`, the array reaches the kernel as `NULL` with length `0`, the same
-contract as an init-param's:
+string. An array param takes only `default = "[]"`. Omitted, passed `None`,
+or passed anything empty, the array reaches the kernel as `NULL` with length
+`0`, the same contract as an init-param's. Empty means absent before anything
+else is asked of it: neither its `rank` nor its dtype is checked, on a `strict`
+or writable `out` array too:
 
 ```toml
 [[thing.methods]]
@@ -2021,11 +2044,15 @@ params = [
 
 ```python
 thing.put(1)          # xs == NULL, xs_len == 0
+thing.put(1, [])      # the same: empty is absent
 thing.put(1, xs)      # the array, as passed
 ```
 
 jm refuses any other array default at load, and any default on a `path` or
-`bytes` param, which no face can render.
+`bytes` param, which no face can render. It likewise refuses a `default`
+nothing would read: on a handle method's array arg, a composer's `bytes` or
+`complex` field, an `optional` array, an `array_args` row, and a `path` or
+`bytes` init-param.
 
 A scalar's `default` may also name a **C constant** the header defines, as a
 state field's may. The binding seeds the argument with it, so it stays

@@ -714,6 +714,7 @@ def array_extents_c(
     arr_var: str,
     rank: "int | tuple[int, ...] | None",
     indent: str = "    ",
+    declare: bool = True,
 ) -> str:
     """The ``<pname>_dim0`` / ``<pname>_dim1`` locals of a ``T[][]`` array.
 
@@ -724,11 +725,18 @@ def array_extents_c(
     signature does not change. Emitted after the rank guard, which has
     already refused every other rank.
 
+    With ``declare=False`` the two are assigned, not declared: an omittable
+    array's extents are declared and zeroed outside the branch that
+    acquires it (gh-2945).
+
     Examples
     --------
     >>> print(array_extents_c("h", "h_arr", None), end="")
         size_t h_dim0 = (size_t)PyArray_DIM(h_arr, 0);
         size_t h_dim1 = (size_t)PyArray_DIM(h_arr, 1);
+    >>> print(array_extents_c("h", "h_arr", None, declare=False), end="")
+        h_dim0 = (size_t)PyArray_DIM(h_arr, 0);
+        h_dim1 = (size_t)PyArray_DIM(h_arr, 1);
     >>> print(array_extents_c("h", "h_arr", (1, 2)), end="")
         size_t h_dim0 =
             PyArray_NDIM(h_arr) == 1 ? 1 : (size_t)PyArray_DIM(h_arr, 0);
@@ -736,16 +744,17 @@ def array_extents_c(
             (size_t)PyArray_DIM(h_arr, PyArray_NDIM(h_arr) - 1);
     """
     i = indent
+    t = "size_t " if declare else ""
     if rank != ROW_OR_MATRIX:
         return (
-            f"{i}size_t {pname}_dim0 = (size_t)PyArray_DIM({arr_var}, 0);\n"
-            f"{i}size_t {pname}_dim1 = (size_t)PyArray_DIM({arr_var}, 1);\n"
+            f"{i}{t}{pname}_dim0 = (size_t)PyArray_DIM({arr_var}, 0);\n"
+            f"{i}{t}{pname}_dim1 = (size_t)PyArray_DIM({arr_var}, 1);\n"
         )
     return (
-        f"{i}size_t {pname}_dim0 =\n"
+        f"{i}{t}{pname}_dim0 =\n"
         f"{i}    PyArray_NDIM({arr_var}) == 1 ? 1 :"
         f" (size_t)PyArray_DIM({arr_var}, 0);\n"
-        f"{i}size_t {pname}_dim1 =\n"
+        f"{i}{t}{pname}_dim1 =\n"
         f"{i}    (size_t)PyArray_DIM({arr_var}, PyArray_NDIM({arr_var}) - 1);\n"
     )
 
@@ -1706,6 +1715,7 @@ def defaulted_array_acq(
     acquire: str,
     got_var: str,
     elements_per_sample: int = 1,
+    guard: str = "",
 ) -> str:
     r"""Acquire a defaulted array param only when the caller passed one.
 
@@ -1714,6 +1724,11 @@ def defaulted_array_acq(
     argument reaches the C call as ``NULL`` with length ``0``. Before this
     the acquisition ran unconditionally and handed ``PyArray_FromAny`` the
     ``NULL`` object, a segfault on the first call that omitted it.
+
+    gh-2945: an EMPTY input is an omitted one -- ``[]``, or a size-0 array
+    of any rank and dtype -- through :func:`array_given_c` and
+    :func:`unless_empty_c`, so *guard* is asked only of an array that has
+    elements.
 
     The three locals the call reads are declared unset at the top level, so
     every later line names them whichever way the branch went; *acquire*
@@ -1735,6 +1750,9 @@ def defaulted_array_acq(
         The local *acquire* declares and fills.
     elements_per_sample : int
         The interleave divisor :func:`array_count_c` applies.
+    guard : str
+        The face's shape guards on *got_var* (:func:`array_shape_guard`),
+        one indent deep; they run only for a non-empty array.
 
     Examples
     --------
@@ -1745,29 +1763,116 @@ def defaulted_array_acq(
         PyArrayObject *xs_arr = NULL;
         const float *xs = NULL;
         size_t xs_len = 0;
-        if (xs_obj && xs_obj != Py_None) {
+        if (xs_obj && xs_obj != Py_None &&
+            !(PyArray_Check(xs_obj)
+                  ? PyArray_SIZE((PyArrayObject *)xs_obj) == 0
+                  : (PyList_Check(xs_obj) || PyTuple_Check(xs_obj)) &&
+                        PySequence_Size(xs_obj) == 0)) {
             PyArrayObject *xs_got = acquire(xs_obj);
             if (!xs_got) { return NULL; }
-            xs_arr = xs_got;
-            xs = (const float *)PyArray_DATA(xs_arr);
-            xs_len = (size_t)PyArray_SIZE(xs_arr);
+            if (PyArray_SIZE(xs_got) == 0) {
+                Py_DECREF(xs_got);
+            } else {
+                xs_arr = xs_got;
+                xs = (const float *)PyArray_DATA(xs_arr);
+                xs_len = (size_t)PyArray_SIZE(xs_arr);
+            }
         }
     """
-    inner = "\n".join(
-        f"    {ln}" if ln.strip() else ln
-        for ln in acquire.rstrip("\n").split("\n")
+    publish = (
+        (_indented(guard) + "\n" if guard else "")
+        + f"    {arr_var} = {got_var};\n"
+        f"    {pname} = ({ptr_type} *)PyArray_DATA({arr_var});\n"
+        f"    {pname}_len = {array_count_c(arr_var, elements_per_sample)};"
     )
     return (
         f"    PyArrayObject *{arr_var} = NULL;\n"
         f"    {ptr_type} *{pname} = NULL;\n"
         f"    size_t {pname}_len = 0;\n"
-        f"    if ({obj_var} && {obj_var} != Py_None) {{\n"
-        f"{inner}\n"
-        f"        {arr_var} = {got_var};\n"
-        f"        {pname} = ({ptr_type} *)PyArray_DATA({arr_var});\n"
-        f"        {pname}_len = "
-        f"{array_count_c(arr_var, elements_per_sample)};\n"
+        f"    if ({array_given_c(obj_var)}) {{\n"
+        f"{_indented(acquire)}\n"
+        f"{unless_empty_c(got_var, f'Py_DECREF({got_var});', publish)}\n"
         f"    }}"
+    )
+
+
+def _indented(text: str) -> str:
+    """*text*, each non-blank line one level (four spaces) deeper.
+
+    Examples
+    --------
+    >>> _indented("a\\n  b\\n")
+    '    a\\n      b'
+    """
+    return "\n".join(
+        f"    {ln}" if ln.strip() else ln
+        for ln in text.rstrip("\n").split("\n")
+    )
+
+
+def array_given_c(obj_var: str) -> str:
+    """The C condition that an omittable array argument was given.
+
+    gh-2945: not omitted, not ``None``, and not an empty ndarray, list or
+    tuple. Asked of the OBJECT, before any conversion, so an empty value is
+    absent whatever its dtype: ``np.zeros(0)`` is float64, and converting it
+    for a float32 parameter would refuse it; a writable ``out`` or a
+    ``strict`` parameter would refuse ``[]``. An input that is only empty
+    once converted (``[[]]``, ``b""``) is caught by :func:`unless_empty_c`.
+
+    Examples
+    --------
+    >>> print(array_given_c("x_obj"))
+    x_obj && x_obj != Py_None &&
+            !(PyArray_Check(x_obj)
+                  ? PyArray_SIZE((PyArrayObject *)x_obj) == 0
+                  : (PyList_Check(x_obj) || PyTuple_Check(x_obj)) &&
+                        PySequence_Size(x_obj) == 0)
+    """
+    o = obj_var
+    return (
+        f"{o} && {o} != Py_None &&\n"
+        f"        !(PyArray_Check({o})\n"
+        f"              ? PyArray_SIZE((PyArrayObject *){o}) == 0\n"
+        f"              : (PyList_Check({o}) || PyTuple_Check({o})) &&\n"
+        f"                    PySequence_Size({o}) == 0)"
+    )
+
+
+def unless_empty_c(arr_var: str, drop: str, body: str) -> str:
+    """Drop an omittable array that has no elements, else run *body*.
+
+    gh-2945: the one rule for what an EMPTY input to a defaulted array is --
+    omitted. Every face that has one asks here: a constructor's, a method's
+    and a module function's, of either rank. ``[]`` has rank 1 whatever the
+    parameter's, so the test is the size alone, and the rank guard in *body*
+    still refuses a wrong rank that carries data.
+
+    Parameters
+    ----------
+    arr_var : str
+        The converted ``PyArrayObject *`` to measure.
+    drop : str
+        What releases it, leaving the call's locals unset.
+    body : str
+        What a non-empty array gets, indented one level; it is deepened to
+        sit inside the ``else`` of an ``if`` two levels in.
+
+    Examples
+    --------
+    >>> print(unless_empty_c("a", "Py_DECREF(a);", "    use(a);"))
+            if (PyArray_SIZE(a) == 0) {
+                Py_DECREF(a);
+            } else {
+                use(a);
+            }
+    """
+    return (
+        f"        if (PyArray_SIZE({arr_var}) == 0) {{\n"
+        f"            {drop}\n"
+        f"        }} else {{\n"
+        f"{_indented(_indented(body))}\n"
+        f"        }}"
     )
 
 

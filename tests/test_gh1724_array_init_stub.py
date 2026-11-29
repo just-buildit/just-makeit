@@ -151,7 +151,8 @@ _GENERATORS = {"standalone": _standalone, "module": _module}
 def _expected(shape: str) -> str:
     ips, _, ct, real = _SHAPES[shape]
     ann = T.array_param_annotation(ct, also=real)
-    if any(p.get("optional") for p in ips):
+    # gh-2945: omittable, by dispatch or by `default = "[]"`, takes None.
+    if any(p.get("optional") or p.get("default") == "[]" for p in ips):
         return f"{ann} | None"
     return ann
 

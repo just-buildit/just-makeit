@@ -1340,7 +1340,9 @@ def _build_params_parse(
             _shape = _coerce.array_shape_guard(
                 p, acq_var, prior_decrefs.strip()
             )
-            if _shape:
+            # gh-2945: an omittable array's guards run only once it is
+            # known to have elements, inside its own branch.
+            if _shape and not defaulted:
                 arr_acq.append(_shape.rstrip("\n"))
             if defaulted:
                 arr_acq[acq_start:] = [
@@ -1352,6 +1354,7 @@ def _build_params_parse(
                         "\n".join(arr_acq[acq_start:]),
                         acq_var,
                         _coerce.elements_per_sample(p),
+                        _shape,
                     )
                 ]
                 nullable_arrs.add(arr_var)
