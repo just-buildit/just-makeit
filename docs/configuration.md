@@ -1942,9 +1942,11 @@ An array with elements must be 2-D, as a required one must (`rank = [1, 2]`
 reads a 1-D one as a single row); an empty one is absent whatever its rank. An array has at most two dimensions; `T[][][]` is
 refused.
 
-**This is not `optional`.** That key is array *dispatch*: the array's presence
-selects a different `create_fn` instead of `<pkg>_<comp>_create`. Dispatch
-picks one constructor, so it does not compose — jm refuses `optional` on more
+**This is not `optional`.** That key is array *dispatch*: passing the array
+selects a different `create_fn` instead of `<pkg>_<comp>_create`. Omitted,
+passed `None`, or passed anything empty, as above, the array is absent and
+`create()` is called without it (gh-2951): `create_fn` is only ever handed an
+array with elements. Dispatch picks one constructor, so it does not compose — jm refuses `optional` on more
 than one array, and refuses it with no `create_fn`, pointing here in both
 cases (gh-1004 / gh-1005). An init-param may also not be named
 `<array>_len`, which is the length parameter jm derives for the array beside
