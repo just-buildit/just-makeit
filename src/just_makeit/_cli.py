@@ -544,9 +544,9 @@ Commands:
     --allow PATH                Treat PATH (exact or fnmatch glob) as a known
                                 deviation, which is not counted. Repeatable;
                                 combines with [project] status_allow. Cannot
-                                exempt: CTOR, DANGLING, DRIFT, DROPPED, GUARD,
-                                ORDER, STRICT EXAMPLES, UNEXPLAINED OPT-OUT,
-                                UNPARSEABLE, WHY.
+                                exempt: CTOR, DANGLING, DRIFT, DROPPED, FAMILY,
+                                GUARD, ORDER, STRICT EXAMPLES, UNDEFINED,
+                                UNEXPLAINED OPT-OUT, UNPARSEABLE, WHY.
     --json                      Emit a structured report ({path, state, allowed,
                                 dropped_symbols}).
     --diff                      Print a unified diff per stale file (and the

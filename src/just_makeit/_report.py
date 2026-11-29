@@ -174,6 +174,9 @@ GATES: "dict[str, bool]" = {
     "UNEXPLAINED OPT-OUT": False,
     "CTOR": False,
     "ORDER": False,
+    # gh-2942: a tree `apply` warns does not build, and leaves as it is.
+    "UNDEFINED": False,
+    "FAMILY": False,
     "WHY": False,
     "GUARD": False,
     "CHANGED WHILE STATUS RAN": True,
