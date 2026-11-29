@@ -301,6 +301,23 @@ def inc_dir(root: Path) -> Path:
     return Path(root) / INC_DIR
 
 
+def inc_dir_containing(path: Path) -> "Path | None":
+    """The ``-I`` directory *path* is under, or ``None`` when it is under
+    none: the ancestor spelled :data:`INC_DIR`. For a writer handed only a
+    header's path, as the declaration injector is.
+
+    >>> inc_dir_containing(Path("/w/p/native/inc/p/fir/fir_core.h"))
+    PosixPath('/w/p/native/inc')
+    >>> inc_dir_containing(Path("/w/p/src/fir_core.h")) is None
+    True
+    """
+    want = Path(INC_DIR).parts
+    for up in Path(path).parents:
+        if up.parts[-len(want) :] == want:
+            return up
+    return None
+
+
 def resolve(root: Path, spelling: str) -> Path:
     """The file ``#include "<spelling>"`` finds through the ``-I`` directory
     of the project at *root* -- *spelling* as written, by jm or the author.

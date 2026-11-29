@@ -274,30 +274,15 @@ def _header_closure(root: Path, spelling: str) -> str:
     """The text of header *spelling* and every project header it includes.
 
     A setter's prototype may sit in a header the backing one includes, as
-    the compiler would find it: quoted includes only, resolved beside the
-    including file then under the ``-I`` root, each read once. A header
-    that is absent contributes nothing.
+    the compiler would find it (`_object.include_closure`). A header that
+    is absent contributes nothing.
     """
-    from ._object import _LOCAL_INCLUDE_RE, _resolve_quoted_include
+    from ._object import include_closure
 
     inc = INC.inc_dir(root).resolve()
-    first = INC.resolve(root, spelling).resolve()
-    seen, todo, parts = set(), [first], []
-    while todo:
-        path = todo.pop()
-        if path in seen:
-            continue
-        seen.add(path)
-        try:
-            text = path.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        parts.append(text)
-        for rel in _LOCAL_INCLUDE_RE.findall(text):
-            nxt = _resolve_quoted_include(inc, path.parent, rel)
-            if nxt is not None:
-                todo.append(nxt)
-    return "\n".join(parts)
+    first = INC.resolve(root, spelling)
+    files = include_closure(inc, first).files
+    return "\n".join(text for _, text in files.values())
 
 
 def discarded_kind_setter_status(root: Path, cfg: dict) -> "list[str]":

@@ -990,6 +990,25 @@ def declared_return(text: str, fn_name: str) -> "str | None":
     return types.pop() or None if len(types) == 1 else None
 
 
+def reached_texts(path: Path) -> "list[str]":
+    """The text of every project header the header *path* reaches through
+    its includes, *path* itself not among them (gh-3001).
+
+    The compiler finds these when it reads ``_core.h``, so what they declare
+    or define is already there: :func:`_object.include_closure`, the one
+    include follower, started at *path*. A header outside the project's
+    ``-I`` directory reaches nothing.
+    """
+    from ._object import include_closure
+
+    inc = INC.inc_dir_containing(path)
+    if inc is None or not path.is_file():
+        return []
+    files = include_closure(inc.resolve(), path).files
+    first = path.resolve()
+    return [text for f, (_, text) in files.items() if f != first]
+
+
 def _inject_decls_into_core_h(
     path: Path,
     comp: str,
@@ -1432,6 +1451,132 @@ def unlinked_includes(
     return found
 
 
+#: C words that name no type a header could provide: what is left of a
+#: param's ``type`` once these are gone is the names it needs declared.
+_NON_TYPE_WORDS = frozenset(
+    "const volatile restrict struct union enum unsigned signed long short "
+    "int char float double void _Bool _Complex size_t ssize_t ptrdiff_t "
+    "bool int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t "
+    "intptr_t uintptr_t".split()
+)
+
+#: The standard headers, which declare none of a project's own types: an
+#: include of one leaves no doubt about where a name came from.
+_STD_HEADERS = frozenset(
+    "assert complex ctype errno float inttypes limits math signal stdarg "
+    "stdbool stddef stdint stdio stdlib string time".split()
+)
+
+
+def _cycle_through(root: Path, core_h: Path, inc: str) -> "list[Path] | None":
+    """The include chain from the header *inc* back to *core_h*, ``inc``
+    first and *core_h* last, or ``None`` when *inc* does not reach it."""
+    from ._object import include_closure
+
+    top = INC.resolve(root, inc)
+    files = include_closure(INC.inc_dir(root).resolve(), top).files
+    here: "Path | None" = core_h.resolve()
+    if here not in files:
+        return None
+    chain = []
+    while here is not None:
+        chain.append(here)
+        here = files[here][0]
+    return chain[::-1]
+
+
+def _cycle_verdict(root: Path, core_h: Path, ctypes: "list[str]") -> str:
+    """What to do about writing an include into *core_h* that includes it
+    back (gh-3001): ``"have"`` when the core already gets the types the
+    include is there for, ``"missing"`` when it provably does not,
+    ``"unknown"`` when jm cannot tell.
+
+    Every name the *ctypes* spell is looked for in what the core declares
+    and in the headers it includes. Only when nothing the core reads is out
+    of jm's sight is a name not found "missing": an include no project file
+    answers, and that is not a standard header, may declare it.
+    """
+    from ._docsync import _code_mask
+    from ._object import include_closure
+
+    mask = _code_mask(core_h.read_text(encoding="utf-8"))
+    for t in reached_texts(core_h):
+        mask += "\n" + _code_mask(t)
+    declared = CSYM.declared(mask)
+    need: "set[str]" = set()
+    tags: "set[str]" = set()
+    for ctype in ctypes:
+        tags |= set(re.findall(r"\b(?:struct|union|enum)\s+(\w+)", ctype))
+    for ctype in ctypes:
+        need |= (
+            set(re.findall(r"[A-Za-z_]\w*", ctype)) - _NON_TYPE_WORDS - tags
+        )
+    if not need and not tags:
+        return "unknown"
+    tagged = {
+        t for t in tags if re.search(rf"\b(?:struct|union|enum)\s+{t}\b", mask)
+    }
+    if need <= declared and tags <= tagged:
+        return "have"
+    closure = include_closure(INC.inc_dir(root).resolve(), core_h)
+    unseen = {
+        i
+        for i in closure.opaque
+        if not (i.endswith(".h") and i[:-2] in _STD_HEADERS)
+    }
+    return "unknown" if unseen else "missing"
+
+
+def _guard_cycle(
+    root: Path, core_h: Path, inc: str, ctypes: "list[str]"
+) -> bool:
+    """Whether to write the include of *inc* into *core_h*, which it would
+    include back (gh-3001).
+
+    A header that includes ``_core.h``, directly or through others, is read
+    before the types ``_core.h`` declares, or leaves ``_core.h`` without the
+    ones it includes it for: one of the two breaks, by the order a
+    translation unit meets them. So jm writes no such line.
+
+    - ``_core.h`` already has the types: nothing is written, nothing said.
+    - It provably lacks one: a :class:`_report.Refusal` before anything is
+      written, naming the cycle and how to cut it.
+    - jm cannot tell (a name only an include it cannot read could declare):
+      nothing is written and the same text is a warning.
+    """
+    chain = _cycle_through(root, core_h, inc)
+    if chain is None:
+        return True
+    verdict = _cycle_verdict(root, core_h, ctypes)
+    if verdict == "have":
+        return False
+    base = root.resolve()
+    cycle = " -> ".join(
+        [p.relative_to(base).as_posix() for p in chain]
+        + [chain[0].relative_to(base).as_posix()]
+    )
+    rel = core_h.resolve().relative_to(base).as_posix()
+    named = ", ".join(f"`{t}`" for t in ctypes) or "its types"
+    cut = (
+        f"Break the cycle: forward-declare the type in {rel}"
+        " (`typedef struct <tag> <name>;`), or take the include of"
+        f" {rel} out of the chain."
+    )
+    if verdict == "missing":
+        raise _report.Refusal(
+            f'{rel} needs #include "{inc}" for {named}, but that header'
+            f" includes {rel} back ({cycle}), so one of them is read before"
+            f" the other's types. jm does not write the include. {cut}"
+        )
+    _report.warn(
+        f'{rel} may need #include "{inc}" for {named}, but that header'
+        f" includes {rel} back ({cycle}). jm cannot tell whether {rel}"
+        f" already has the types, and does not write the include. {cut}",
+        gates=False,
+    )
+    return False
+
+
 def _inject_includes_into_core_h(
     path: Path,
     comp: str,
@@ -1452,8 +1597,11 @@ def _inject_includes_into_core_h(
     A missing include is placed after the last existing ``#include`` at the
     top of the header; one already present, tagged or not, is left as it is.
     gh-2954: an include jm tagged for a dependency that no longer ships is
-    removed (:func:`_drop_dep_includes`). The sacred struct and inline
-    ``step()`` body are never touched. Returns True if changed.
+    removed (:func:`_drop_dep_includes`). gh-3001: *extra* may map each
+    header to the types its params spell (`_config.param_header_types`), and
+    a header that includes this one back is not written
+    (:func:`_guard_cycle`). The sacred struct and inline ``step()`` body are
+    never touched. Returns True if changed.
     """
     if not path.exists():
         return False
@@ -1462,10 +1610,12 @@ def _inject_includes_into_core_h(
     for inc in gone:
         print(f"  note: removed jm's #include of '{inc}' from {path}")
     text = _retag_includes(text, entries, extra, owner=root)
+    ctypes = extra if isinstance(extra, dict) else {}
     missing = [
         line
         for inc, line in _core_h_includes(root, entries, extra)
         if f'#include "{inc}"' not in text
+        and (inc not in ctypes or _guard_cycle(root, path, inc, ctypes[inc]))
     ]
     if missing:
         block = "\n".join(missing)

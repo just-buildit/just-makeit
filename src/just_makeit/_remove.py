@@ -1483,7 +1483,7 @@ def _remove_method(
 ) -> None:
     # gh-2922: before any edit -- what dropping the member drops.
     _before = _bound_before(root, cfg, obj)
-    _named_before = set(K.header_values(cfg.get(obj)))
+    _named_before = _named_headers(cfg, obj)
     # gh-1591: the C names these messages point at.
     csym = CSYM.stem(cfg, obj)
     pkg = C.project_name(cfg)
@@ -1597,6 +1597,15 @@ def _kept_header_includes(
         "that header."
         for line, inc in unneeded_includes(root, cfg, obj, only=named_before)
     ]
+
+
+def _named_headers(cfg: dict, comp: str) -> "set[str]":
+    """Every header a key of *comp*'s names (gh-2962), and the ones its
+    core includes for a view's params, which may sit in the parent's table
+    (gh-3001): :func:`_config.param_headers`."""
+    return set(K.header_values(cfg.get(comp))) | set(
+        C.param_headers(cfg, comp)
+    )
 
 
 def _unlist_varargs_source(
@@ -1943,6 +1952,8 @@ def _remove_view(
         if m.get("fn") or m.get("name") not in parents
     )
     _refuse_hand_written(cfg, C.component_module(cfg, obj), f"remove {where}")
+    cores = tuple(dict.fromkeys((obj, home)))
+    named_before = {core: _named_headers(cfg, core) for core in cores}
     after = copy.deepcopy(cfg)
     after[obj]["views"] = [
         v for v in C.views(after, obj) if v.get("class_name") != class_name
@@ -1970,6 +1981,13 @@ def _remove_view(
     for host in hosts:
         if host != module:
             _regenerate_module(root, cfg, host, pkg)
+    # gh-2962: a header only this view's params named stays included, in
+    # the parent's core and in the one that held the constructor.
+    kept_includes = [
+        note
+        for core in cores
+        for note in _kept_header_includes(root, cfg, core, named_before[core])
+    ]
     print()
     print(
         f"Done!  View '{class_name}' removed."
@@ -1985,6 +2003,7 @@ def _remove_view(
             for core, fns in left.items()
             if fns
         )
+        + "".join(f"\n{n}" for n in kept_includes)
     )
 
 

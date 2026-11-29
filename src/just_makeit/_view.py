@@ -421,23 +421,26 @@ def run(
     ctors = ctors_of(cfg, object_name, view_entry)
 
     # gh-2681: declared and defined by the core that owns it -- the
-    # parent's, or the `create_core` named above, whose header first gains
-    # its depends_on includes (the parent's among them) so the prototype's
-    # state type resolves however far `apply` has got.
+    # parent's, or the `create_core` named above.
     home = create_core or object_name
     core_h = INC.core_h(root, home, cfg)
-    if create_core and _inject_includes_into_core_h(
+    # gh-3001: its header first gains what the prototype's types come from:
+    # the view's params' `header`s (`param_headers`, which reads them once
+    # the view is in the manifest) and, for a `create_core`, its depends_on
+    # includes, the parent's among them.
+    C.add_view(cfg, object_name, view_entry)
+    included = _inject_includes_into_core_h(
         core_h,
         home,
         C.depends_on_raw(cfg, home),
-        extra=C.param_headers(cfg, home),
+        extra=C.param_header_types(cfg, home),
         root=root,
-    ):
-        print(f"  update  {core_h}")
+    )
     protos = [f"{csym}_state_t *{fn}({params});" for fn, params in ctors]
-    if _inject_decls_into_core_h(
+    declared = _inject_decls_into_core_h(
         core_h, home, protos, family=C.core_family(cfg, home)
-    ):
+    )
+    if included or declared:
         print(f"  update  {core_h}")
 
     core_c = INC.src_path(root, home, cfg) / f"{home}_core.c"
@@ -462,7 +465,6 @@ def run(
         )
         _append_to_core_c(core_c, stub)
 
-    C.add_view(cfg, object_name, view_entry)
     C.save(root, cfg)
     print(f"  update  {cfg_path}")
 
