@@ -46,7 +46,9 @@ from . import _targets
 from . import _stubs as S
 from . import _incpath as INC
 from ._builtins import (
+    builtin_member_docs,
     builtin_owned_members,
+    unowned_slots,
     overridden_builtin_slots,
 )
 from ._init import (
@@ -301,7 +303,9 @@ def _load_doc_blocks(
     inc_root = INC.inc_dir(doc_root)
     header = INC.core_h(doc_root, obj, tree)
     if not header.exists():
-        return {}
+        # gh-1951: a manifest `doc` needs no header to be carried.
+        known = cfg if cfg is not None else INC.manifest(tree)
+        return builtin_member_docs(known, obj, {})
     text = header.read_text(encoding="utf-8")
     raw = extract_doc_blocks(text)
     out: dict = {}
@@ -402,7 +406,8 @@ def _load_doc_blocks(
         _vparsed = parse_doxygen_block(_vblock) if _vblock else None
         if _vparsed is not None:
             out[_v["create_fn"]] = _vparsed
-    return out
+    # gh-1951: a doc a built-in alone can carry rides the same map.
+    return builtin_member_docs(manifest, obj, out)
 
 
 def init_param_drift(
@@ -2130,7 +2135,7 @@ def _make_view_ctx(
     ] + own_props
     # gh-1951: over the view's surface, which may name a built-in its parent
     # does not; the view's stub reads the same answer.
-    _view_owned = builtin_owned_members(root, cfg, obj, merged_methods)
+    _view_owned = builtin_owned_members(root, cfg, obj, ctx, merged_methods)
     cfg.setdefault(obj, {}).setdefault("_view_owned", {})[
         view["class_name"]
     ] = _view_owned
@@ -2164,7 +2169,7 @@ def _make_view_ctx(
             set_state_status_errors=C.set_state_status_errors(cfg, obj),
         )
     )
-    for _slot in _override_slots:
+    for _slot in unowned_slots(_override_slots, _view_owned):
         ctx[_slot] = ""
     # gh-1021: every [[enum]] this type indexes, emitted ONCE above the three
     # C slots that reference them (a method parameter's lookup lands in
@@ -2388,9 +2393,6 @@ def build_component_ctxs(
             {} if force_fallback else _load_doc_blocks(root, obj, cfg)
         )
         cfg.setdefault(obj, {})["_doc_blocks"] = _doc_blocks
-        # gh-1951: which declared methods a built-in keeps, stashed the same
-        # way, so the .pyi emits what the binding does.
-        cfg[obj]["_builtin_owned"] = builtin_owned_members(root, cfg, obj)
         state_vars = C.state_vars(cfg, obj)
         arg_type_ = C.arg_type(cfg, obj)
         return_type_ = C.return_type(cfg, obj)
@@ -2428,6 +2430,10 @@ def build_component_ctxs(
         _override_slots = overridden_builtin_slots(
             ctx["component"], C.methods(cfg, obj), ctx
         )
+        # gh-1951: which declared methods a built-in keeps, stashed like the
+        # doc blocks, so the .pyi emits what the binding does.
+        _owned = builtin_owned_members(root, cfg, obj, ctx)
+        cfg[obj]["_builtin_owned"] = _owned
         ctx.update(
             Ctx.make_methods_ctx(
                 ctx["component"],
@@ -2440,7 +2446,7 @@ def build_component_ctxs(
                 serializable=C.is_serializable(cfg, obj),
                 doc_blocks=_doc_blocks,
                 codecs=C.codecs(cfg),
-                builtin_members=builtin_owned_members(root, cfg, obj),
+                builtin_members=_owned,
                 enums=C.enums(cfg),  # gh-1021
                 records=C.record_scope(cfg, obj),  # gh-1405, gh-2889
                 properties=C.properties(cfg, obj),  # gh-1426
@@ -2450,7 +2456,7 @@ def build_component_ctxs(
                 set_state_status_errors=C.set_state_status_errors(cfg, obj),
             )
         )
-        for _slot in _override_slots:
+        for _slot in unowned_slots(_override_slots, _owned):
             ctx[_slot] = ""
         # gh-1021: see the view path above — one emission for both consumers.
         ctx.update(

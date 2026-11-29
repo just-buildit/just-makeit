@@ -30,6 +30,7 @@ import pytest
 
 from _cmake import PYTHON3_ARG
 from _jmrun import run_cli
+from just_makeit._builtins import builtin_method_names
 
 
 def _ok(*args: str, cwd: Path) -> str:
@@ -702,3 +703,93 @@ def test_a_blockwise_object_has_no_step_to_collide_with(
         cwd=proj,
     )  # fmt: skip
     _ok("property", "blk", "step", "--type", "float", cwd=proj)
+
+
+# -- a declared `doc` reaches both faces ------------------------------------
+
+#: Every built-in a declared method may name, from the one derivation
+#: (`create` is the constructor, no member).
+_NAMEABLE = sorted(
+    builtin_method_names([("gain", "double", "1.0")]) - {"create"}
+)
+
+#: One shape per name that is the built-in's own, and for the two a method
+#: may replace (`_OVERRIDE_SLOTS`) one that replaces it too.
+_DOC_SHAPES = [(n, ()) for n in _NAMEABLE] + [
+    ("reset", ("--return-type", "void")),
+    ("reset", ("--return-type", "void", "--param", "start:size_t")),
+    ("steps", ("--arg-type", "float[]", "--variable-output")),
+]
+
+
+def _flat(text: str) -> str:
+    """*text* with C string quoting and every run of space undone."""
+    text = re.sub(r'\\n|"\s*\n\s*"|\\', " ", text)
+    return " ".join(text.split())
+
+
+@pytest.mark.parametrize("module", ["", "m"], ids=["standalone", "module"])
+@pytest.mark.parametrize(
+    "name, flags", _DOC_SHAPES, ids=[f"{n}{len(f)}" for n, f in _DOC_SHAPES]
+)
+def test_a_declared_doc_is_on_both_faces_of_a_builtin_name(
+    tmp_path: Path, name: str, flags: "tuple[str, ...]", module: str
+) -> None:
+    """A method naming a built-in may keep the built-in's wrapper; the
+    manifest's `doc` is the member's either way, after `apply` too."""
+    proj = _new(tmp_path)
+    where = ["--module", module] if module else []
+    if module:
+        _ok("module", module, cwd=proj)
+    _ok("object", "eng", *where, cwd=proj)
+    doc = "Zebra sentence for this member."
+    _ok("method", "eng", name, *where, *flags, "--doc", doc, cwd=proj)
+    # Rendered again from the manifest alone.
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    shutil.copy(proj / "just-makeit.toml", fresh)
+    for d in ("objects", "modules"):
+        if (proj / d).is_dir():
+            shutil.copytree(proj / d, fresh / d)
+    _ok("apply", cwd=fresh)
+    _ok("apply", cwd=proj)
+    ext = "native/src/m/m_ext_eng.c" if module else "native/src/eng/eng_ext.c"
+    pyi = "src/rq/m/m.pyi" if module else "src/rq/eng.pyi"
+    for tree in (proj, fresh):
+        rows = re.findall(
+            rf'^\s*\{{\s*"{name}",(.*?)\}},?\s*$',
+            _read(tree, ext),
+            re.M | re.S,
+        )
+        assert len(rows) == 1, (tree.name, rows)
+        assert doc in _flat(rows[0]), (tree.name, rows[0])
+        stub = _read(tree, pyi)
+        member = re.findall(
+            rf"^    def {name}\((.*?)(?=^    def |^    @|^class |\Z)",
+            stub,
+            re.M | re.S,
+        )
+        assert len(member) == 1, (tree.name, stub)
+        assert doc in _flat(member[0]), (tree.name, member[0])
+
+
+def test_an_authored_builtin_keeps_its_member(tmp_path: Path) -> None:
+    """jm cannot withdraw a body the author wrote, says so, and keeps the
+    built-in: the class still has it."""
+    proj = _new(tmp_path)
+    _ok("object", "fir", cwd=proj)
+    core = proj / "native/src/fir/fir_core.c"
+    edited, n = re.subn(
+        r"(rq_fir_reset\([^)]*\)\s*\{)",
+        r"\1\n    state->gain = 7;",
+        core.read_text(encoding="utf-8"),
+    )
+    assert n == 1
+    core.write_text(edited, encoding="utf-8")
+    _ok(
+        "method", "fir", "reset", "--return-type", "void",
+        "--param", "start:size_t", cwd=proj,
+    )  # fmt: skip
+    ext = _read(proj, "native/src/fir/fir_ext.c")
+    assert len(re.findall(r'^\s*\{"reset",', ext, re.M)) == 1, ext
+    assert "rq_fir_reset(self->handle);" in ext, ext

@@ -6,3 +6,6 @@
     after a member are refused, by the verbs and by `apply`. A view overriding
     `reset` calls its function, and a module object's replaced `steps` wrapper
     is re-rendered.
+    A declared `doc` on a method naming a built-in is on both faces: where
+    the built-in keeps the member (`step`, `destroy`, `get_`/`set_`) it
+    carries the text, and `reset` keeps its own wrapper and `doc`.
