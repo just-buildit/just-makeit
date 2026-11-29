@@ -37,9 +37,9 @@ def enum_symbols(Component: str, name: str) -> tuple[str, str]:
     A module's ``_ext.c`` ``#include``s every object's fragment into a single
     TU, and a view (gh-504) adds another type over the same ``component``. Two
     types in that TU may each reference the same ``[[enum]]``, and module-level
-    ``function`` enums (gh-353) already own the bare ``_enum_index`` /
-    ``_enum_<name>`` symbols. ``Component`` is the one name unique per type
-    section, so it is what namespaces them.
+    ``function`` enums (gh-353) already own the module-wide pair.
+    ``Component`` is the one name unique per type section, so it is what
+    namespaces them (`_enumc.symbols`).
 
     Returns ``(index_fn, table)``.
     """

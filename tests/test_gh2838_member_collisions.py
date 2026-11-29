@@ -279,8 +279,8 @@ def _listed(kind: str, cfg: dict) -> "tuple[set, set]":
 _FIXED = {
     "capsule": {"_CAPS", "_get_wrap", "_methods", "_moduledef"}
     | {"_wrap_destructor", "_wrap_t"},
-    "handle": {"_enum_index", "_moduledef"},
-    "composer": {"_enum_index", "_jm_bit_text", "_jm_parse_range"}
+    "handle": {"_enumfind", "_moduledef"},
+    "composer": {"_enumfind", "_jm_bit_text", "_jm_parse_range"}
     | {"_json_add_source", "_json_num", "_json_parse_source", "_json_ull"}
     | {"_json_ull_item", "_methods", "_moduledef", "_pop_flag"},
 }

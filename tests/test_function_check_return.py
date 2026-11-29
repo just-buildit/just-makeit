@@ -62,7 +62,7 @@ def test_check_return_composes_with_path_and_enum():
         c_name="write_hdr",
     )
     # path borrow released BEFORE the rc check (after the call), enum validated.
-    assert "_enum_index(_enum_stype, st)" in src
+    assert "_enumfind(_enum_stype, st)" in src
     i_call = src.index("int _rc = write_hdr(")
     i_decref = src.index("Py_XDECREF(path);", i_call)
     i_check = src.index("if (_rc != 0)", i_call)

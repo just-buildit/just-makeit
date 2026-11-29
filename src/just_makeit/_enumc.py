@@ -33,17 +33,41 @@ by anyone's decision.
 
 So this file owns three things and every face calls it:
 
-* :data:`INDEX_FN` — the lookup, and the "order is the C int" contract;
+* :func:`render_tables` — the lookup, and the "order is the C int" contract;
 * :func:`symbols` — how the pair is named in a given namespace;
 * :func:`render_tables` / :func:`validate_c` — the tables and the call site.
 
 **On the namespace.** A module's ``_ext.c`` ``#include``s every object's
 fragment into one translation unit, and a view (gh-504) adds another type over
 the same component, so two types there may reference the same ``[[enum]]``.
-Module-level ``function`` enums (gh-353) already own the bare ``_enum_index`` /
-``_enum_<name>`` spellings. Passing an empty *prefix* keeps those bare names;
-passing the type name namespaces them. One parameter, both conventions, and
-no third one can appear by accident.
+An empty *prefix* is the module-wide pair (functions, handles, composers);
+a type name is that type's own. One parameter, both conventions, and no third
+one can appear by accident.
+
+gh-2948: **no two derived names can be equal, whatever an enum or a class is
+called**. An enum named ``index`` made its table ``_enum_index``, the lookup's
+own name. The names are disjoint by construction, not by a list of refused
+words. Write ``<key>`` for ``<name>`` (module-wide) or
+``<len(Class)>_<Class>_<name>`` (a type's own):
+
+==================== =========================================
+``_enum_<key>``      the choice strings
+``_enumval_<key>``   their C constants (``enumerators`` only)
+``_enumstr_<key>``   the reverse lookup (``enumerators`` only)
+``_enumfind``        the module-wide choice lookup
+``_enumfind_<C>``    class ``C``'s choice lookup
+==================== =========================================
+
+The four families differ before any manifest name begins, so a name of one is
+never a name of another. Within a family, an enum name cannot start with a
+digit (`_config.require_declared_names` holds every declared name to an
+identifier), so a module-wide key never reads as a type's; and
+the length says where ``Class`` ends, so ``(A, b_c)`` and ``(A_b, c)`` stay
+two names. A table keeps the ``_enum_`` start and the enum's name at its end.
+
+A module object's tables live in its kept fragment, so the older spellings
+are renamed there (:func:`migrate`); :func:`old_name` is the one statement of
+what each name used to be.
 
 **The fifth spelling is deliberately not here.** An ``init_param``'s
 ``type = "enum:<name>"`` flattens through ``C.resolve_enum_type`` to
@@ -58,7 +82,7 @@ inside this change would hide it. It is filed separately.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from . import _incpath as INC
@@ -86,27 +110,234 @@ _INDEX_FN_TEMPLATE = "\n".join(
     ]
 )
 
-#: The un-namespaced lookup, for the three faces that own the bare symbol.
-INDEX_FN = _INDEX_FN_TEMPLATE.format(fn="_enum_index")
+#: The four families of file-scope names, each spelled before any manifest
+#: name begins (gh-2948; the module docstring's table).
+_TABLE = "_enum_"
+_VALUES = "_enumval_"
+_REVERSE = "_enumstr_"
+_FIND = "_enumfind"
+
+#: A type's own key: ``<len>_<Class>_<name>``.
+_SCOPED_KEY = re.compile(r"(\d+)_(\w+)")
+
+
+def _key(prefix: str, name: str) -> str:
+    return f"{len(prefix)}_{prefix}_{name}" if prefix else name
 
 
 def symbols(prefix: str, name: str) -> tuple[str, str]:
     """``(index_fn, table)`` for one enum in the *prefix* namespace.
 
-    An empty *prefix* is the bare convention that module functions, handles
-    and composers all use; a type name is the object-scoped one gh-519
-    introduced for properties and gh-1021 extended to method parameters.
+    An empty *prefix* is the module-wide convention that module functions,
+    handles and composers all use; a type name is the object-scoped one
+    gh-519 introduced for properties and gh-1021 extended to method
+    parameters.
 
     Examples
     --------
     >>> symbols("", "kind")
-    ('_enum_index', '_enum_kind')
+    ('_enumfind', '_enum_kind')
     >>> symbols("Acq", "kind")
-    ('_enum_index_Acq', '_enum_Acq_kind')
+    ('_enumfind_Acq', '_enum_3_Acq_kind')
+
+    An enum may be named for anything jm declares (gh-2948):
+
+    >>> symbols("", "index")
+    ('_enumfind', '_enum_index')
     """
-    if not prefix:
-        return ("_enum_index", f"_enum_{name}")
-    return (f"_enum_index_{prefix}", f"_enum_{prefix}_{name}")
+    find = f"{_FIND}_{prefix}" if prefix else _FIND
+    return (find, _TABLE + _key(prefix, name))
+
+
+def values_name(prefix: str, name: str) -> str:
+    """The array of C constants an ``enumerators`` enum's choices bind to.
+
+    >>> values_name("", "kind"), values_name("Acq", "kind")
+    ('_enumval_kind', '_enumval_3_Acq_kind')
+    """
+    return _VALUES + _key(prefix, name)
+
+
+def reverse_name(prefix: str, name: str) -> str:
+    """The function answering an ``enumerators`` constant's choice string.
+
+    >>> reverse_name("", "kind"), reverse_name("Acq", "kind")
+    ('_enumstr_kind', '_enumstr_3_Acq_kind')
+    """
+    return _REVERSE + _key(prefix, name)
+
+
+def _old_key(key: str) -> str:
+    m = _SCOPED_KEY.fullmatch(key)
+    if not m:
+        return key
+    n, rest = int(m.group(1)), m.group(2)
+    return f"{rest[:n]}_{rest[n + 1 :]}"
+
+
+def old_name(new: str) -> "str | None":
+    """What jm spelled the name *new* before gh-2948, or ``None``.
+
+    ``None`` for a module-wide table, whose name is unchanged, and for
+    anything that is not one of the four families.
+
+    >>> [old_name(n) for n in ("_enumfind", "_enumfind_Acq")]
+    ['_enum_index', '_enum_index_Acq']
+    >>> [old_name(n) for n in ("_enum_3_Acq_k", "_enumval_3_Acq_k")]
+    ['_enum_Acq_k', '_enum_Acq_k_c']
+    >>> old_name("_enumstr_k"), old_name("_enum_k"), old_name("other")
+    ('_enum_k_name', None, None)
+    """
+    if new == _FIND or new.startswith(f"{_FIND}_"):
+        return "_enum_index" + new[len(_FIND) :]
+    for family, suffix in ((_VALUES, "_c"), (_REVERSE, "_name")):
+        if new.startswith(family):
+            return f"{_TABLE}{_old_key(new[len(family) :])}{suffix}"
+    if new.startswith(_TABLE) and _SCOPED_KEY.fullmatch(new[len(_TABLE) :]):
+        return _TABLE + _old_key(new[len(_TABLE) :])
+    return None
+
+
+#: Any name of the four families, as it appears in generated C.
+_ANY_NAME = re.compile(r"\b_enum(?:_|val_|str_|find)\w*")
+
+
+def renames(rendered: str) -> "tuple[dict[str, str], set[str]]":
+    """``(old -> new, tables)`` for the enum names *rendered* C spells.
+
+    gh-2948. Read off a fresh render, never off a list of the manifest's
+    enums: what a kept file must follow is exactly what jm writes now.
+    *tables* is every ``_enum_`` name in the render, each of which is a
+    current name even where it reads like an old one (``_enum_index`` is the
+    table of an enum called ``index``).
+
+    >>> r, tables = renames("_enumfind_Acq(_enum_3_Acq_k, s); _enum_index[0]")
+    >>> r == {"_enum_Acq_k": "_enum_3_Acq_k",
+    ...       "_enum_index_Acq": "_enumfind_Acq"}
+    True
+    >>> sorted(tables)
+    ['_enum_3_Acq_k', '_enum_index']
+    """
+    found = set(_ANY_NAME.findall(rendered))
+    out: "dict[str, str]" = {}
+    # Tables first: where two old spellings coincide, the old C did not
+    # compile, and the table is the one other C names.
+    for new in sorted(found, key=lambda n: (not n.startswith(_TABLE), n)):
+        old = old_name(new)
+        if old is not None:
+            out.setdefault(old, new)
+    return out, {n for n in found if n.startswith(_TABLE)}
+
+
+def _spelled(mask: str, old: "Iterable[str]") -> "list[re.Match]":
+    """Every whole-identifier use of a name in *old* in code *mask*."""
+    names = sorted(old)
+    if not names:
+        return []
+    alt = "|".join(map(re.escape, names))
+    return list(re.finditer(rf"\b(?:{alt})\b", mask))
+
+
+def migrate(text: str, rendered: str) -> "tuple[str, list[tuple[str, str]]]":
+    """*text*, a kept C file, with its older enum names renamed.
+
+    gh-2948. A module object's fragment is the author's file, and it both
+    defines its tables and calls them from bodies jm never re-renders, so
+    every spelling moves together. Code only: a comment or a string is left
+    as written. A name the file itself defines is its own, so it is renamed
+    even where the render has a module-wide table spelled the same.
+
+    Parameters
+    ----------
+    text : str
+        The kept file.
+    rendered : str
+        The C jm renders for the same translation unit now.
+
+    Returns
+    -------
+    tuple
+        ``(text, [(old, new), ...])``, the renames that applied.
+
+    >>> kept = 'static const char *const _enum_A_k[] = {"x"}; /* _enum_A_k */'
+    >>> out, done = migrate(kept, "_enum_1_A_k")
+    >>> out
+    'static const char *const _enum_1_A_k[] = {"x"}; /* _enum_A_k */'
+    >>> done
+    [('_enum_A_k', '_enum_1_A_k')]
+    >>> migrate(out, "_enum_1_A_k") == (out, [])
+    True
+    """
+    # Imported here: `_docsync` imports `_render`, which imports this module.
+    from ._docsync import _code_mask, _file_scope_decls
+
+    new_of, tables = renames(rendered)
+    defined = set(_file_scope_decls(text))
+    todo = [o for o in new_of if o in defined or o not in tables]
+    done: "set[str]" = set()
+    for m in reversed(_spelled(_code_mask(text), todo)):
+        old = m.group(0)
+        done.add(old)
+        text = text[: m.start()] + new_of[old] + text[m.end() :]
+    return text, [(o, new_of[o]) for o in sorted(done)]
+
+
+def hook_errors(
+    root: Path, cfg: dict, directory: Path, rendered: str
+) -> "list[str]":
+    """Why the hand-written hooks of *directory* no longer compile (gh-2948).
+
+    jm never writes a ``*_extra.c`` / ``*_prologue.c``, and the binding
+    ``#include``s them beside its enum names, so one spelling an older name
+    is refused naming the new one, rather than left for the compiler.
+
+    Parameters
+    ----------
+    root : Path
+        The project.
+    cfg : dict
+        Its manifest. A name defined by a file jm may not write
+        (``status_allow``) is still there, so a hook may spell it.
+    directory : Path
+        The translation unit's source directory in it.
+    rendered : str
+        The C jm renders for that translation unit now.
+
+    Returns
+    -------
+    list of str
+        One sentence per hook file that spells an older name.
+    """
+    from . import _config as C
+    from ._docsync import _code_mask, _file_scope_decls
+    from ._extrahook import HOOK_SUFFIXES
+
+    new_of, tables = renames(rendered)
+    if not new_of or not directory.is_dir():
+        return []
+    texts: "dict[Path, str]" = {}
+    # A name a hook, or a file jm may not write, defines stays defined.
+    theirs: "set[str]" = set()
+    for p in sorted(directory.glob("*.c")):
+        hook = p.name.endswith(HOOK_SUFFIXES)
+        if not hook and C.may_write_module_file(cfg, None, root, p):
+            continue
+        text = p.read_text(encoding="utf-8", errors="replace")
+        theirs |= set(_file_scope_decls(text))
+        if hook:
+            texts[p] = text
+    todo = [o for o in new_of if o not in theirs and o not in tables]
+    errors = []
+    for path, text in texts.items():
+        found = sorted({m.group(0) for m in _spelled(_code_mask(text), todo)})
+        if found:
+            errors.append(
+                f"{path.relative_to(root).as_posix()} spells "
+                + ", ".join(f"`{o}` (now `{new_of[o]}`)" for o in found)
+                + " -- jm renamed its generated enum names (gh-2948) and"
+                " never edits this file, so respell each yourself"
+            )
+    return errors
 
 
 def render_tables(
@@ -142,7 +373,7 @@ def render_tables(
         The enums whose C int some generated call site turns back into its
         choice string -- through :func:`decode_c` or :func:`name_expr`. The
         mirror of *looked_up* (gh-1748): an enum that declares
-        ``enumerators`` gets a ``<table>_name`` reverse lookup, and only
+        ``enumerators`` gets a :func:`reverse_name` lookup, and only
         those two emitters call it, so it is emitted only for an enum in
         this set. A face that only looks an enum up (a module function
         parameter, a handle create-arg, a composer CLI flag) would
@@ -171,18 +402,18 @@ def render_tables(
     --------
     A decode-only face gets the table and no lookup:
 
-    >>> "_enum_index" in render_tables(["k"], {"k": ["a"]}, looked_up=[])
+    >>> "_enumfind" in render_tables(["k"], {"k": ["a"]}, looked_up=[])
     False
-    >>> "_enum_index" in render_tables(["k"], {"k": ["a"]}, looked_up=["k"])
+    >>> "_enumfind" in render_tables(["k"], {"k": ["a"]}, looked_up=["k"])
     True
 
     and a lookup-only face gets no reverse lookup for a constant-bound enum:
 
     >>> from just_makeit._config import EnumChoices
     >>> reg = {"k": EnumChoices(["a"], constants=["K_A"])}
-    >>> "_enum_k_name" in render_tables(["k"], reg, decoded=[])
+    >>> "_enumstr_k" in render_tables(["k"], reg, decoded=[])
     False
-    >>> "_enum_k_name" in render_tables(["k"], reg, decoded=["k"])
+    >>> "_enumstr_k" in render_tables(["k"], reg, decoded=["k"])
     True
     """
     index_fn, _ = symbols(prefix, "")
@@ -215,7 +446,8 @@ def render_tables(
             # checks every one, so a renamed constant fails the build rather
             # than shifting what a string means -- and the reverse lookup,
             # as a function so it can stand where an expression must.
-            parts.append(f"static const int {table}_c[] = {{")
+            values = values_name(prefix, name)
+            parts.append(f"static const int {values}[] = {{")
             parts.append("".join(f"    {c},\n" for c in consts) + "};")
         if consts and (decoded is None or name in decoded):
             # gh-1748: only where a decode_c / name_expr call site exists.
@@ -224,10 +456,10 @@ def render_tables(
             # file, which every face's TU is.
             parts += [
                 "static inline const char *",
-                f"{table}_name(long v)",
+                f"{reverse_name(prefix, name)}(long v)",
                 "{",
                 f"    for (int j = 0; j < {len(consts)}; j++)",
-                f"        if ({table}_c[j] == v)",
+                f"        if ({values_name(prefix, name)}[j] == v)",
                 f"            return {table}[j];",
                 "    return NULL;",
                 "}",
@@ -257,7 +489,7 @@ def table_names(
 ) -> "list[tuple[str, str]]":
     """``(enum, C name)`` for each file-scope name :func:`render_tables`
     defines for the enums in *used*: the table, and for a constant-bound
-    enum its ``_c`` values and, where decoded, its ``_name`` lookup.
+    enum its values and, where decoded, its reverse lookup.
 
     gh-2926: what a kind's member table lists, so a name it derives from an
     enum is one it declares. The arguments are :func:`render_tables`'s own.
@@ -265,18 +497,18 @@ def table_names(
     >>> from just_makeit._config import EnumChoices
     >>> reg = {"k": EnumChoices(["a"], constants=["K_A"]), "j": ["b"]}
     >>> [n for _, n in table_names(["k", "j"], reg)]
-    ['_enum_k', '_enum_k_c', '_enum_k_name', '_enum_j']
+    ['_enum_k', '_enumval_k', '_enumstr_k', '_enum_j']
     >>> [n for _, n in table_names(["k"], reg, decoded=[])]
-    ['_enum_k', '_enum_k_c']
+    ['_enum_k', '_enumval_k']
     """
     out: "list[tuple[str, str]]" = []
     for name in used:
         _, table = symbols(prefix, name)
         out.append((name, table))
         if constants_of(enums, name):
-            out.append((name, f"{table}_c"))
+            out.append((name, values_name(prefix, name)))
             if decoded is None or name in decoded:
-                out.append((name, f"{table}_name"))
+                out.append((name, reverse_name(prefix, name)))
     return out
 
 
@@ -329,13 +561,13 @@ def publication(
     Each entry is a dict with keys ``enum`` (the ``[[enum]]`` name), ``py``
     (the module attribute, :func:`py_name`), ``table`` (the C array of
     choice strings, :func:`symbols`), ``count`` (its length), ``dense`` (a
-    tuple, else a dict keyed by ``table_c``), ``consts`` (the C constant
+    tuple, else a dict keyed by ``consts``), ``consts`` (the C constant
     array's name, or ``None`` when the enum has none) and ``doc`` (the
     attribute's docstring, :func:`doc_of`).
 
     >>> e = publication(["k"], {"k": ["a", "b"]}, prefix="Acq")[0]
     >>> e["py"], e["table"], e["dense"], e["consts"]
-    ('K', '_enum_Acq_k', True, None)
+    ('K', '_enum_3_Acq_k', True, None)
     """
     out: list[dict] = []
     for name in used:
@@ -350,7 +582,7 @@ def publication(
                 "table": table,
                 "count": len(choices),
                 "dense": dense,
-                "consts": f"{table}_c" if consts else None,
+                "consts": values_name(prefix, name) if consts else None,
                 "doc": doc_of(enums, name, dense),
             }
         )
@@ -401,7 +633,11 @@ def _defines(mask: str, name: str) -> bool:
 
 
 def fragment_publication(
-    root: "Path | None", cname: str, obj: str, entries: "list[dict]"
+    root: "Path | None",
+    cname: str,
+    obj: str,
+    entries: "list[dict]",
+    writable: "Callable[[Path, Path], bool] | None" = None,
 ) -> list[dict]:
     """The *entries* module object *obj*'s fragment can publish.
 
@@ -421,6 +657,11 @@ def fragment_publication(
     the module stub both call this, so the ``.pyi`` declares exactly what
     the extension adds.
 
+    A fragment may still spell a table as jm did before gh-2948
+    (:func:`old_name`). It counts, under the new name, which :func:`migrate`
+    gives it in the same run -- unless *writable* says jm may not write this
+    fragment, when the entry keeps the name the fragment really has.
+
     >>> import tempfile
     >>> e = publication(["k"], {"k": ["a"]}, prefix="G")
     >>> d = Path(tempfile.mkdtemp())
@@ -428,12 +669,18 @@ def fragment_publication(
     ['K']
     >>> f = d / "native" / "src" / "m" / "m_ext_g.c"
     >>> f.parent.mkdir(parents=True)
-    >>> _ = f.write_text('/* _enum_G_k[] = */ static int y = 0;\\n')
+    >>> _ = f.write_text('/* _enum_1_G_k[] = */ static int y = 0;\\n')
     >>> fragment_publication(d, "m", "g", e)
     []
-    >>> _ = f.write_text('static const char *const _enum_G_k[] = {"a"};\\n')
+    >>> _ = f.write_text('static const char *const _enum_1_G_k[] = {1};\\n')
     >>> [x["py"] for x in fragment_publication(d, "m", "g", e)]
     ['K']
+    >>> _ = f.write_text('static const char *const _enum_G_k[] = {"a"};\\n')
+    >>> [x["table"] for x in fragment_publication(d, "m", "g", e)]
+    ['_enum_1_G_k']
+    >>> [x["table"] for x in fragment_publication(
+    ...     d, "m", "g", e, writable=lambda root, path: False)]
+    ['_enum_G_k']
     """
     if root is None or not entries:
         return entries
@@ -453,12 +700,22 @@ def fragment_publication(
         return entries
 
     mask = _code_mask(frag.read_text(encoding="utf-8"))
-    return [
-        e
-        for e in entries
-        if _defines(mask, e["table"])
-        and (e["consts"] is None or _defines(mask, e["consts"]))
-    ]
+    keeps = writable is not None and not writable(real, frag)
+    out: "list[dict]" = []
+    for e in entries:
+        found = dict(e)
+        for slot in ("table", "consts"):
+            new = e[slot]
+            if new is None or _defines(mask, new):
+                continue
+            old = old_name(new)
+            if old is None or not _defines(mask, old):
+                break
+            if keeps:
+                found[slot] = old
+        else:
+            out.append(found)
+    return out
 
 
 def module_publication(per_object: "Iterable[list[dict]]") -> list[dict]:
@@ -475,7 +732,7 @@ def module_publication(per_object: "Iterable[list[dict]]") -> list[dict]:
     >>> a = publication(["k"], {"k": ["x"]}, prefix="A")
     >>> b = publication(["k", "m"], {"k": ["x"], "m": ["y"]}, prefix="B")
     >>> [(e["py"], e["table"]) for e in module_publication([a, b])]
-    [('K', '_enum_A_k'), ('M', '_enum_B_m')]
+    [('K', '_enum_1_A_k'), ('M', '_enum_1_B_m')]
     """
     out: list[dict] = []
     seen: set[str] = set()
@@ -609,7 +866,7 @@ def name_expr(
     For a context that needs an EXPRESSION -- a serializer's
     ``cJSON_AddStringToObject(obj, key, <here>)``. Indexing is exact only
     while position is the C int; with constants (gh-1450) it is the
-    ``<table>_name`` lookup :func:`render_tables` emits, which yields
+    :func:`reverse_name` lookup :func:`render_tables` emits, which yields
     ``NULL`` for a value that is none of the choices.
 
     >>> name_expr("kind", "g->kind", {"kind": ["a"]})
@@ -617,7 +874,7 @@ def name_expr(
     """
     _, table = symbols(prefix, ename)
     if constants_of(enums, ename):
-        return f"{table}_name({acc})"
+        return f"{reverse_name(prefix, ename)}({acc})"
     return f"{table}[{acc}]"
 
 
@@ -648,7 +905,7 @@ def decode_c(
     if constants_of(enums, ename):
         return (
             f"{indent}long _v = (long)({acc});\n"
-            f"{indent}const char *_s = {table}_name(_v);\n"
+            f"{indent}const char *_s = {reverse_name(prefix, ename)}(_v);\n"
             f"{indent}if (!_s) {{\n"
             f"{indent}    PyErr_Format(PyExc_ValueError,\n"
             f'{indent}        "{pname} holds {ename} value %ld, which is none'
@@ -772,7 +1029,9 @@ def validate_c(
     # gh-1450: with constants, the lookup's result is an INDEX and never a
     # value, so its -1 cannot collide with a legal constant -- every
     # negative one is reachable. The value is read from the table after.
-    idx = f"{var}_i" if constants_of(enums, ename) else var
+    # gh-2948: the index local is marked in FRONT of *var*. Marked behind,
+    # `k`'s was `_arg_k_i`, which is param `k_i`'s own value.
+    idx = f"_idx{var}" if constants_of(enums, ename) else var
     if cli_flag:
         report = (
             f'{indent}    fprintf(stderr, "%s: --{cli_flag}: invalid choice'
@@ -792,5 +1051,6 @@ def validate_c(
         f"{indent}}}"
     )
     if idx != var:
-        out += f"\n{indent}int {var} = {table}_c[{idx}];"
+        values = values_name(prefix, ename)
+        out += f"\n{indent}int {var} = {values}[{idx}];"
     return out

@@ -240,10 +240,10 @@ class TestTypeAndInit:
 
     def test_enum_args_validated_to_index(self):
         s = _wsrc()
-        # Reuses the composer SSOT _enum_index lookup + per-enum tables.
-        assert "_enum_index(const char *const *tab" in s
+        # Reuses the composer SSOT _enumfind lookup + per-enum tables.
+        assert "_enumfind(const char *const *tab" in s
         assert "static const char *const _enum_ftype[]" in s
-        assert "int _arg_file_type = _enum_index(_enum_ftype, file_type);" in s
+        assert "int _arg_file_type = _enumfind(_enum_ftype, file_type);" in s
 
     def test_create_post_setter_guarded(self):
         s = _wsrc()

@@ -119,7 +119,7 @@ def test_enum_segment_field_renders_as_a_choice():
     )
     case = _case(text, "gap_noise")
     assert "strto" not in case, "the choice is read as a number"
-    assert "_enum_index(_enum_gap_noise, " in case
+    assert "_enumfind(_enum_gap_noise, " in case
     assert ": --gap_noise: invalid choice" in case
 
 
@@ -137,7 +137,7 @@ def test_every_enum_field_of_either_table_is_a_choice():
             n, e = f["name"], f["enum"]
             case = _case(text, n)
             assert "strto" not in case, n
-            assert f"_enum_index(_enum_{e}, " in case, n
+            assert f"_enumfind(_enum_{e}, " in case, n
             assert f": --{n}: invalid choice" in case, n
             assert re.search(rf"^            {n} = _v;$", case, re.M), n
             seen.add(table)

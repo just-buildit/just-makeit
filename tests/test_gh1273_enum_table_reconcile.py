@@ -40,7 +40,8 @@ SRC = Path(__file__).parent.parent / "src"
 
 sys.path.insert(0, str(SRC))
 
-from just_makeit import _docsync  # noqa: E402
+from just_makeit import _config as C
+from just_makeit import _docsync, _enumc  # noqa: E402
 
 from _jmrun import JmRun, run_cli
 
@@ -186,7 +187,7 @@ class TestApplyReconcilesTheTable:
     def test_apply_says_what_it_changed(self, project: Path):
         _add_a_value(project)
         out = _cli("apply", cwd=project).stdout
-        assert "enum table _enum_Reader_t0 (+sigmf)" in out
+        assert "enum table _enum_6_Reader_t0 (+sigmf)" in out
         assert "refreshed enum choices in the refusal for t0" in out
 
     def test_a_second_apply_changes_nothing(self, project: Path):
@@ -345,19 +346,15 @@ class TestTheReconcilerIsFormattingInsensitive:
         assert changed == []
         assert text == gnu
 
-    def test_the_lookup_helper_is_never_touched(self):
-        """`_enum_index_*` shares the prefix and is not a table.
-
-        The two copies are given DIFFERENT bodies on purpose. Passing the
-        same text twice would pass with the name guard removed, since the
-        reconciler compares values and a function declares none -- the test
-        would then be asserting nothing about the guard it is named for.
-        """
-        helper = (
-            "static int\n_enum_index_A(const char *const *tab, "
-            "const char *s)\n{\n    return -1;\n}\n"
-        )
-        other = helper.replace("return -1;", 'return strcmp(tab[0], "x");')
-        text, changed, _ = _docsync.refresh_enum_tables(helper, other)
-        assert changed == []
-        assert text == helper
+    def test_only_a_table_wears_the_table_prefix(self):
+        """The reconciler picks tables by the ``_enum_`` prefix, so no
+        lookup, constant array or reverse lookup may wear it (gh-2948)."""
+        reg = {"k": C.EnumChoices(["a"], ["K_A"])}
+        for prefix in ("", "A"):
+            out = _enumc.render_tables(["k"], reg, prefix=prefix)
+            worn = {
+                n
+                for n in _docsync._file_scope_decls(out)
+                if n.startswith(_docsync._ENUM_TABLE_PREFIX)
+            }
+            assert worn == {_enumc.symbols(prefix, "k")[1]}

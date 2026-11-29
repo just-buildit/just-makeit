@@ -95,7 +95,7 @@ def run(args: list[str]) -> None:
             # validation below (which would reject them). They mirror the handle
             # generator's path/enum semantics.
             #   --param name:path        -> str | os.PathLike, const char *
-            #   --param name:enum:<e>    -> str validated to int via _enum_index
+            #   --param name:enum:<e>    -> str validated to int via _enumfind
             # Both may take a trailing `=<default>` like a plain scalar; an
             # enum's default is its choice string, a path's a quoted literal.
             if ptype == "path" and not is_out_flag:

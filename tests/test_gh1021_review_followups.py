@@ -94,11 +94,11 @@ class TestIncrementalSplice:
     a wrapper's dependency on a static *function* was invisible to the
     "registration-free" carry its own docstring describes. The fragment
     gained the wrapper and the table and nothing defining
-    `_enum_index_<Component>`.
+    `_enumfind_<Component>`.
     """
 
     def test_the_lookup_function_is_carried(self, project):
-        assert "_enum_index_Frame(const char" in _frag(project)
+        assert "_enumfind_Frame(const char" in _frag(project)
 
     def test_each_symbol_is_defined_exactly_once(self, project):
         """The other half. `_file_scope_decls` now sees functions, and a
@@ -106,22 +106,22 @@ class TestIncrementalSplice:
         dedupe with the wrappers being appended, the splice carries a wrapper
         as its own dependency AND appends it."""
         src = _frag(project)
-        assert src.count("_enum_index_Frame(const char") == 1
-        assert src.count("static const char *const _enum_Frame_kindE[]") == 1
+        assert src.count("_enumfind_Frame(const char") == 1
+        assert src.count("static const char *const _enum_5_Frame_kindE[]") == 1
         assert src.count("Frame_add(FrameObject") == 1
 
     def test_file_scope_decls_sees_a_static_function(self):
         text = (
             "static int\n"
-            "_enum_index_X(const char *const *tab, const char *s)\n"
+            "_enumfind_X(const char *const *tab, const char *s)\n"
             "{\n"
             "    return -1;\n"
             "}\n"
             "static const char *const _tab[] = { NULL };\n"
         )
         decls = _file_scope_decls(text)
-        assert "_enum_index_X" in decls
-        assert decls["_enum_index_X"].rstrip().endswith("}")
+        assert "_enumfind_X" in decls
+        assert decls["_enumfind_X"].rstrip().endswith("}")
         assert "_tab" in decls
 
     def test_a_prototype_is_not_mistaken_for_a_definition(self):

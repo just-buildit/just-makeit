@@ -4,9 +4,9 @@ The ``jm function`` generator gained two argument kinds that already existed in
 the handle generator (``_handle.py``) and composer: a ``path`` arg (Python
 ``str | os.PathLike`` coerced with ``PyUnicode_FSConverter`` to a borrowed
 ``const char *``) and an ``enum`` arg (a choice string validated to its SSOT
-int via ``_enum_index``). These tests assert on the *generated text* — the
+int via ``_enumfind``). These tests assert on the *generated text* — the
 PyArg format, the FSConverter coercion + post-call ``Py_XDECREF`` (gh-219 UAF),
-the per-enum table + the shared ``_enum_index`` helper, the required-before-``|``
+the per-enum table + the shared ``_enumfind`` helper, the required-before-``|``
 ordering, and an honored enum/path default. The compile-and-run harness lives
 in ``test_function_path_enum_build.py``."""
 
@@ -90,7 +90,7 @@ def test_path_parse_fail_xdecrefs_in_braced_block():
 
 
 def test_enum_arg_emits_index_lookup_table_and_helper():
-    """An enum arg parses with `s`, validates to its SSOT int via _enum_index,
+    """An enum arg parses with `s`, validates to its SSOT int via _enumfind,
     and the ext.c emits the per-enum table + the shared helper."""
     fns = [
         {
@@ -104,7 +104,7 @@ def test_enum_arg_emits_index_lookup_table_and_helper():
     tables = ctx["function_enum_tables"]
     assert ctx["function_uses_enum"] is True
     assert 'const char *kind = "";' in w
-    assert "int _arg_kind = _enum_index(_enum_log_kind, kind);" in w
+    assert "int _arg_kind = _enumfind(_enum_log_kind, kind);" in w
     assert "if (_arg_kind < 0)" in w
     # gh-1026: the refusal NAMES the choices, as a method parameter for the
     # same enum has since gh-1021. This assertion used to demand the shorter
@@ -113,13 +113,13 @@ def test_enum_arg_emits_index_lookup_table_and_helper():
     assert "\"invalid kind '%s' (choices: raw, json, csv)\", kind);" in w
     assert "open_log(_arg_kind);" in w
     # The SSOT helper + table go into the tables block (emitted before wrappers).
-    assert "_enum_index(const char *const *tab, const char *s)" in tables
+    assert "_enumfind(const char *const *tab, const char *s)" in tables
     assert "static const char *const _enum_log_kind[] = {" in tables
     assert '    "raw",\n    "json",\n    "csv",\n    NULL,' in tables
 
 
 def test_enum_free_module_emits_no_tables_and_no_enum_flag():
-    """A function with no enum param emits no _enum_index helper, no tables, and
+    """A function with no enum param emits no _enumfind helper, no tables, and
     reports function_uses_enum False (byte-identical to pre-gh-353)."""
     fns = [
         {
@@ -131,7 +131,7 @@ def test_enum_free_module_emits_no_tables_and_no_enum_flag():
     ctx = _ctx(fns, _ENUMS)
     assert ctx["function_enum_tables"] == ""
     assert ctx["function_uses_enum"] is False
-    assert "_enum_index" not in ctx["function_wrappers"]
+    assert "_enumfind" not in ctx["function_wrappers"]
 
 
 def test_required_path_before_optional_bar():
@@ -255,7 +255,7 @@ def test_ext_c_and_apply_round_trip_keep_enum_path(logm_root):
         encoding="utf-8"
     )
     assert "static const char *const _enum_log_kind[] = {" in ext_c
-    assert "_enum_index(_enum_log_kind, kind)" in ext_c
+    assert "_enumfind(_enum_log_kind, kind)" in ext_c
     assert "PyUnicode_FSConverter, &name" in ext_c
     assert "#include <string.h>" in ext_c
 
@@ -266,7 +266,7 @@ def test_ext_c_and_apply_round_trip_keep_enum_path(logm_root):
         encoding="utf-8"
     )
     assert "static const char *const _enum_log_kind[] = {" in ext_c2
-    assert "_enum_index(_enum_log_kind, kind)" in ext_c2
+    assert "_enumfind(_enum_log_kind, kind)" in ext_c2
     assert "PyUnicode_FSConverter, &name" in ext_c2
 
 

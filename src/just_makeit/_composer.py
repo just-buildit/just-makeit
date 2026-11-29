@@ -1910,14 +1910,6 @@ def _enums_used(cfg: dict, module: str) -> list[str]:
     return seen
 
 
-#: gh-1026: the lookup lives in `_enumc` now, with the tables and the call
-#: site it was always meant to travel with. Kept here as a name because this
-#: file references it in a dozen emitted snippets, and because three other
-#: modules imported it from here — the alias is what makes the move a
-#: no-diff change to the generated C.
-_ENUM_INDEX_FN = _enumc.INDEX_FN
-
-
 def _drop_uncalled(
     text: str, definition: str, fn: str, replacement: str = ""
 ) -> str:
@@ -2025,8 +2017,7 @@ def _drop_lookup_if_uncalled(
     return _drop_uncalled(
         text,
         render_enum_tables(cfg, module, decoded=decoded),
-        # The NAME, from the one place that spells it -- `_ENUM_INDEX_FN`
-        # is the lookup's source text, and no text contains it plus "(".
+        # The NAME, from the one place that spells it.
         _enumc.symbols("", "")[0],
         render_enum_tables(cfg, module, decoded=decoded, looked_up=[]),
     )
@@ -8987,10 +8978,11 @@ def render_json_funcs(cfg: dict, module: str) -> str:
             continue  # complex streams aren't generic-JSON serializable
         if f.get("enum"):
             e = f["enum"]
+            _find = _enumc.symbols("", e)[0]
             src_parse.append(f"""        {{
             const char *_s = cJSON_GetStringValue(
                 cJSON_GetObjectItemCaseSensitive(so, "{n}"));
-            int _v = _enum_index(_enum_{e}, _s ? _s : "{f.get("default", "")}");
+            int _v = {_find}(_enum_{e}, _s ? _s : "{f.get("default", "")}");
             src->{n} = _v < 0 ? 0 : _v;
         }}""")
         elif truthy(f.get("bytes")):
@@ -9118,8 +9110,8 @@ def render_json_funcs(cfg: dict, module: str) -> str:
             f"""        {{
             const char *_s = cJSON_GetStringValue(
                 cJSON_GetObjectItemCaseSensitive(sj, "{f["name"]}"));
-            int _v = _enum_index(_enum_{f["enum"]},
-                                 _s ? _s : "{f.get("default", "")}");
+            int _v = {_enumc.symbols("", f["enum"])[0]}(_enum_{f["enum"]},
+                _s ? _s : "{f.get("default", "")}");
             sg->{f["name"]} = _v < 0 ? 0 : _v;
         }}"""
             if f.get("enum")
@@ -9428,7 +9420,7 @@ def _cli_enum_flag(f: dict, enums: dict) -> "tuple[str, str]":
     ...     {"gap": ["auto", "off"]})
     >>> decl
     '    int gap = 1;'
-    >>> "_enum_index(_enum_gap, _s)" in case, "gap = _v;" in case
+    >>> "_enumfind(_enum_gap, _s)" in case, "gap = _v;" in case
     (True, True)
     """
     n, e = f["name"], f["enum"]

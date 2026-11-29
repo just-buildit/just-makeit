@@ -1645,14 +1645,14 @@ def _build_params_parse(
         elif p.get("enum"):
             # gh-353 (mirrors _handle's enum-validate in render_tp_init): parse
             # the choice string with `s`, validate to its SSOT int via
-            # _enum_index; a `< 0` raises ValueError after cleaning up any
+            # _enumfind; a `< 0` raises ValueError after cleaning up any
             # arrays / path objects acquired so far, then pass the validated int.
             ename = p["enum"]
             fmt_chars.append("s")
             # gh-240/gh-353: a defaulted enum is optional — its C local seeds to
             # the default choice string so an omitted arg validates to that
             # choice's index. A required enum seeds to "" (an invalid choice,
-            # but PyArg fills it before _enum_index runs).
+            # but PyArg fills it before _enumfind runs).
             _edflt = p.get("default") or ""
             decl_lines.append(f'    const char *{pname} = "{_edflt}";')
             addr_exprs.append(f"&{pname}")
@@ -2633,7 +2633,7 @@ def _functions_enums_used(
 
     gh-353: a module function's enum arg carries ``{enum: "<name>"}`` (mirrors
     the handle convention). The ``_ext.c`` emits the per-enum tables + the
-    shared ``_enum_index`` helper only for the enums actually referenced, so an
+    shared ``_enumfind`` helper only for the enums actually referenced, so an
     enum-free module renders byte-identical output (no helper, no tables).
     """
     seen: list[str] = []
@@ -2648,7 +2648,7 @@ def _functions_enums_used(
 def _render_function_enum_tables(
     functions: list[dict], enums: dict[str, list[str]]
 ) -> str:
-    """Emit the per-enum ``_enum_<name>[]`` tables + the shared ``_enum_index``
+    """Emit the per-enum ``_enum_<name>[]`` tables + the shared ``_enumfind``
     for the enums a module's functions reference (gh-353).
 
     One emitter with every other face (gh-1026): the same lookup body and the
@@ -2681,7 +2681,7 @@ def make_functions_ctx(
       function_wrappers  — static _bind_<fn> functions (inserted after header)
       module_methods_def — static PyMethodDef array block, or ''
       module_m_methods   — '{module}_module_methods' or 'NULL'
-      function_enum_tables — the _enum_index helper + per-enum tables (gh-353),
+      function_enum_tables — the _enumfind helper + per-enum tables (gh-353),
                              or '' when no function param uses an enum
       function_uses_enum — True when any function param references an enum (the
                            ext.c then also #includes <string.h> for strcmp)
@@ -2822,8 +2822,8 @@ def make_functions_ctx(
         f"{{\n{array_body}\n}};\n\n"
     )
     # gh-353: when a function param references a [[enum]], emit the SSOT
-    # _enum_index helper + per-enum tables BEFORE the _bind_ wrappers (which
-    # call _enum_index). Enum-free modules get an empty string (no churn).
+    # _enumfind helper + per-enum tables BEFORE the _bind_ wrappers (which
+    # call _enumfind). Enum-free modules get an empty string (no churn).
     enums_used = _functions_enums_used(functions)
     enum_tables = (
         _render_function_enum_tables(functions, enums or {})
@@ -3163,7 +3163,7 @@ def render_module_ext_aggregator(
         "Module": Module,
         "object_list": object_list,
         "module_core_include": module_core_include,
-        # gh-353: an enum param's _enum_index uses strcmp.
+        # gh-353: an enum param's _enumfind uses strcmp.
         "module_extra_includes": (
             "#include <string.h>\n" if fn_ctx.get("function_uses_enum") else ""
         ),
