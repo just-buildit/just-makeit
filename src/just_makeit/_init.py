@@ -1977,7 +1977,10 @@ def run(
     # the loaded manifest at render time (it's persisted at the end of run()).
     # gh-280: flatten the depends_on closure so the consuming target links every
     # core it transitively pulls in (a CMake OBJECT lib won't propagate them).
-    block_libs = list(extra_link_libs) + C.transitive_dep_cores(
+    # gh-2955: *extra_link_libs* is the raw list; a `test_only` row is
+    # not shipped.
+    shipped_libs = C.dep_names(C.shipped_deps(extra_link_libs))
+    block_libs = shipped_libs + C.transitive_dep_cores(
         cfg, depends_on, link_only=True
     )
     extra_link_libs_block = (
@@ -1989,9 +1992,10 @@ def run(
     # .so must not have. They shared the .so's block, which `dep_link_libs`
     # filters test_only out of, so a standalone object's test-only sibling
     # reached neither. Its own edges are walked as the .so walks a link=true
-    # one.
+    # one. gh-2955: and the `test_only` extra libraries, which the core's
+    # PUBLIC line does not carry to them.
     test_libs = list(block_libs)
-    for core in C.transitive_dep_cores(
+    for core in C.test_only_libs(extra_link_libs) + C.transitive_dep_cores(
         cfg,
         [
             {"name": n, "link": True}
@@ -2069,9 +2073,9 @@ def run(
     # library KIND. A header-only core is an INTERFACE library and
     # `PUBLIC` is not merely wrong there -- CMake refuses the target.
     ctx["extra_link_on_core"] = R.core_link_c(
-        comp, list(extra_link_libs or []), header_only, include=False
+        comp, shipped_libs, header_only, include=False
     ) + combined_link_c(
-        list(extra_link_libs or []),
+        shipped_libs,
         header_only,
         # gh-1613: the REAL tree's object libraries. `apply` renders into a
         # temp replay tree that has no hand-written c_deps directory in it;

@@ -3537,6 +3537,22 @@ def _fragment_in_place(
     )
 
 
+def _core_include_dirs(
+    own: "list[str]", module_dirs: "list[str]"
+) -> "list[str]":
+    """The include directories a module object's core is given: its own,
+    then its module's (gh-531).
+
+    gh-2955: one answer for the creation render and the module rebuild. The
+    rebuild wrote a collocated object's core with the module's alone, so the
+    object's own ``extra_include_dirs`` reached no line at all.
+
+    >>> _core_include_dirs(["a", "m"], ["m", "n"])
+    ['a', 'm', 'n']
+    """
+    return list(own) + [d for d in module_dirs if d not in own]
+
+
 def _regenerate_module_now(
     root: Path,
     cfg: dict,
@@ -3811,6 +3827,14 @@ def _regenerate_module_now(
     _module_dep_libs = [
         lib for lib in [*libs_parts, *extra_libs] if lib != f"{cname}_core"
     ]
+    # gh-2955: its `test_only` ones, on the test and benchmark alone.
+    # A module with a collocated object has no pair of its own: the object
+    # claims `test_<cname>_core` and `bench_<cname>_core` (`_taken` below),
+    # so those link `_colib_block` and this list reaches no target.
+    _module_test_libs = C.test_only_libs(C.module_link_entries(cfg, module))
+    _module_dep_libs += [
+        lib for lib in _module_test_libs if lib not in _module_dep_libs
+    ]
     object_core_libs = "\n    ".join(libs_parts)
     extra_link_libs_block = (
         "\n    ".join(extra_libs) + "\n    " if extra_libs else ""
@@ -3881,13 +3905,21 @@ def _regenerate_module_now(
             _obj_dep_cores = C.transitive_dep_cores(
                 cfg, C.depends_on_raw(cfg, obj)
             )
+            # gh-2955: and the object's OWN `extra_link_libs`, which
+            # reached the extension alone: its core, test, benchmark and
+            # `lib<pkg>` had the module's and not the object's.
+            _shipped = list(extra_libs)
+            _shipped += [
+                _l
+                for _l in C.component_extra_link_libs(cfg, obj)
+                if _l not in _shipped
+            ]
             _colib: list[str] = []
-            for _l in list(extra_libs) + _obj_dep_cores:
+            for _l in _shipped + _obj_dep_cores:
                 if _l not in _colib:
                     _colib.append(_l)
-            _colib_block = "\n    ".join(_colib) + "\n    " if _colib else ""
             # gh-537: the two consumers below want DIFFERENT sets. test/bench
-            # (_colib_block, above) link every declared dep including test-only
+            # (_colib_block, below) link every declared dep including test-only
             # ones — that is what a test-only dep is for. The core's PUBLIC link
             # must not, or the dependency propagates straight back into the
             # Python extension and ships after all, which is the bug.
@@ -3895,6 +3927,15 @@ def _regenerate_module_now(
                 cfg, C.depends_on_raw(cfg, obj)
             )
             _core_pub = [c for c in _colib if c not in _test_only_cores]
+            # gh-2955: after the public line is taken, so a `test_only`
+            # library of the module's or the object's own reaches the test
+            # and benchmark and nothing else.
+            for _l in _module_test_libs + C.test_only_libs(
+                C.component_link_entries(cfg, obj)
+            ):
+                if _l not in _colib:
+                    _colib.append(_l)
+            _colib_block = "\n    ".join(_colib) + "\n    " if _colib else ""
             # gh-160: also PUBLIC-link them onto the collocated OBJECT lib so
             # the deps propagate transitively to the Python extension. The
             # `jm object` path sets extra_link_on_object_core (run()); apply
@@ -3906,7 +3947,7 @@ def _regenerate_module_now(
             extra_link_on_object_core = R.core_link_c(
                 obj, _core_pub, C.is_header_only(cfg, obj), include=False
             ) + W.combined_link_c(
-                list(extra_libs),
+                _shipped,
                 C.is_header_only(cfg, obj),
                 frozenset(W.declared_cores(_DOC_ROOT_OVERRIDE or root)),
             )
@@ -3915,7 +3956,11 @@ def _regenerate_module_now(
             # so a core whose .c/.h includes a vendored header (cJSON.h) could
             # not compile, and the only way out was reshaping the project. They
             # are PUBLIC so test/bench inherit them transitively too.
-            _coinc = C.extra_include_dirs(cfg, module) if module else []
+            # gh-2955: and the object's own.
+            _coinc = _core_include_dirs(
+                C.component_extra_include_dirs(cfg, obj),
+                C.extra_include_dirs(cfg, module),
+            )
             extra_include_dirs_on_object_core = R.core_link_c(
                 obj, _coinc, C.is_header_only(cfg, obj), include=True
             )
@@ -5020,7 +5065,10 @@ def run(
     # flatten the closure so an object need only declare its direct deps — jm
     # adds the transitive cores the test/bench link line otherwise lacks.
     _dep_cores = C.transitive_dep_cores(cfg, depends_on)
-    _obj_libs = list(extra_link_libs) + _dep_cores
+    # gh-2955: *extra_link_libs* is the raw list. The test and benchmark
+    # link every entry; what ships leaves the `test_only` rows out.
+    _shipped_libs = C.dep_names(C.shipped_deps(extra_link_libs))
+    _obj_libs = C.every_link_name(extra_link_libs) + _dep_cores
     # gh-132: expose extra_link_libs_block so CMakeLists_object_core.cmake
     # can include the deps in test/bench target_link_libraries.
     ctx["extra_link_libs_block"] = (
@@ -5036,7 +5084,9 @@ def run(
     # is exactly what test_only exists to prevent. They remain on
     # extra_link_libs_block (test/bench) above.
     _test_only = C.test_only_dep_cores(cfg, depends_on)
-    _core_pub_libs = [lib for lib in _obj_libs if lib not in _test_only]
+    _core_pub_libs = [
+        lib for lib in _shipped_libs + _dep_cores if lib not in _test_only
+    ]
     ctx["extra_link_on_object_core"] = R.core_link_c(
         ctx["component"],
         _core_pub_libs,
@@ -5049,7 +5099,7 @@ def run(
         header_only,
         include=False,
     ) + W.combined_link_c(
-        list(extra_link_libs),
+        _shipped_libs,
         header_only,
         frozenset(W.declared_cores(_DOC_ROOT_OVERRIDE or root)),
     )
@@ -5058,10 +5108,10 @@ def run(
     # vendored header its objects' cores generally do as well. Without this the
     # only fix was reshaping the project (doppler moved a private header into
     # native/inc/ to work around it).
-    _mod_incs = C.extra_include_dirs(cfg, module) if module else []
-    _all_incs = list(extra_include_dirs) + [
-        d for d in _mod_incs if d not in extra_include_dirs
-    ]
+    _all_incs = _core_include_dirs(
+        extra_include_dirs,
+        C.extra_include_dirs(cfg, module) if module else [],
+    )
     ctx["extra_include_dirs_on_object_core"] = R.core_link_c(
         ctx["component"],
         _all_incs,

@@ -1164,6 +1164,15 @@ def run(root: Path) -> None:
                 f"# CLI flag — re-add it to just-makeit.toml and run"
                 f" `just-makeit apply`.\n"
             )
+        # gh-2955: nor has a `test_only` link library, which the flag
+        # would replay as a shipped one.
+        for lib in C.test_only_libs(C.module_link_entries(cfg, mod)):
+            lines.append(
+                f"# NOTE: [module.{mod}] extra_link_libs entry"
+                f' {{ name = "{lib}", test_only = true }} has no\n'
+                f"# CLI flag — re-add it to just-makeit.toml and run"
+                f" `just-makeit apply`.\n"
+            )
         lines.append(
             _render_cmd(
                 ["just-makeit", "module", mod], _module_flags(cfg, mod)

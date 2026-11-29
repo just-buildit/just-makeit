@@ -262,14 +262,19 @@ KEY_READERS = {
     "_config.py": {
         "depends_on_raw",
         "capsule_depends_on",
-        "component_extra_link_libs",
-        "extra_link_libs",
-        "capsule_extra_link_libs",
+        "component_link_entries",
+        "module_link_entries",
     },
     "_keys.py": {"unknown_keys"},
 }
 #: Calls returning the raw entries, ``test_only`` ones included.
-RAW = {"depends_on_raw", "capsule_depends_on", "handle_depends_on"}
+RAW = {
+    "depends_on_raw",
+    "capsule_depends_on",
+    "handle_depends_on",
+    "component_link_entries",
+    "module_link_entries",
+}
 #: Where raw entries may go: each of these drops, or is asked about, the
 #: ``test_only`` ones itself.
 CONSUMERS = {
@@ -282,6 +287,8 @@ CONSUMERS = {
     "_dep_core_libs",
     "_core_h_includes",
     "_inject_includes_into_core_h",
+    "test_only_libs",
+    "every_link_name",
 }
 PRIVATE = {"_dep_name", "_dep_links", "_dep_test_only"}
 
@@ -307,10 +314,20 @@ def _allowed(node: ast.AST, parents: dict, module: str) -> bool:
             return _allowed(p, parents, module)
         return _name(p) in CONSUMERS
     if isinstance(p, ast.keyword):
-        return p.arg in ("depends_on", "depends_on_")
+        return p.arg in KEYS | {f"{k}_" for k in KEYS}
     if isinstance(p, ast.Dict):
         key = p.keys[p.values.index(node)]
-        return isinstance(key, ast.Constant) and key.value == "depends_on"
+        return isinstance(key, ast.Constant) and key.value in KEYS
+    # `list(extra_link_libs or [])`, and a store back into the manifest.
+    if isinstance(p, ast.BoolOp):
+        return _allowed(p, parents, module)
+    if isinstance(p, ast.Assign):
+        return all(
+            isinstance(t, ast.Subscript)
+            and isinstance(t.slice, ast.Constant)
+            and t.slice.value in KEYS
+            for t in p.targets
+        )
     if isinstance(p, ast.Return):
         return _function(node, parents) == "handle_depends_on"
     if isinstance(p, ast.If):
@@ -332,7 +349,7 @@ def _bypasses(tree: ast.Module, module: str) -> "list[str]":
                 out.append(f"{module}:{n.lineno} reads {key.value!r}")
         raw = (isinstance(n, ast.Call) and _name(n) in RAW) or (
             isinstance(n, ast.Name)
-            and n.id == "depends_on"
+            and n.id in KEYS
             and isinstance(n.ctx, ast.Load)
             # `_config.depends_on(cfg, c)`, the accessor of shipped names.
             and not (isinstance(parents[n], ast.Call) and parents[n].func is n)
@@ -364,8 +381,19 @@ def test_no_read_goes_round_the_reader() -> None:
         "def f(depends_on):\n    return [d + '_core' for d in depends_on]",
         "z = C.dep_names(C.depends_on_raw(cfg, o))",
         "w = C._dep_name(d)",
+        "def f(extra_link_libs):\n    return list(extra_link_libs) + ['m']",
+        "v = ' '.join(C.component_link_entries(cfg, o))",
     ],
-    ids=["get", "subscript", "iterate", "param", "dep_names", "private"],
+    ids=[
+        "get",
+        "subscript",
+        "iterate",
+        "param",
+        "dep_names",
+        "private",
+        "link-param",
+        "link-entries",
+    ],
 )
 def test_the_gate_sees_each_way_round(source: str) -> None:
     assert _bypasses(ast.parse(source), "probe.py")
