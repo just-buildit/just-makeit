@@ -2438,6 +2438,9 @@ def save(root: Path, cfg: dict) -> None:
     # deferred mutations later when the scope exits and the author has to work
     # out which one it was.
     require_declared_names(cfg)
+    # gh-2941: the caller's dict, which the enum record below updates; the
+    # folds that follow rebind `cfg` to copies.
+    written = cfg
     # gh-2215: and the cycle `load` refuses, so the command whose edge
     # closes one (`jm object --init-param x:object:<y>`, `jm view`) is
     # refused too, and the mutating-command undo (gh-1867) puts back what
@@ -2561,6 +2564,9 @@ def save(root: Path, cfg: dict) -> None:
     manifest_content.update(by_file.get(manifest_path, {}))
 
     _write_doc(manifest_path, manifest_content, include_list or None)
+    # gh-2941: the enum record, kept by every write as `apply` keeps it --
+    # recorded, extended by an append, never moved by a renumbering.
+    _write_enum_record(manifest_path, written)
 
     # Each fragment file gets only its remaining sections; an empty
     # fragment is removed.
@@ -5816,10 +5822,16 @@ def derived_enum_orders(cfg: dict) -> "dict[str, list[str]]":
     ...     {"name": "k", "values": ["x"], "enumerators": ["K_X"]}]})
     {'m': ['a', 'b']}
     """
+    # The raw rows, not `enums()`: `save` asks this of every manifest it
+    # writes, before anything has checked the rows' shapes.
     return {
-        name: list(choices)
-        for name, choices in enums(cfg).items()
-        if choices.constants is None
+        e["name"]: list(e["values"])
+        for e in cfg.get("enum") or []
+        if isinstance(e.get("name"), str)
+        and e["name"]
+        and not e.get("enumerators")
+        and isinstance(e.get("values"), (list, tuple))
+        and all(isinstance(v, str) for v in e["values"])
     }
 
 
@@ -9941,28 +9953,7 @@ def record_applied(
     # gh-2941: each derived-number enum's order, as this apply rendered it.
     # It refused a renumbering not asked for, so what it records is what
     # it rendered on purpose.
-    enums_now = enum_record(cfg, renumbered_on_purpose)
-    enums_had = dict(project.get(APPLIED_ENUMS) or {})
-    if enums_now != enums_had:
-        path = root / FILENAME
-        for name in sorted(set(enums_had) - set(enums_now)):
-            _set_table_key(path, rf"project\.{APPLIED_ENUMS}", name, None)
-        for name, values in enums_now.items():
-            if enums_had.get(name) != values:
-                _set_table_key(
-                    path,
-                    rf"project\.{APPLIED_ENUMS}",
-                    name,
-                    values,
-                    spelled=f"project.{APPLIED_ENUMS}",
-                )
-        if not enums_now:
-            _drop_empty_table(path, rf"project\.{APPLIED_ENUMS}")
-        if enums_now:
-            project[APPLIED_ENUMS] = enums_now
-        else:
-            project.pop(APPLIED_ENUMS, None)
-        notes.append(f"[project] {APPLIED_ENUMS} = {enums_now!r}")
+    notes += _write_enum_record(root / FILENAME, cfg, renumbered_on_purpose)
     _owners, module_owners, _ = _provenance(root)
     for mod in modules(cfg):
         table = cfg.setdefault("module", {}).setdefault(mod, {})
@@ -10091,6 +10082,40 @@ def _toml_key(key: str) -> str:
     if _re.fullmatch(r"[A-Za-z0-9_-]+", key):
         return key
     return _toml_basic_string(key)
+
+
+def _write_enum_record(
+    path: Path, cfg: dict, accepted: "frozenset[str]" = frozenset()
+) -> "list[str]":
+    """Bring ``[project.applied_enums]`` in *path* to :func:`enum_record`.
+
+    The record's one writer (gh-2941), called by :func:`record_applied`
+    after a full `apply` -- the only caller that passes *accepted* -- and by
+    :func:`save` after every write, so a verb leaves the record the next
+    `apply` would. Surgical line edits, never the layout-preserving dump:
+    a new table the dump adds lands between the previous table and the
+    comment above the next one, taking the comment from its table
+    (gh-1701). Updates *cfg* in place; returns one note when it wrote.
+    """
+    project = cfg.setdefault("project", {})
+    now = enum_record(cfg, accepted)
+    had = dict(project.get(APPLIED_ENUMS) or {})
+    if now == had:
+        return []
+    header = rf"project\.{APPLIED_ENUMS}"
+    for name in sorted(set(had) - set(now)):
+        _set_table_key(path, header, name, None)
+    for name, values in now.items():
+        if had.get(name) != values:
+            _set_table_key(
+                path, header, name, values, spelled=f"project.{APPLIED_ENUMS}"
+            )
+    if now:
+        project[APPLIED_ENUMS] = now
+    else:
+        _drop_empty_table(path, header)
+        project.pop(APPLIED_ENUMS, None)
+    return [f"[project] {APPLIED_ENUMS} = {now!r}"]
 
 
 def _drop_empty_table(path: Path, header: str) -> None:

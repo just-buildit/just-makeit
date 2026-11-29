@@ -336,6 +336,12 @@ def test_a_top_level_enum_array_keeps_its_comments(tmp_path) -> None:
         cfg["enum"][1]["values"] = ["auto", "fs", "ebno"]
 
     text = _save(root, edit)
+    # gh-2941: and jm's record of each enum's order, written surgically at
+    # the end, so neither comment leaves its table for it.
     assert text == PROJECT + ENUMS.replace(
         '["auto", "fs"]', '["auto", "fs", "ebno"]'
+    ) + (
+        "\n[project.applied_enums]\n"
+        'mode = ["auto", "fs", "ebno"]\n'
+        'wave = ["tone", "noise"]\n'
     )
