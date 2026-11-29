@@ -192,6 +192,8 @@ EDITED = {
     "another-dep": '#include "{pkg}/wr/wr_core.h" /* jm:depends_on lo */',
     "angle-brackets": "#include <{path}> /* jm:depends_on lo */",
     "flat-spelling": '#include "lo/lo_core.h" /* jm:depends_on lo */',
+    # gh-2983: jm's own include and tag, with the author's note after them.
+    "annotated": '#include "{path}" /* jm:depends_on lo */ // mine',
 }
 
 
@@ -214,7 +216,29 @@ def test_an_edited_tagged_line_is_not_jms(
         assert text.splitlines().count(line) == 1, text
     out = _jm(declared, "status", "--check")
     assert "UNLINKED INCLUDE (2)" in out, out
-    assert "not the include jm writes for it" in out, out
+    why = (
+        "'lo' is test_only or no longer declared"
+        if line.endswith("// mine")
+        else "not the include jm writes for it"
+    )
+    assert why in out, out
+
+
+@pytest.mark.parametrize("after", [TEST_ONLY, None], ids=["flip", "removed"])
+def test_a_crlf_header_loses_jms_line_too(
+    declared: Path, after: "list | None"
+) -> None:
+    """gh-2983: a CRLF checkout, as Windows autocrlf leaves one. jm reads
+    the header with universal newlines, so the tag still ends its line."""
+    for obj in OBJECTS:
+        path = _header(declared, obj)
+        path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+        assert path.read_bytes().count(b"jm:depends_on lo */\r\n") == 1
+    _declare(declared, after)
+    _jm(declared, "apply")
+    for obj in OBJECTS:
+        assert _includes_lo(declared, obj) == [], obj
+    assert "UNLINKED" not in _jm(declared, "status", "--check")
 
 
 def test_an_edited_line_is_reported_while_the_dependency_ships(
