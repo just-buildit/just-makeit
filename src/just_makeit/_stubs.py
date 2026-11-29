@@ -1011,14 +1011,22 @@ def _build_class_docstring(
     enum_choices: "dict[str, list[tuple[str, str]]] | None" = None,
     *,
     readback_vars: list,
+    ctor_names: list,
+    array_args: "Sequence[tuple[str, str]]" = (),
 ) -> list[str]:
     """Return lines for a numpy-style class docstring (indented 4 spaces).
 
-    *state_vars* are the constructor's parameters when there are no
-    *init_params*. *readback_vars* are the fields the Examples may read back
-    at their declared defaults, from `class_state_vars`: not the same list,
-    because a view takes its parent's arguments and hands them to a
-    constructor jm never writes (gh-2959).
+    *ctor_names* is the constructor's keyword list in order -- the
+    ``ctor_names`` slot of `make_state_ctx`, which the binding's kwlist is
+    built from -- and the ``Parameters`` section has exactly those entries
+    (gh-2992). *array_args*, *init_params* and *state_vars* say what each
+    one is; a name declared in none of them is an error, and a declaration
+    not in *ctor_names* is not documented.
+
+    *readback_vars* are the fields the Examples may read back at their
+    declared defaults, from `class_state_vars`: not the same list, because a
+    view takes its parent's arguments and hands them to a constructor jm
+    never writes (gh-2959).
 
     *brief* — when supplied (from the create()'s ``@brief`` in the sacred
     header) — becomes the summary line in place of the generic
@@ -1085,10 +1093,16 @@ def _build_class_docstring(
             )
         return desc
 
-    # Parameters section. init_params win when present (they are what create()
-    # actually takes — the #69 contract); state vars are documented only for a
-    # plain --state object with no init_params.
-    params: list[ClassParam] = []
+    # Parameters section: one entry per name in *ctor_names*, in its order
+    # (gh-2992). What each says comes from where the argument is declared:
+    # `--array-arg`, then init_params when present (they are what create()
+    # actually takes — the #69 contract), else the state vars.
+    params: dict[str, ClassParam] = {}
+    for name, dt in array_args:
+        params[name] = ClassParam(
+            f"{name} : {_py(T._ARRAY_DTYPE[dt][0] + '[]')}",
+            (_pdesc(name, "", True),),
+        )
     if init_params:
         for name, ctype, dflt, *rest in init_params:
             # init_params 10-tuple minus (name, type, default) leaves rest =
@@ -1109,11 +1123,9 @@ def _build_class_docstring(
             # whatever the flag says.
             if required or ctype == "path" or ctype == "bytes":
                 # gh-266: no default — document it as a required parameter.
-                params.append(
-                    ClassParam(
-                        f"{name} : {py_t}",
-                        (_pdesc(name, manifest_doc, True, ctype, rank_note),),
-                    )
+                params[name] = ClassParam(
+                    f"{name} : {py_t}",
+                    (_pdesc(name, manifest_doc, True, ctype, rank_note),),
                 )
                 continue
             if ctype.startswith("string_enum:"):
@@ -1137,45 +1149,33 @@ def _build_class_docstring(
             # numpydoc already reads a bare `name : type` as having no default,
             # whereas the trailing `, default ` jm used to emit was neither
             # readable prose nor a literal anyone could copy into a call.
-            params.append(
-                ClassParam(
-                    defaulted_ann(f"{name} : {py_t}", py_d),
-                    (_pdesc(name, manifest_doc, False, ctype, rank_note),),
-                )
+            params[name] = ClassParam(
+                defaulted_ann(f"{name} : {py_t}", py_d),
+                (_pdesc(name, manifest_doc, False, ctype, rank_note),),
             )
     elif state_vars and not no_state:
         for name, ctype, dflt in state_vars:
-            m = _ARRAY_RE.match(ctype.strip())
-            if m:
-                elem, size = m.group(1).rstrip(), m.group(2)
-                npt = _CTYPE_TO_NP.get(elem, "Any")
-                params.append(
-                    ClassParam(
-                        f"{name} : NDArray[{npt}]",
-                        (f"Length-{size} array, zero-initialised.",),
-                    )
-                )
-            else:
-                py_t = _CTYPE_TO_PY.get(ctype, "Any")
-                # gh-1488: a header constant is documented by its C name, as
-                # the standalone peer in `_context/_state.py` does -- the
-                # signature says `...`, and this is where that is explained.
-                py_d = (
-                    dflt.strip()
-                    if T.is_c_only_default(ctype, dflt)
-                    else _py_default_stub(ctype, dflt)
-                )
-                # gh-1493: the field's manifest `doc`, as written.
-                sdoc = "\n".join(
-                    authored_doc_lines((state_docs or {}).get(name, ""))
-                )
-                params.append(
-                    ClassParam(
-                        # gh-2703: the one clause every face appends.
-                        defaulted_ann(f"{name} : {py_t}", py_d),
-                        (sdoc or f"{name} state variable.",),
-                    )
-                )
+            # An array field is never a constructor argument (gh-2992).
+            if _ARRAY_RE.match(ctype.strip()):
+                continue
+            py_t = _CTYPE_TO_PY.get(ctype, "Any")
+            # gh-1488: a header constant is documented by its C name, as
+            # the standalone peer in `_context/_state.py` does -- the
+            # signature says `...`, and this is where that is explained.
+            py_d = (
+                dflt.strip()
+                if T.is_c_only_default(ctype, dflt)
+                else _py_default_stub(ctype, dflt)
+            )
+            # gh-1493: the field's manifest `doc`, as written.
+            sdoc = "\n".join(
+                authored_doc_lines((state_docs or {}).get(name, ""))
+            )
+            params[name] = ClassParam(
+                # gh-2703: the one clause every face appends.
+                defaulted_ann(f"{name} : {py_t}", py_d),
+                (sdoc or f"{name} state variable.",),
+            )
 
     def _close(trailer: list[str]) -> list[str]:
         """Hand summary + params + *trailer* to the shared layout (gh-747).
@@ -1188,7 +1188,7 @@ def _build_class_docstring(
         return class_docstring(
             summary,
             authored=authored or (),
-            params=params,
+            params=[params[n] for n in ctor_names],
             raises=raises,
             warns=warns,
             trailer=trailer,
@@ -1303,6 +1303,8 @@ def class_docstring_block(
     *,
     csym: str,
     readback_vars: list,
+    ctor_names: list,
+    array_args: "Sequence[tuple[str, str]]" = (),
     doc_blocks: dict | None = None,
     manifest_doc: str = "",
     state_docs: "dict[str, str] | None" = None,
@@ -1357,6 +1359,8 @@ def class_docstring_block(
             warns=warns,
             enum_choices=enum_choices,
             readback_vars=readback_vars,
+            ctor_names=ctor_names,
+            array_args=array_args,
         )
     )
 
@@ -1404,6 +1408,8 @@ def class_runtime_doc(
     *,
     csym: str,
     readback_vars: list,
+    ctor_names: list,
+    array_args: "Sequence[tuple[str, str]]" = (),
     doc_blocks: dict | None = None,
     manifest_doc: str = "",
     state_docs: "dict[str, str] | None" = None,
@@ -1451,6 +1457,8 @@ def class_runtime_doc(
         enum_choices=enum_choices,
         csym=csym,
         readback_vars=readback_vars,
+        ctor_names=ctor_names,
+        array_args=array_args,
     ).split("\n")
     return docstring_body(lines, CLASS_INDENT)
 
@@ -1535,7 +1543,7 @@ def class_doc_authored(
     Examples
     --------
     >>> args = ("o", "O", [("g", "double", "0.0")], False, [], "", "")
-    >>> kw = {"csym": "o", "readback_vars": []}
+    >>> kw = {"csym": "o", "readback_vars": [], "ctor_names": ["g"]}
     >>> class_doc_authored(*args, **kw)
     False
     >>> class_doc_authored(*args, **kw, state_docs={"g": "Gain."})
@@ -1719,46 +1727,23 @@ def _obj_stub(cfg: dict, obj: str, pkg: str = "", module: str = "") -> str:
             return_fallback=return_fallback,
         )
 
-    # Constructor arg string for doctest. init_params drive create() when
-    # present (the #69 contract — even when scalar state vars also exist, which
-    # are then hidden/bridged), so the example must use them.
-    scalar_vars = [
-        (n, ct, dflt)
-        for n, ct, dflt in state_vars
-        if not _ARRAY_RE.match(ct.strip())
-    ]
-
-    py_create_args = (
-        # keyword args: order-independent against the binding's parse order.
-        # gh-610: the state-vars-only shape gets the same treatment for the
-        # same reason — a positional example rots silently on any reorder.
-        # gh-2556: from the one builder every generated construction reads
-        # -- required params only, defaulted ones left to the binding. This
-        # was a peer that restated every default and ignored `example_value`.
-        Ctx._build_no_state_init_ctx(
-            obj,
-            Component,
-            list(ip),
-            C.array_args(cfg, obj),
-            create_fn=C.object_create_fn(cfg, obj),
-            csym=csym,
-            seed_defaults=(
-                None if no_state else {n: d for n, _, d in state_vars}
-            ),
-        )["py_create_args"]
-        if ip
-        # gh-1488: a header-constant field is omitted, so the binding's
-        # own default runs -- the peer of `_context/_state.py`'s call.
-        else (
-            ", ".join(
-                f"{n}={_py_default_stub(ct, dflt)}"
-                for n, ct, dflt in scalar_vars
-                if not T.is_c_only_default(ct, dflt)
-            )
-            if (scalar_vars and not no_state)
-            else ""
-        )
+    # gh-2992: what the constructor takes -- its keyword list, the doctest's
+    # construction line, the `__init__` annotations -- from the derivation the
+    # binding renders from, not a second one here. gh-2556: the construction
+    # passes required params only, defaulted ones left to the binding.
+    ctor = Ctx.make_state_ctx(
+        obj,
+        Component,
+        state_vars,
+        array_args=C.array_args(cfg, obj),
+        no_state=no_state,
+        init_params=list(ip),
+        no_ctor_names=C.no_ctor_names(cfg, obj),
+        create_fn=C.object_create_fn(cfg, obj),
+        csym=csym,
+        reset_impl=bool(Ctx.declared_reset_impl(cfg, obj)),  # gh-1882
     )
+    py_create_args = ctor["py_create_args"]
 
     # gh-1208: one spelling, shared with every synthesized doctest on the
     # runtime face, so the two faces of a method cannot disagree about where
@@ -1797,6 +1782,8 @@ def _obj_stub(cfg: dict, obj: str, pkg: str = "", module: str = "") -> str:
         enum_choices=C.enum_choice_docs(cfg, doc_blocks),
         csym=csym,
         readback_vars=class_state_vars(cfg, obj),
+        ctor_names=ctor["ctor_names"],
+        array_args=C.array_args(cfg, obj),
     ).split("\n")
     # A generated object type is `Py_TPFLAGS_DEFAULT` — not `BASETYPE` — so it
     # cannot be subclassed at runtime; the stub says so with @final. (Composer
@@ -1820,7 +1807,7 @@ def _obj_stub(cfg: dict, obj: str, pkg: str = "", module: str = "") -> str:
     # not read them at all, so such an object fell through to
     # `(self, /, *args, **kwargs)`, which type-checks a `str` too.
     aa = C.array_args(cfg, obj)
-    if ip or aa:
+    if ip:
         # gh-266: a required scalar has no default, so it is emitted without a
         # `= ...` placeholder and hoisted ahead of every defaulted parameter —
         # a default-less stub arg after a defaulted one is a syntax error, and
@@ -1932,21 +1919,15 @@ def _obj_stub(cfg: dict, obj: str, pkg: str = "", module: str = "") -> str:
                 )
         init_params_str = ", ".join(req_parts + parts_init)
         lines.append(f"    def __init__(self, {init_params_str}) -> None: ...")
-    elif state_vars and not no_state:
-        # State-only object (no init_params): the scalar state vars ARE the
-        # constructor, each with a default.
-        # The real default, not `...`. This producer already has
-        # `_py_default_stub` and uses it elsewhere in this file; the
-        # constructor was the one place it discarded the value and emitted the
-        # sentinel, so the same object advertised `gain: float = 0.0`
-        # standalone and `gain: float = ...` in a module. It falls back to
-        # `...` on its own when there is no literal to seed (gh-515), so the
-        # sentinel still appears exactly where it should.
+    elif ctor["ctor_names"] or (state_vars and not no_state):
+        # No init_params: the `--array-arg`s, then the scalar state vars the
+        # constructor takes. gh-2992: spelled by `make_state_ctx`, the
+        # standalone stub's own producer. This peer listed `no_ctor` fields,
+        # and dropped either the array args or the state.
         init_params_str = ", ".join(
-            f"{n}: {_py(t)} = {_py_default_stub(t, d)}"
-            for n, t, d in scalar_vars
+            filter(None, ["self", ctor["init_params_pyi"]])
         )
-        lines.append(f"    def __init__(self, {init_params_str}) -> None: ...")
+        lines.append(f"    def __init__({init_params_str}) -> None: ...")
     else:
         lines.append("    def __init__(self, /, *args, **kwargs) -> None: ...")
 
