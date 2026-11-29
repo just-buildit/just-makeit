@@ -133,6 +133,36 @@ def accessor_canned(
     return struct_member_doc(doc_blocks, f"{csym}_state_t", field) or canned
 
 
+def state_accessor_vars(
+    state_vars: "list[tuple[str, str, str]]",
+) -> "tuple[list[tuple[str, str, str]], list[tuple[str, str, int]]]":
+    """The state fields that get accessors: ``(scalars, arrays)``.
+
+    The one table behind the accessors (gh-2928). `make_state_ctx` renders
+    the C wrappers, the ``PyMethodDef`` rows and the standalone stub from
+    it, and the module stub writer (`_stubs._obj_stub`) the members it
+    declares, so neither can hold a field the other does not.
+
+    A scalar of a supported type gets ``get_<name>`` / ``set_<name>``, a
+    fixed-length array those and ``get_<name>_view``. Any other field gets
+    none.
+
+    Examples
+    --------
+    >>> state_accessor_vars(
+    ...     [("g", "double", "1.0"), ("taps", "float[4]", "0")]
+    ... )
+    ([('g', 'double', '1.0')], [('taps', 'float', 4)])
+    """
+    scalars = [v for v in state_vars if v[1] in _CTYPE_META]
+    arrays: "list[tuple[str, str, int]]" = []
+    for name, ct, _ in state_vars:
+        parsed = parse_array_type(ct)
+        if parsed:
+            arrays.append((name, parsed[0], parsed[1]))
+    return scalars, arrays
+
+
 def state_accessor_stubs(
     scalar_vars: list[tuple[str, str, str]],
     array_info: list[tuple[str, str, int]],
@@ -3282,14 +3312,7 @@ def make_state_ctx(
         if why:
             raise Refusal(f"state field '{name}': {why}")
 
-    scalar_vars = [
-        (n, ct, dflt) for n, ct, dflt in state_vars if ct in _CTYPE_META
-    ]
-    array_info: list[tuple[str, str, int]] = []
-    for n, ct, _ in state_vars:
-        parsed = parse_array_type(ct)
-        if parsed:
-            array_info.append((n, parsed[0], parsed[1]))
+    scalar_vars, array_info = state_accessor_vars(state_vars)
 
     # When the user supplies ``init_params``, those drive the constructor
     # signature instead of state-field names — state stays internal and the

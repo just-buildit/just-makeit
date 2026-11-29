@@ -485,6 +485,22 @@ def shape_module_view(tmp):
     return d, so, leaf
 
 
+def shape_module_view_own_init(tmp):
+    # gh-2928: its own constructor, over a state struct whose accessors the
+    # view's method table still carries.
+    d, so, leaf = _mod(tmp)
+    _q(
+        view_run,
+        d,
+        "gizmo",
+        "Peek",
+        "widget",
+        "gizmo_make_peek",
+        init_params=[("k", "int", "2")],
+    )
+    return d, so, leaf
+
+
 def shape_standalone_array_state(tmp):
     d = _pkg(tmp)
     _q(
@@ -1043,6 +1059,7 @@ _SHAPES = {
     "module_init_params_bytes": shape_module_init_params_bytes,
     "module_state_plus_initparams": shape_module_state_plus_initparams,
     "module_view": shape_module_view,
+    "module_view_own_init": shape_module_view_own_init,
     "standalone_array_state": shape_standalone_array_state,
     # batch 3 — module kinds (own .pyi generators)
     "handle": shape_handle,

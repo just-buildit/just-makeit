@@ -2294,7 +2294,7 @@ def _make_view_ctx(
     _doc_args = (
         obj,
         ctx["Component"],
-        state_vars,
+        S.class_state_vars(_vcfg, _vsynth),
         C.is_no_state(cfg, obj),
         _vinit,
         class_import_line(pkg, ctx["Component"], ctx["module_dir"]),
