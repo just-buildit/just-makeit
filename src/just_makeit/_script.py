@@ -5,9 +5,10 @@ Reads just-makeit.toml in the current directory and emits a shell script
 that would reconstruct the project from scratch via the CLI.
 
 Note: lifted ``--impl`` bodies are not reproduced here. ``jm object --impl
-create::`` records its body in TOML as ``create_impl`` (gh-2959), which this
-command does not yet replay (gh-2998). The other ``--impl`` forms are not
-stored: the body is patched directly into the generated files.
+create::`` and ``reset::`` record their bodies in TOML as ``create_impl``
+(gh-2959) and ``reset_impl`` (gh-2991), which this command does not yet
+replay (gh-2998). The other ``--impl`` forms are not stored: the body is
+patched directly into the generated files.
 """
 
 from __future__ import annotations

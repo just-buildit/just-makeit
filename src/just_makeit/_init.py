@@ -1922,7 +1922,7 @@ def run(
     # gh-1882, gh-2959: the manifest's own `reset_impl` / `create_impl`
     # keys (and their `_file`), as written, so every later render reads whose
     # body each is. The replay passes them, and `jm object --impl create::`
-    # passes the body it lifted.
+    # / `reset::` passes the body it lifted (gh-2991).
     impl_decl: "dict[str, str] | None" = None,
 ) -> None:
     C.require_name(component, "component")
