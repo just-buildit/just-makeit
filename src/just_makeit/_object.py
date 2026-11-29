@@ -677,6 +677,7 @@ def _make_object_ctx(
     owner: "INC.Owner" = None,
     str_hints: "dict[str, str] | None" = None,
     reset_impl: bool = False,
+    create_impl: bool = False,
     create_why: bool = False,
 ) -> dict:
     """Build the render ctx for an object (or a view — gh-504).
@@ -745,6 +746,7 @@ def _make_object_ctx(
             csym=ctx["csym"],
             str_hints=str_hints,
             reset_impl=reset_impl,
+            create_impl=create_impl,  # gh-2959
         )
     )
     ctx.update(Ctx.make_perf_ctx(perf))
@@ -4805,9 +4807,9 @@ def run(
     # gh-1997: the object's `[[<obj>.extra_methods]]` rows -- manifest-only,
     # so only `jm apply`'s replay passes them, as it passes `destroy`.
     extra_methods: "list[dict] | None" = None,
-    # gh-1882: the manifest's `reset_impl` / `reset_impl_file` as written,
-    # from the replay alone -- see `_init.run`, which takes it too.
-    reset_impl_decl: "dict[str, str] | None" = None,
+    # gh-1882, gh-2959: the manifest's `reset_impl` / `create_impl` keys as
+    # written, from the replay alone -- see `_init.run`, which takes it too.
+    impl_decl: "dict[str, str] | None" = None,
     # gh-2215: `jm object --before <obj>` -- place this object ahead of a
     # member in the module's `objects` list (its gh-1985 load order)
     # instead of appending it. Refused before anything is written.
@@ -4991,7 +4993,7 @@ def run(
             doc=doc,
             _hint=_hint and not variable_output,
             extra_methods=extra_methods,  # gh-1997
-            reset_impl_decl=reset_impl_decl,  # gh-1882
+            impl_decl=impl_decl,  # gh-1882, gh-2959
         )
         if variable_output:
             from . import _method as _M
@@ -5099,6 +5101,12 @@ def run(
         # manifest `add_component` below writes it into.
         # gh-1882: this ctx DOES render the reset tests, from the argument.
         reset_impl=reset_impl_body is not None,
+        # gh-2959: and the accessor tests, as the manifest will say.
+        create_impl=bool(
+            Ctx.declared_create_impl(
+                {object_name: impl_decl or {}}, object_name
+            )
+        ),
     )
     ctx.update(
         Ctx.make_methods_ctx(
@@ -5534,9 +5542,10 @@ def run(
     # gh-1997: the extra-method rows, before the same re-render, which
     # renders their table rows and the aggregator's prototypes from them.
     C.set_extra_methods(cfg, comp, extra_methods or [])
-    # gh-1882: and the declared reset body, before the same re-render, whose
-    # `.pyi` asks `Ctx.manifest_reset_is_authors` whether to demo reset().
-    cfg[comp].update(reset_impl_decl or {})
+    # gh-1882: and the declared bodies, before the same re-render, whose
+    # `.pyi` asks `Ctx.manifest_reset_is_authors` whether to demo reset()
+    # and `_stubs.class_state_vars` what it may read back (gh-2959).
+    cfg[comp].update(impl_decl or {})
 
     # Regenerate module ext.c + CMakeLists + subpackage __init__
     _regenerate_module(root, cfg, module, pkg)

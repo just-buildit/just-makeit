@@ -1670,11 +1670,10 @@ def run(
     # reason it passes `destroy`: the binding rendered here is the replay's
     # final one for an object with no other members.
     extra_methods: "list[dict] | None" = None,
-    # gh-1882: the manifest's own `reset_impl` / `reset_impl_file`, as
-    # written. Only the replay passes them, so every later render of its
-    # scratch tree reads that reset() is the author's; *reset_impl_body*
-    # is what this render reads.
-    reset_impl_decl: "dict[str, str] | None" = None,
+    # gh-1882, gh-2959: the manifest's own `reset_impl` / `create_impl`
+    # keys (and their `_file`), as written. Only the replay passes them, so
+    # every later render of its scratch tree reads whose body each is.
+    impl_decl: "dict[str, str] | None" = None,
 ) -> None:
     C.require_name(component, "component")
     # gh-910: every OTHER name this object declares, checked here because the
@@ -1781,6 +1780,10 @@ def run(
     )
     ctx.update(sample_ctx)
 
+    # gh-2959: whose create() body it is, as the manifest says.
+    _authors_create = bool(
+        Ctx.declared_create_impl({component: impl_decl or {}}, component)
+    )
     ctx.update(
         Ctx.make_state_ctx(
             ctx["component"],
@@ -1803,6 +1806,7 @@ def run(
             str_hints=state_str_hints,
             # gh-1882: the argument too, for the same reason.
             reset_impl=reset_impl_body is not None,
+            create_impl=_authors_create,  # gh-2959
         )
     )
     ctx.update(Ctx.make_perf_ctx(perf))
@@ -2374,7 +2378,7 @@ def run(
     C.set_extra_methods(cfg, comp, extra_methods or [])
     # gh-1882: and the declared reset body, which every later render reads
     # through `Ctx.manifest_reset_is_authors`.
-    cfg[comp].update(reset_impl_decl or {})
+    cfg[comp].update(impl_decl or {})
     C.save(root, cfg)
     print(f"  update  {cfg_path}")
 

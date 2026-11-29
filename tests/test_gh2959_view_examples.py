@@ -10,11 +10,16 @@ GATE: build a project whose view constructors leave every field somewhere
 other than its default, import it, and run each class docstring's doctest
 lines, from the ``.pyi`` and from ``tp_doc``. Every line holds against the
 compiled extension. A view reads nothing back; its parent still does.
+
+An object whose manifest supplies ``create_impl`` is the same case: jm does
+not write that body, so neither its Examples nor its generated C and Python
+tests say what a field holds after construction.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -45,6 +50,34 @@ VIEWS = {
     ),
 }
 PARENTS = {"Rc": "m", "Ip": "m"}
+#: {class: module} of the objects whose constructor body the manifest
+#: supplies, inline and from a file; "" is a standalone object.
+SUPPLIED = {"Cm": "m", "Cs": ""}
+
+_CREATE_IMPL = """\
+[cm]
+module = "m"
+arg_type = "float"
+return_type = "float"
+doc = "The cm."
+create_impl = "obj->gain = gain * 3.0;"
+
+[[cm.state]]
+name = "gain"
+type = "double"
+default = "1.0"
+
+[cs]
+arg_type = "float"
+return_type = "float"
+doc = "The cs."
+create_impl_file = "body.c::body"
+
+[[cs.state]]
+name = "gain"
+type = "double"
+default = "1.0"
+"""
 
 _DOCTEST = """
 import ast, doctest, importlib, json, sys
@@ -53,8 +86,9 @@ from pathlib import Path
 sys.path.insert(0, "src")
 out = {}
 for name, module in json.loads(sys.argv[1]).items():
-    cls = getattr(importlib.import_module("pp." + module), name)
-    tree = ast.parse(Path(f"src/pp/{module}/{module}.pyi").read_text("utf-8"))
+    cls = getattr(importlib.import_module(f"pp.{module}".rstrip(".")), name)
+    stub = f"{module}/{module}" if module else name.lower()
+    tree = ast.parse(Path(f"src/pp/{stub}.pyi").read_text("utf-8"))
     node = next(
         n for n in tree.body
         if isinstance(n, ast.ClassDef) and n.name == name
@@ -128,6 +162,15 @@ def project(tmp_path_factory) -> Path:
             text.replace(f"[{obj}]\n", f'[{obj}]\ndoc = "The {obj}."\n'),
         )
     _jm("apply", cwd=root)
+    write_text(
+        root / "body.c",
+        "void body(void)\n{\n    obj->gain = gain + 5.0;\n}\n",
+    )
+    write_text(base / "supplied.toml", _CREATE_IMPL)
+    _jm("apply", str(base / "supplied.toml"), cwd=root)
+    # A member verb re-renders the object's tests from the manifest.
+    _jm("method", "cm", "extra", "--module", "m", cwd=root)
+    _jm("method", "cs", "extra", cwd=root)
     for name, (_, body) in VIEWS.items():
         obj = "ip" if name == "IpInh" else "rc"
         core = root / f"native/src/{obj}/{obj}_core.c"
@@ -147,22 +190,26 @@ def faces(project: Path) -> dict:
         pytest.skip("cmake or a C compiler not found")
     _run(["cmake", "-S", ".", "-B", "build", PYTHON3_ARG], project)
     _run(["cmake", "--build", "build"], project)
-    classes = {**{n: m for n, (m, _) in VIEWS.items()}, **PARENTS}
+    classes = {
+        **{n: m for n, (m, _) in VIEWS.items()},
+        **PARENTS,
+        **SUPPLIED,
+    }
     return json.loads(
         _run([sys.executable, "-c", _DOCTEST, json.dumps(classes)], project)
     )
 
 
 @pytest.mark.parametrize("face", ["pyi", "tp"])
-@pytest.mark.parametrize("name", [*VIEWS, *PARENTS])
+@pytest.mark.parametrize("name", [*VIEWS, *PARENTS, *SUPPLIED])
 def test_every_class_example_holds(faces, name, face):
     got = faces[f"{name}.{face}"]
     assert got["failed"] == 0, got["log"]
 
 
 @pytest.mark.parametrize("face", ["pyi", "tp"])
-@pytest.mark.parametrize("name", VIEWS)
-def test_a_view_reads_nothing_back(faces, name, face):
+@pytest.mark.parametrize("name", [*VIEWS, *SUPPLIED])
+def test_nothing_is_read_back(faces, name, face):
     got = faces[f"{name}.{face}"]
     # Armed: the construction demo is still there to be run.
     assert any(f"obj = {name}(" in line for line in got["lines"]), got
@@ -184,6 +231,29 @@ def test_the_parents_still_read_their_state(faces, face):
     assert {"obj.get_gain()", "obj.get_n()", "obj.reset()"} <= set(rc), rc
     ip = faces[f"Ip.{face}"]["lines"]
     assert "obj.get_level()" in ip, ip
+
+
+@pytest.mark.parametrize("name", SUPPLIED)
+def test_the_generated_tests_pass_over_a_supplied_body(project, faces, name):
+    """The accessor tests assert no value the supplied body decided."""
+    comp = name.lower()
+    _run(
+        ["ctest", "--test-dir", "build", "--output-on-failure",
+         "-R", f"^test_{comp}_core$"],
+        project,
+    )  # fmt: skip
+    where = f"src/pp/{SUPPLIED[name]}/tests".replace("//", "/")
+    test = f"{where}/test_{comp}.py"
+    assert (project / test).is_file(), test
+    r = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", test],
+        cwd=project,
+        env={**os.environ, "PYTHONPATH": str(project / "src")},
+        capture_output=True,
+        text=True,
+        timeout=600,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
 
 
 def test_status_is_clean(project: Path) -> None:

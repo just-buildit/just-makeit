@@ -3420,7 +3420,8 @@ def class_state_vars(cfg: dict, comp: str) -> list:
     and the author writes, whether the view takes its parent's arguments or
     its own ``init_params`` (gh-2928, gh-2959). So a view reads nothing
     back, and demonstrates no ``reset()`` either, on either face -- the
-    binding (`_object._make_view_ctx`) asks here too.
+    binding (`_object._make_view_ctx`) asks here too. Nor does an object
+    whose constructor body the manifest supplies (``create_impl``).
 
     This is the Examples' list only. The ``Parameters`` block, the members
     and the accessors come from ``C.state_vars``.
@@ -3432,8 +3433,11 @@ def class_state_vars(cfg: dict, comp: str) -> list:
     >>> synth, over = view_overlay(cfg, "rc", view)
     >>> class_state_vars(over, synth), len(C.state_vars(over, synth))
     ([], 1)
+    >>> cfg["rc"]["create_impl"] = "obj->g = 3.0;"
+    >>> class_state_vars(cfg, "rc")
+    []
     """
-    if cfg.get(comp, {}).get("_view"):
+    if cfg.get(comp, {}).get("_view") or Ctx.declared_create_impl(cfg, comp):
         return []
     return C.state_vars(cfg, comp)
 
