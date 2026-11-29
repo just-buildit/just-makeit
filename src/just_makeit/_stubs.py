@@ -1009,8 +1009,16 @@ def _build_class_docstring(
     raises: "Sequence[tuple[str, str]]" = (),
     warns: "Sequence[tuple[str, str]]" = (),
     enum_choices: "dict[str, list[tuple[str, str]]] | None" = None,
+    *,
+    readback_vars: list,
 ) -> list[str]:
     """Return lines for a numpy-style class docstring (indented 4 spaces).
+
+    *state_vars* are the constructor's parameters when there are no
+    *init_params*. *readback_vars* are the fields the Examples may read back
+    at their declared defaults, from `class_state_vars`: not the same list,
+    because a view takes its parent's arguments and hands them to a
+    constructor jm never writes (gh-2959).
 
     *brief* — when supplied (from the create()'s ``@brief`` in the sacred
     header) — becomes the summary line in place of the generic
@@ -1189,8 +1197,8 @@ def _build_class_docstring(
 
     # Examples section: construction + safe getter calls + reset demo
     scalar_getters: list[tuple[str, str]] = []
-    if state_vars and not no_state:
-        for name, ctype, dflt in state_vars:
+    if readback_vars and not no_state:
+        for name, ctype, dflt in readback_vars:
             out = _doctest_out(ctype, dflt)
             if out is not None:
                 scalar_getters.append((name, out))
@@ -1252,7 +1260,7 @@ def _build_class_docstring(
     # preserve it, as a delay line keeps its `length`, so skip the demo.
     if scalar_getters and not custom_reset:
         first_name, first_out = scalar_getters[0]
-        first_ct = next(ct for n, ct, _ in state_vars if n == first_name)
+        first_ct = next(ct for n, ct, _ in readback_vars if n == first_name)
         kind_map = {
             "float": "float",
             "double": "float",
@@ -1294,6 +1302,7 @@ def class_docstring_block(
     py_create_args: str,
     *,
     csym: str,
+    readback_vars: list,
     doc_blocks: dict | None = None,
     manifest_doc: str = "",
     state_docs: "dict[str, str] | None" = None,
@@ -1347,6 +1356,7 @@ def class_docstring_block(
             raises=raises,
             warns=warns,
             enum_choices=enum_choices,
+            readback_vars=readback_vars,
         )
     )
 
@@ -1393,6 +1403,7 @@ def class_runtime_doc(
     py_create_args: str,
     *,
     csym: str,
+    readback_vars: list,
     doc_blocks: dict | None = None,
     manifest_doc: str = "",
     state_docs: "dict[str, str] | None" = None,
@@ -1439,6 +1450,7 @@ def class_runtime_doc(
         warns=warns,
         enum_choices=enum_choices,
         csym=csym,
+        readback_vars=readback_vars,
     ).split("\n")
     return docstring_body(lines, CLASS_INDENT)
 
@@ -1523,11 +1535,12 @@ def class_doc_authored(
     Examples
     --------
     >>> args = ("o", "O", [("g", "double", "0.0")], False, [], "", "")
-    >>> class_doc_authored(*args, csym="o")
+    >>> kw = {"csym": "o", "readback_vars": []}
+    >>> class_doc_authored(*args, **kw)
     False
-    >>> class_doc_authored(*args, csym="o", state_docs={"g": "Gain."})
+    >>> class_doc_authored(*args, **kw, state_docs={"g": "Gain."})
     True
-    >>> class_doc_authored(*args, csym="o", raises=[("ValueError", "x")],
+    >>> class_doc_authored(*args, **kw, raises=[("ValueError", "x")],
     ...                    inputs=MANIFEST_CLASS_DOC_INPUTS)
     False
     """
@@ -1769,7 +1782,7 @@ def _obj_stub(cfg: dict, obj: str, pkg: str = "", module: str = "") -> str:
     doc_lines = class_docstring_block(
         obj,
         Component,
-        class_state_vars(cfg, obj),
+        state_vars,
         no_state,
         list(ip),
         import_line,
@@ -1783,6 +1796,7 @@ def _obj_stub(cfg: dict, obj: str, pkg: str = "", module: str = "") -> str:
         warns=_warns,
         enum_choices=C.enum_choice_docs(cfg, doc_blocks),
         csym=csym,
+        readback_vars=class_state_vars(cfg, obj),
     ).split("\n")
     # A generated object type is `Py_TPFLAGS_DEFAULT` — not `BASETYPE` — so it
     # cannot be subclassed at runtime; the stub says so with @final. (Composer
@@ -3397,31 +3411,29 @@ def view_doc_blocks(
 
 
 def class_state_vars(cfg: dict, comp: str) -> list:
-    """The state fields the class docstring of *comp* may speak of.
+    """The state fields the class Examples of *comp* may read back.
 
     *comp* is a component, or the synthetic id `view_overlay` renders a view
-    as. The class block of an object built from ``init_params`` uses state
-    only in its Examples, reading each field back at its declared default.
-    For a view with its own ``init_params`` that is not jm's to say: its
-    constructor is a C function jm never writes the body of, building the
-    parent's state from other arguments. So it names no state, on either
-    face -- the binding (`_object._make_view_ctx`) asks here too (gh-2928).
+    as. An Examples line such as ``obj.get_gain()`` claims what the field
+    holds after construction, which jm knows only where jm writes the
+    constructor. A view's is a C function jm scaffolds as ``return NULL``
+    and the author writes, whether the view takes its parent's arguments or
+    its own ``init_params`` (gh-2928, gh-2959). So a view reads nothing
+    back, and demonstrates no ``reset()`` either, on either face -- the
+    binding (`_object._make_view_ctx`) asks here too.
 
-    This is the class docstring's list only. The members, their signatures
-    and the accessors come from the struct the view shares, through
-    ``C.state_vars``.
+    This is the Examples' list only. The ``Parameters`` block, the members
+    and the accessors come from ``C.state_vars``.
 
     >>> cfg = {"rc": {"state": [{"name": "g", "type": "double"}]}}
+    >>> len(class_state_vars(cfg, "rc"))
+    1
     >>> view = {"class_name": "MRC", "create_fn": "rc_m"}
     >>> synth, over = view_overlay(cfg, "rc", view)
-    >>> len(class_state_vars(over, synth))
-    1
-    >>> own = {**view, "init_params": [{"name": "k", "type": "int"}]}
-    >>> synth, over = view_overlay(cfg, "rc", own)
     >>> class_state_vars(over, synth), len(C.state_vars(over, synth))
     ([], 1)
     """
-    if cfg.get(comp, {}).get("_own_ctor"):
+    if cfg.get(comp, {}).get("_view"):
         return []
     return C.state_vars(cfg, comp)
 
@@ -3451,16 +3463,16 @@ def view_overlay(cfg: dict, obj: str, view: dict) -> "tuple[str, dict]":
     synth = f"{obj}__view_{view['class_name'].lower()}"
     overlay = dict(cfg.get(obj, {}))
     overlay["class_name"] = view["class_name"]
+    # gh-2959: its constructor is the author's (`class_state_vars`).
+    overlay["_view"] = True
     if view.get("init_params"):
         # The view's constructor takes its own params: it shares the
         # parent's state struct but builds it differently. `_obj_stub` takes
         # `__init__` from `init_params` whenever there are any, so `state`
         # stays: the binding reads the parent's for the accessors and the
         # per-call overrides, and dropping it here left both out of the stub
-        # (gh-2928). Only the class Examples must not read it
-        # (`class_state_vars`).
+        # (gh-2928).
         overlay["init_params"] = view["init_params"]
-        overlay["_own_ctor"] = True
     # gh-504: the view's surface = parent minus excludes, with the
     # view's OWN members merged over by name (override) or appended
     # (add) — same merge as _make_view_ctx, so the .pyi matches the C.

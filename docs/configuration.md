@@ -2266,6 +2266,10 @@ are a module-object feature, so the object must belong to a `[module.<name>]`.
 A view's class may live in another object module (`module`, gh-2516): that
 module registers, stubs and re-exports it, and links the object's core.
 
+A view's constructor is yours to write, so jm does not know what a field holds
+after it. The view's class Examples show how to build it and read no state
+back (gh-2959); write an `@code` block on `create_fn` to show more.
+
 | Key                                    | Type             | Notes                                                                                                                                                                                                            |
 | -------------------------------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `class_name`                           | string           | Python class name for the view. Required; unique across every class the view's module exposes, and among the object's views.                                                                                     |
