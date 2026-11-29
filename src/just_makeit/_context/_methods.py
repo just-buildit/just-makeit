@@ -5232,20 +5232,22 @@ def make_methods_ctx(
                     # kernel filling `x_len` wrote past it. Else the first
                     # integer param, so ``foo(n: int) -> ndarray`` (n
                     # samples requested) allocates n (gh-65).
-                    _sizing = (
-                        [{"name": "x", "type": arg_type}]
-                        if has_arg and arg_type.endswith("[]")
-                        else []
-                    ) + list(params)
-                    # With neither, still an empty output: refusing the row
-                    # would stop `apply` on projects that declare one -- the
-                    # frozen `stale_project` example's `shape` among them --
-                    # so that call is left open in gh-2109.
-                    raw_len = (
-                        _outbuf.length(
-                            _sizing, out_type=out_type, count_fallback=True
-                        )
-                        or "0"
+                    _sizing = _outbuf.method_sizing(
+                        arg_type if has_arg else "", params
+                    )
+                    # gh-2109: with neither, the binding allocated ZERO
+                    # elements. Refused here, where `apply`'s replay and
+                    # `status` render it, as `jm method` refuses it first.
+                    _why_len = _outbuf.length_why_not(
+                        f"method '{component}.{name}'",
+                        _sizing,
+                        out_type=out_type,
+                        method=True,
+                    )
+                    if _why_len:
+                        raise Refusal(_why_len)
+                    raw_len = _outbuf.length(
+                        _sizing, out_type=out_type, count_fallback=True
                     )
                     if out_divisor > 1:
                         len_expr = f"({raw_len} / {out_divisor})"

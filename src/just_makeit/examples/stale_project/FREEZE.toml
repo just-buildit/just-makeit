@@ -26,3 +26,21 @@ commands = [
     "just-makeit property fir scale --module dsp --type float --field --writable",
     "just-makeit function energy --module dsp --return-type double --param n:int --out-param y:float[]",
 ]
+
+# gh-2109: the SECOND frozen project, beside `tree/` as the note above says.
+# jm now refuses `tree/`'s `fir.shape` -- a fixed out_type sized by nothing
+# the call carries, which the binding allocated ZERO elements for -- so
+# `tree/` no longer applies, on purpose: it is now the gate for that
+# refusal. `tree2/` is the same project, made the same way by the same
+# released jm, without that one row; the upgrade walk runs on it.
+[tree2]
+jm_version = "0.33.14"
+frozen_on = "2026-11-28"
+commands = [
+    "just-makeit new stale --object gain --state level:float:1.0 --arg-type float --return-type float",
+    "just-makeit module dsp",
+    "just-makeit object fir --module dsp --state scale:float:1.0 --arg-type float --return-type float",
+    "just-makeit method fir decimate --module dsp --arg-type float --return-type float --variable-output --max-out 4096",
+    "just-makeit property fir scale --module dsp --type float --field --writable",
+    "just-makeit function energy --module dsp --return-type double --param n:int --out-param y:float[]",
+]

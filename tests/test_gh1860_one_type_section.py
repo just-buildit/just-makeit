@@ -38,7 +38,10 @@ from just_makeit import _render as R
 SRC = Path(R.__file__).parent
 SECTION = SRC / "templates" / "c" / "src" / "component_type.c"
 #: Generated output frozen on purpose (gh-1860's docstring says why).
-FROZEN = SRC / "examples" / "stale_project" / "tree"
+FROZEN = (
+    SRC / "examples" / "stale_project" / "tree",
+    SRC / "examples" / "stale_project" / "tree2",  # gh-2109: both freezes
+)
 #: Shared slot-bearing lines that make a copy. Two, so a template that
 #: merely reuses one bare slot line (``<<enum_tables>>``) is not one.
 SHARED = 2
@@ -69,7 +72,7 @@ def test_no_second_copy_of_the_type_section():
     for path in sorted(SRC.rglob("*")):
         if not path.is_file() or path == SECTION:
             continue
-        if FROZEN in path.parents or "__pycache__" in path.parts:
+        if set(FROZEN) & set(path.parents) or "__pycache__" in path.parts:
             continue
         try:
             text = path.read_text(encoding="utf-8")

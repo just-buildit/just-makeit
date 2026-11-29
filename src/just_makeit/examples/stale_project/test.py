@@ -19,7 +19,12 @@ Two jobs, one run (gh-1443):
 
       JM_UPDATE_STALE_GOLDEN=1 make test-examples EXAMPLES_K=stale_project
 
-**The tree is never refreshed.** A stray ``apply`` or a formatter sweep over
+**Two frozen trees (gh-2109).** ``tree/`` declares ``fir.shape``, a fixed
+out_type sized by nothing, which jm now refuses; it is that refusal's gate.
+``tree2/`` is the same project without the row, frozen the same way, and the
+upgrade below runs on it.
+
+**The trees are never refreshed.** A stray ``apply`` or a formatter sweep over
 it would make every report go quiet and this pass forever after, so the run
 first proves the tree is still the one that was frozen: its manifest still
 carries the frozen ``jm_version`` and every file still hashes to
@@ -45,7 +50,12 @@ from just_makeit import _textio
 from just_makeit._example import run_jm
 
 HERE = Path(__file__).parent
+#: The first freeze. It carries `fir.shape`, a fixed out_type sized by
+#: nothing, which jm refuses since gh-2109: this tree is that refusal's gate.
 TREE = HERE / "tree"
+#: The second freeze (gh-2109): the same project without that row. The
+#: upgrade walk runs on it.
+TREE2 = HERE / "tree2"
 GOLDEN = HERE / "upgrade.golden"
 UPDATE = os.environ.get("JM_UPDATE_STALE_GOLDEN") == "1"
 
@@ -81,31 +91,37 @@ else:
 """
 
 
-def _frozen() -> str:
-    """The version the tree was frozen at, after proving it still is."""
+def _frozen(tree: Path) -> str:
+    """The version *tree* was frozen at, after proving it still is.
+
+    Each tree's record is its own: ``FREEZE.toml``'s top level for
+    ``tree/``, its ``[tree2]`` table for ``tree2/``, and ``<tree>.sha256``.
+    """
     from just_makeit import _config as C
 
     freeze = C.tomllib.loads(
         (HERE / "FREEZE.toml").read_text(encoding="utf-8")
     )
+    if tree.name != "tree":
+        freeze = freeze[tree.name]
     manifest = C.tomllib.loads(
-        (TREE / "just-makeit.toml").read_text(encoding="utf-8")
+        (tree / "just-makeit.toml").read_text(encoding="utf-8")
     )
     assert manifest["project"]["jm_version"] == freeze["jm_version"], (
-        "stale_project/tree was re-stamped -- an `apply` ran over it. Restore "
-        "it with `git checkout`; it is never regenerated."
+        f"stale_project/{tree.name} was re-stamped -- an `apply` ran over "
+        "it. Restore it with `git checkout`; it is never regenerated."
     )
     recorded = {}
     for line in (
-        (HERE / "tree.sha256").read_text(encoding="utf-8").splitlines()
+        (HERE / f"{tree.name}.sha256").read_text(encoding="utf-8").splitlines()
     ):
         digest, rel = line.split(maxsplit=1)
         recorded[rel[2:] if rel.startswith("./") else rel] = digest
     actual = {
-        p.relative_to(TREE).as_posix(): hashlib.sha256(
+        p.relative_to(tree).as_posix(): hashlib.sha256(
             p.read_bytes()
         ).hexdigest()
-        for p in TREE.rglob("*")
+        for p in tree.rglob("*")
         if p.is_file() and "__pycache__" not in p.parts
     }
     changed = sorted(
@@ -114,8 +130,8 @@ def _frozen() -> str:
         if recorded.get(rel) != actual.get(rel)
     )
     assert not changed, (
-        f"stale_project/tree changed: {changed}. A formatter or a sweep "
-        "reached it; restore it with `git checkout`."
+        f"stale_project/{tree.name} changed: {changed}. A formatter or a "
+        "sweep reached it; restore it with `git checkout`."
     )
     return freeze["jm_version"]
 
@@ -207,12 +223,40 @@ def _set_object_key(path: Path, table: str, line: str) -> None:
     )
 
 
+def _the_unsized_output_is_refused(root: Path) -> None:
+    """gh-2109: the first freeze declares `fir.shape`, a fixed out_type
+    sized by nothing the call carries, which the binding allocated ZERO
+    elements for. jm refuses it now -- `apply`, and `status` through its
+    replay -- naming the row and the remedy, and writes nothing."""
+    _frozen(TREE)
+    proj = root / "refused" / "stale"
+    shutil.copytree(TREE, proj)
+
+    def tree() -> "dict[str, bytes]":
+        return {
+            p.relative_to(proj).as_posix(): p.read_bytes()
+            for p in proj.rglob("*")
+            if p.is_file()
+        }
+
+    before = tree()
+    for verb in ("apply", "status"):
+        out = run_jm(proj, verb, expect=1)
+        assert "method 'fir.shape' returns a fresh out_type" in out, out
+        assert "--param n:size_t" in out, out
+        assert tree() == before, f"a refused `jm {verb}` wrote"
+    # Gone once proven: every project left under *root* is held to the
+    # downstream gates after the run, and this one exists to be refused.
+    shutil.rmtree(proj.parent)
+
+
 def run(root: Path) -> None:
-    frozen = _frozen()
+    _the_unsized_output_is_refused(root)
+    frozen = _frozen(TREE2)
 
     # ── 1. A project an old jm generated ──────────────────────────────────
     proj = root / "stale"
-    shutil.copytree(TREE, proj)
+    shutil.copytree(TREE2, proj)
     log = _Log(proj)
 
     # ── 2. What is behind: read before you write ─────────────────────────

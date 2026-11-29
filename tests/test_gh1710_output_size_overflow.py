@@ -424,9 +424,10 @@ def test_a_fragment_without_the_guard_is_told_what_it_lacks(tmp_path):
         cwd=proj,
     )
     assert r.returncode == 0, r.stderr
-    # stale_project's `Fir.shape`: an out_type method sized from its own
-    # argument, whose ONLY raise is the size guard -- so the guard is all
-    # that can put a raise on its result-shape axis.
+    # stale_project's `Fir.shape`: an out_type method whose ONLY raise is
+    # the size guard -- so the guard is all that can put a raise on its
+    # result-shape axis. Sized by an integer param (gh-2109: the frozen
+    # row, sized by nothing, is refused now).
     r = run_cli(
         "method",
         "r",
@@ -435,6 +436,8 @@ def test_a_fragment_without_the_guard_is_told_what_it_lacks(tmp_path):
         "m",
         "--arg-type",
         "float",
+        "--param",
+        "n:size_t",
         "--return-type",
         "float _Complex",
         "--out-type",

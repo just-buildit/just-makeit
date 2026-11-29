@@ -189,7 +189,7 @@ FROZEN = (
     / "just_makeit"
     / "examples"
     / "stale_project"
-    / "tree"
+    / "tree2"  # gh-2109: the freeze that still applies
 )
 
 
