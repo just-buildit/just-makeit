@@ -331,6 +331,16 @@ EXAMPLES = {
 ODD_KEY = 'a.b "c"'
 
 
+def _rows(cfg: dict) -> dict:
+    """*cfg* without jm's enum record (gh-2941), which `save` derives from
+    the ``[[enum]]`` rows and updates *cfg* with: no row holds it, and a
+    migration, which cuts the manifest rather than saving it, adds none."""
+    cfg = copy.deepcopy(cfg)
+    project = cfg.get("project") or {}
+    project.pop(C.APPLIED_ENUMS, None)
+    return cfg
+
+
 def _heredoc(kind: str, cfg: dict, key: str, value: object) -> dict:
     """*cfg* as a heredoc reads back: gh-192's one trailing newline on an
     object's C body. The one difference `_dump` makes on purpose, read from
@@ -484,7 +494,7 @@ def test_load_dump_load_in_both_layouts(
             central = tmp_path / f"central{n}"
             central.mkdir()
             C.save(central, before)
-            if C.load(central) != want:
+            if _rows(C.load(central)) != _rows(want):
                 bad.append(f"central: {key} = <{label}>")
             _migrate.run(src)
             assert (
@@ -495,12 +505,12 @@ def test_load_dump_load_in_both_layouts(
             # gh-2437: migrating CUTS the manifest, so it changes no value
             # -- not even `_dump`'s heredoc newline. The fragment layout's
             # `_dump` is a new fragment's writer: drop them and save.
-            if C.load(src) != before:
+            if _rows(C.load(src)) != _rows(before):
                 bad.append(f"migrated: {key} = <{label}>")
             for frag in [*src.glob("objects/*.toml"), *src.glob("modules/*")]:
                 frag.unlink()
             C.save(src, before)
-            if C.load(src) != want:
+            if _rows(C.load(src)) != _rows(want):
                 bad.append(f"fragments: {key} = <{label}>")
         if not loaded:
             untested.append(key)

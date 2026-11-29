@@ -96,6 +96,7 @@ WRITERS = {
     "_capsule.py:materialize": _SCRATCH,
     "_ci.py:run": "guarded",
     "_composer.py:materialize": _SCRATCH,
+    "_config.py:_drop_empty_table": _MANIFEST,
     "_config.py:_set_table_key": _MANIFEST,
     "_config.py:_write_doc": _MANIFEST,
     "_config.py:stamp_jm_version": _MANIFEST,
