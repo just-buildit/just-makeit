@@ -3436,43 +3436,10 @@ def _refresh_family_invocation(path: Path, family: "C.CoreFamily") -> bool:
 
     Returns True when the file was written.
     """
-    from ._docsync import _code_mask
-
     text = path.read_text(encoding="utf-8")
-    mask = _code_mask(text)
-    spans = []
-    for m in re.finditer(
-        rf"^[ \t]*({re.escape(family.macro)})\s*\(", mask, re.MULTILINE
-    ):
-        depth, i = 0, m.end() - 1
-        while i < len(mask):
-            depth += {"(": 1, ")": -1}.get(mask[i], 0)
-            if depth == 0:
-                break
-            i += 1
-        if depth:
-            # Unclosed: replacing "to the close" would take the rest of the
-            # file with it.
-            _report.warn(
-                f"{path.name}: the {family.macro}( invocation never closes;"
-                " jm leaves the header alone until it does.",
-                # gh-1922: no `status` row, so not marked as one; one is
-                # filed as gh-2942.
-                gates=False,
-            )
-            return False
-        end = i + 1
-        while end < len(mask) and mask[end] in " \t;":
-            end += 1
-        spans.append((m.start(1), end))
-    if len(spans) > 1:
-        _report.warn(
-            f"{path.name} invokes {family.macro} {len(spans)} times; jm keeps"
-            " exactly one in sync with the manifest's core_args and cannot"
-            " tell which is meant. Remove the others.",
-            # As above (gh-2942).
-            gates=False,
-        )
+    spans, problem = _family_invocations(text, family)
+    if problem:
+        _report.warn(f"{path.name}{problem}", gates=True)
         return False
     if spans:
         start, end = spans[0]
@@ -3486,6 +3453,72 @@ def _refresh_family_invocation(path: Path, family: "C.CoreFamily") -> bool:
         new = text[:cut] + family.invocation + "\n\n" + text[cut:]
     _textio.write_text(path, new)
     return True
+
+
+def _family_invocations(
+    text: str, family: "C.CoreFamily"
+) -> "tuple[list[tuple[int, int]], str]":
+    """``(spans, problem)``: each real invocation of ``family.macro`` in
+    *text*, start to end, and what keeps jm from syncing it, or ``""``.
+
+    Read on `_docsync`'s code mask, so an ``@code`` example is never one.
+    Two problems, each a header that does not compile and each named by
+    `apply`'s warning and by `status` (gh-2942): an invocation that never
+    closes -- replacing "to the close" would take the rest of the file --
+    and more than one, of which jm cannot tell which is meant. *problem*
+    reads after the header's name.
+    """
+    from ._docsync import _code_mask
+
+    mask = _code_mask(text)
+    spans: "list[tuple[int, int]]" = []
+    for m in re.finditer(
+        rf"^[ \t]*({re.escape(family.macro)})\s*\(", mask, re.MULTILINE
+    ):
+        depth, i = 0, m.end() - 1
+        while i < len(mask):
+            depth += {"(": 1, ")": -1}.get(mask[i], 0)
+            if depth == 0:
+                break
+            i += 1
+        if depth:
+            return spans, (
+                f": the {family.macro}( invocation never closes;"
+                " jm leaves the header alone until it does."
+            )
+        end = i + 1
+        while end < len(mask) and mask[end] in " \t;":
+            end += 1
+        spans.append((m.start(1), end))
+    if len(spans) > 1:
+        return spans, (
+            f" invokes {family.macro} {len(spans)} times; jm keeps exactly"
+            " one in sync with the manifest's core_args and cannot tell"
+            " which is meant. Remove the others."
+        )
+    return spans, ""
+
+
+def family_invocation_problems(
+    root: Path, cfg: dict
+) -> "list[tuple[str, str]]":
+    """``(header, problem)`` for each family member's header whose
+    invocation jm cannot keep in sync (gh-2942): unclosed, or doubled.
+
+    The question `_refresh_family_invocation` answers before it writes,
+    asked of the tree as it stands, so `status` reports what `apply` warns
+    about. Each is a header that does not compile.
+    """
+    out = []
+    for comp in C.components(cfg):
+        fam = C.core_family(cfg, comp)
+        path = INC.core_h(root, comp, cfg)
+        if fam is None or not path.is_file():
+            continue
+        _, problem = _family_invocations(path.read_text(encoding="utf-8"), fam)
+        if problem:
+            out.append((INC.core_rel(comp, cfg), problem))
+    return out
 
 
 def missing_family_headers(root: Path, cfg: dict) -> "list[tuple[str, str]]":
@@ -4386,6 +4419,81 @@ def _serializable_triplet(cfg: dict, comp: str) -> frozenset:
     )
 
 
+def _undefined(
+    root: Path, ref_root: Path, cfg: dict
+) -> "list[tuple[str, list[str], list[str]]]":
+    """``(component, missing, extra_sources)`` for each component whose
+    ``_core.c`` lacks a definition the reference render in *ref_root* has
+    and no source the component owns defines (gh-1294).
+
+    *extra_sources* is what its OBJECT library also compiles: when it is
+    not empty, the body may live where jm cannot read, so jm does not
+    append one -- and the tree does not link until the author writes it.
+    One answer for `apply`, which splices or warns, and `status`, which
+    reports the warned ones (gh-2942).
+    """
+    out = []
+    mods = C.modules(cfg)
+    module_owned = {o for m in mods for o in C.module_objects(cfg, m)}
+    comps = [c for c in C.components(cfg) if c not in module_owned]
+    comps += [o for m in mods for o in C.module_objects(cfg, m)]
+    for comp in comps:
+        real_dir = INC.src_path(root, comp, cfg)
+        core_c = real_dir / f"{comp}_core.c"
+        temp_c = INC.src_path(ref_root, comp, cfg) / f"{comp}_core.c"
+        if not core_c.exists() or not temp_c.exists():
+            continue
+        missing = [
+            n
+            for n in missing_core_definitions(
+                temp_c.read_text(encoding="utf-8"),
+                core_c.read_text(encoding="utf-8"),
+                component_core_sources(root, comp),
+            )
+            if n not in _serializable_triplet(cfg, comp)
+        ]
+        if not missing:
+            continue
+        cmake = real_dir / "CMakeLists.txt"
+        extra = (
+            _object_core_extra_sources(cmake.read_text(encoding="utf-8"), comp)
+            if cmake.exists()
+            else []
+        )
+        out.append((comp, missing, extra))
+    return out
+
+
+def undefined_beside_extra_sources(
+    root: Path, ref_root: Path, cfg: dict
+) -> "list[tuple[str, list[str], list[str]]]":
+    """``(core_c, missing, extra_sources)`` for each core whose missing
+    definitions jm will not append because its library also compiles
+    sources jm cannot read (gh-2942): a tree that does not link, which
+    `apply` warns about and `status` reports."""
+    return [
+        (INC.src_rel(comp, f"{comp}_core.c", cfg), missing, extra)
+        for comp, missing, extra in _undefined(root, ref_root, cfg)
+        if extra
+    ]
+
+
+def undefined_message(
+    cfg: dict, comp: str, missing: "list[str]", extra: "list[str]"
+) -> str:
+    """`apply`'s warning for :func:`undefined_beside_extra_sources`."""
+    return (
+        f"{INC.src_rel(comp, f'{comp}_core.c', cfg)} does not define "
+        f"{', '.join(f'{n}()' for n in missing)}, which the manifest "
+        "declares and the binding calls — the extension will not "
+        f"link. {comp}_core also compiles "
+        f"{', '.join(extra)}, so the body may live somewhere jm "
+        "cannot enumerate and appending it could define the symbol "
+        "twice -- write it yourself, or say where by putting it in "
+        f"{INC.src_dir(comp, cfg)}/."
+    )
+
+
 def _splice_missing_core_definitions(
     root: Path, temp_root: Path, cfg: dict
 ) -> list:
@@ -4425,49 +4533,16 @@ def _splice_missing_core_definitions(
     from ._object import _extract_c_function_bodies
 
     changed: list = []
-    mods = C.modules(cfg)
-    module_owned = {o for m in mods for o in C.module_objects(cfg, m)}
-    comps = [c for c in C.components(cfg) if c not in module_owned]
-    comps += [o for m in mods for o in C.module_objects(cfg, m)]
-
-    for comp in comps:
+    for comp, missing, _extra in _undefined(root, temp_root, cfg):
         real_dir = INC.src_path(root, comp, cfg)
         core_c = real_dir / f"{comp}_core.c"
-        temp_c = INC.src_path(temp_root, comp, cfg) / f"{comp}_core.c"
-        if not core_c.exists() or not temp_c.exists():
-            continue
-        temp_text = temp_c.read_text(encoding="utf-8")
+        temp_text = (
+            INC.src_path(temp_root, comp, cfg) / f"{comp}_core.c"
+        ).read_text(encoding="utf-8")
         ref = _extract_c_function_bodies(temp_text, require_static=False)
-        missing = [
-            n
-            for n in missing_core_definitions(
-                temp_text,
-                core_c.read_text(encoding="utf-8"),
-                component_core_sources(root, comp),
-            )
-            if n not in _serializable_triplet(cfg, comp)
-        ]
-        if not missing:
-            continue
-        cmake = real_dir / "CMakeLists.txt"
-        _extra = (
-            _object_core_extra_sources(cmake.read_text(encoding="utf-8"), comp)
-            if cmake.exists()
-            else []
-        )
         if _extra:
             _report.warn(
-                f"{INC.src_rel(comp, f'{comp}_core.c', cfg)} does not define "
-                f"{', '.join(f'{n}()' for n in missing)}, which the manifest "
-                "declares and the binding calls — the extension will not "
-                f"link. {comp}_core also compiles "
-                f"{', '.join(_extra)}, so the body may live somewhere jm "
-                "cannot enumerate and appending it could define the symbol "
-                "twice -- write it yourself, or say where by putting it in "
-                f"{INC.src_dir(comp, cfg)}/.",
-                # gh-1922: the build fails on it; no `status` row does
-                # yet (gh-2942).
-                gates=False,
+                undefined_message(cfg, comp, missing, _extra), gates=True
             )
             continue
         # With its `/* <<IMPLEMENT: … >> */` marker, which is load-bearing

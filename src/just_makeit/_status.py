@@ -844,6 +844,17 @@ def run(
             (p, a, _is_allowed(p, allow_patterns))
             for (p, a) in _createonly.missing_anchors(snap, replay_root)
         ]
+        # gh-2942: two trees `apply` warns about, gating, and leaves as
+        # they are -- so `status` must say so too, or `--check` passes a
+        # tree that does not build. A declared function no source defines,
+        # beside extra core sources jm cannot read (so it does not append
+        # one); and a family header whose invocation never closes or is
+        # written twice (so it does not sync it). Asked of the project as
+        # read, against the replay's render, by the functions `apply` asks.
+        undefined_entries = _apply.undefined_beside_extra_sources(
+            snap, replay_root, cfg
+        )
+        family_entries = _apply.family_invocation_problems(snap, cfg)
         # gh-1626: the cores `apply` leaves unwired, asked of the scratch
         # copy it has just run on -- so the UNWIRED advice below is decided
         # by what apply DID, not by a second account of what it does. A
@@ -1345,6 +1356,10 @@ def run(
         # Suppressible by name, for a project that wires its own targets and
         # means to.
         "UNANCHORED": sum(1 for e in unanchored_entries if not e[2]),
+        # gh-2942: each a tree that does not build, so never suppressed --
+        # as UNPARSEABLE is not.
+        "UNDEFINED": len(undefined_entries),
+        "FAMILY": len(family_entries),
         # gh-984: gates, on gh-975's rule — the reader can do something about
         # it. A component in no library is a write that did not happen, and
         # `jm apply` puts the line back; that is the difference from the
@@ -1651,6 +1666,16 @@ def run(
                     "unanchored": [
                         {"path": p, "anchor": a, "allowed": al}
                         for (p, a, al) in unanchored_entries
+                    ],
+                    # gh-2942: a missing definition beside extra core
+                    # sources, and a family invocation jm cannot sync.
+                    "undefined": [
+                        {"path": p, "symbols": m, "extra_sources": x}
+                        for (p, m, x) in undefined_entries
+                    ],
+                    "family": [
+                        {"path": p, "problem": pr.lstrip(": ")}
+                        for (p, pr) in family_entries
                     ],
                     # gh-984: a component whose `_core` is folded into no
                     # combined C library, so its public header ships and its
@@ -2214,6 +2239,39 @@ def run(
     # gh-975: printed on both paths for OUTDATED's reason, and counted for the
     # opposite one — this is a write that did not happen, not an opinion about
     # a file that works.
+    # gh-2942: what `apply` warned about and left, each a tree that does
+    # not build.
+    if undefined_entries:
+        print(
+            f"UNDEFINED ({len(undefined_entries)}) — declared and called, "
+            "defined nowhere jm can read:"
+        )
+        for p, missing, extra in undefined_entries:
+            print(f"  ! {p}: {', '.join(f'{n}()' for n in missing)}")
+            print(f"      its core also compiles {', '.join(extra)}")
+        print(
+            "  The binding calls each, so the extension does not link. jm"
+            " does not append\n"
+            "  a body while the library compiles sources it cannot read --"
+            " one may define\n"
+            "  it, and a second definition is worse. Write it yourself, or"
+            " put the source\n"
+            "  that defines it in the component's directory."
+        )
+        print()
+    if family_entries:
+        print(
+            f"FAMILY ({len(family_entries)}) — a family invocation jm cannot"
+            " keep in sync:"
+        )
+        for p, problem in family_entries:
+            print(f"  ! {p}{problem}")
+        print(
+            "  The header does not compile as it stands, and `apply` leaves"
+            " it alone until\n"
+            "  exactly one closed invocation is there."
+        )
+        print()
     if unanchored_entries:
         print(
             f"UNANCHORED ({len(unanchored_entries)}) — jm cannot write into "
