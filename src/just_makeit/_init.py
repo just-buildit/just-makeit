@@ -2205,6 +2205,8 @@ def run(
         ),
         csym=ctx["csym"],
         readback_vars=[] if _authors_create else vars_ or [],
+        ctor_names=ctx["ctor_names"],
+        array_args=array_args,
     )
 
     if create_impl_body is not None:

@@ -847,6 +847,7 @@ class TestInitParamDocs:
                 brief=blk.brief,
                 create_blk=blk,
                 readback_vars=[],
+                ctor_names=["sf", "ny", "zz"],
             )
         )
         assert "Chips per segment (>= 1)." in doc  # @param
@@ -868,6 +869,7 @@ class TestInitParamDocs:
                 "",
                 create_blk=None,
                 readback_vars=[],
+                ctor_names=["sf"],
             )
         )
         assert "sf constructor parameter." in doc
@@ -894,7 +896,14 @@ class TestInitParamDocs:
         ]
         doc = "\n".join(
             _build_class_docstring(
-                "Thing", [], True, ip, "", "", readback_vars=[]
+                "Thing",
+                [],
+                True,
+                ip,
+                "",
+                "",
+                readback_vars=[],
+                ctor_names=["bank"],
             )
         )
         assert "bank : NDArray[np.float64] or None" in doc
@@ -921,7 +930,14 @@ class TestInitParamDocs:
         ]
         doc = "\n".join(
             _build_class_docstring(
-                "Thing", [], True, ip, "", "", readback_vars=[]
+                "Thing",
+                [],
+                True,
+                ip,
+                "",
+                "",
+                readback_vars=[],
+                ctor_names=["rate"],
             )
         )
         assert "rate : float, default 1.0" in doc

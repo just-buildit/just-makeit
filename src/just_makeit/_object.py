@@ -2350,6 +2350,8 @@ def _make_view_ctx(
         enum_choices=_cls_enums,
         csym=ctx["csym"],
         readback_vars=S.class_state_vars(_vcfg, _vsynth),
+        ctor_names=ctx["ctor_names"],
+        array_args=C.array_args(cfg, obj),
     )
     ctx["tp_doc_authored"] = S.class_doc_authored(
         *_doc_args, custom_reset=_reset, **_doc_kw
@@ -2588,6 +2590,8 @@ def build_component_ctxs(
             enum_choices=_cls_enums,
             csym=ctx["csym"],
             readback_vars=S.class_state_vars(cfg, obj),
+            ctor_names=ctx["ctor_names"],
+            array_args=C.array_args(cfg, obj),
         )
         # gh-2401: the one predicate (`_stubs.class_doc_authored`), which
         # `_docsync` reads back from this slot rather than asking again.
