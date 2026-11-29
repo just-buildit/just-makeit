@@ -900,65 +900,236 @@ def _inject_decls_into_core_h(
     return True
 
 
-def _dep_header_includes(root: Path, deps: "list[str]") -> "list[str]":
-    """``#include "<dep>/<dep>_core.h"`` for each dep whose header exists.
+#: The tag on an ``#include`` jm wrote for a ``depends_on`` entry (gh-2954).
+#: It is how jm knows which line is its own, so it can take that line back
+#: when the entry goes ``test_only`` or is removed, and leave the author's.
+DEP_MARK = "jm:depends_on"
 
-    A ``depends_on`` entry may name a component (``lfsr`` → ``lfsr/lfsr_core.h``,
-    which exists) or a bare OBJECT-library link target (``lfsr_core`` →
-    ``lfsr_core/lfsr_core_core.h``, which does **not** exist). Only emit an
-    include that actually resolves, so a link-only dependency never injects a
-    broken ``#include`` (gh-170 follow-up). *root* is the project root.
+# One include line: its delimiters, the path, and whatever follows it.
+_INCLUDE_LINE_RE = re.compile(
+    r"^[ \t]*(?P<hash>#)[ \t]*include[ \t]*"
+    r'(?P<open>["<])(?P<path>[^">\n]+)(?P<close>[">])'
+    r"(?P<tail>[^\n]*)(?:\n|\Z)",
+    re.MULTILINE,
+)
+# The tag, and the dependency it names.
+_DEP_TAG = rf"/\*[ \t]*{DEP_MARK}[ \t]+([\w.-]+)[ \t]*\*/"
+# What follows the path on a line exactly as jm writes it.
+_DEP_TAIL_RE = re.compile(rf"[ \t]*{_DEP_TAG}[ \t]*")
+
+
+def _dep_stem(name: str) -> str:
+    """A dependency's name without ``_core``: ``lo_core`` and ``lo`` are one
+    library (gh-130)."""
+    return name[:-5] if name.endswith("_core") else name
+
+
+def _include_lines(text: str) -> "list[tuple[re.Match, str, str]]":
+    """Every include of *text* that the compiler reads, as ``(match, path,
+    tail)``. One inside a comment is not an include."""
+    from ._docsync import _code_mask
+
+    mask = _code_mask(text)
+    return [
+        (m, m.group("path"), m.group("tail"))
+        for m in _INCLUDE_LINE_RE.finditer(text)
+        if mask[m.start("hash")] == "#"
+    ]
+
+
+def _names_its_header(m: "re.Match", dep: str, owner: "INC.Owner") -> bool:
+    """Whether the include *m* is spelled as jm spells *dep*'s header: in
+    quotes, and the path :func:`_incpath.core_include` gives under *owner*'s
+    layout (gh-2954).
+
+    That is the one function the writers spell it with, so it follows the
+    layout the project has now: flat, ``<pkg>/``, or nested under the
+    module's package. A move jm makes (`upgrade`, a layout change) respells
+    the line along with the header, tag and all. A line spelled any other
+    way is not one jm can prove it wrote.
     """
-    out: list[str] = []
-    for d in deps:
-        if INC.core_h(root, d).exists():
-            out.append(f'#include "{INC.core_include(d, root)}"')
+    quoted = (m.group("open"), m.group("close")) == ('"', '"')
+    return quoted and m.group("path") == INC.core_include(dep, owner)
+
+
+def _core_h_includes(
+    root: Path, entries: list, extra: "tuple | list" = ()
+) -> "list[tuple[str, str]]":
+    """``(path, line)`` for each ``#include`` jm writes into a ``_core.h``.
+
+    The one list for every writer: the two scaffold renders and the
+    reconcile `apply` and `view` run.
+
+    Parameters
+    ----------
+    root : Path
+        The project root.
+    entries : list
+        Raw ``depends_on`` entries. A ``test_only`` one gets no include
+        (`_config.shipped_deps`, gh-2954): the public header must not name
+        what the core does not link. One naming a bare OBJECT-library
+        target (``lo_core``, with no ``lo_core/lo_core_core.h``) is skipped,
+        so a link-only dependency never injects a broken include (gh-170).
+        Each line is tagged with :data:`DEP_MARK`.
+    extra : list, optional
+        Method and init params' ``header`` paths (gh-432), written as the
+        author spelled them and untagged; skipped when the file is absent
+        or a dependency's line already includes it.
+    """
+    out: "list[tuple[str, str]]" = []
+    for name in C.dep_names(C.shipped_deps(entries)):
+        if INC.core_h(root, name).exists():
+            inc = INC.core_include(name, root)
+            out.append((inc, f'#include "{inc}" /* {DEP_MARK} {name} */'))
+    for h in extra:
+        if INC.resolve(root, h).exists() and h not in dict(out):
+            out.append((h, f'#include "{h}"'))
     return out
+
+
+def _drop_dep_includes(
+    text: str,
+    entries: list,
+    extra: "tuple | list" = (),
+    *,
+    owner: "INC.Owner",
+) -> "tuple[str, list[str]]":
+    r"""*text* without the includes jm wrote for dependencies that no longer
+    ship, and the paths taken out (gh-2954).
+
+    Only a line exactly as jm writes it goes: in quotes, naming the header
+    of the dependency its tag names (:func:`_names_its_header`), with the tag
+    and nothing else. An untagged include is the author's, and so is a tagged
+    one they wrote more on, repointed or re-bracketed. One whose path a
+    param's ``header`` (*extra*) also names stays: it is still needed.
+
+    >>> o = {"project": {"name": "p", "schema": "8"}}
+    >>> h = ('#include "p/a/a_core.h" /* jm:depends_on a */\n'
+    ...      '#include "p/a/a_core.h"\n')
+    >>> _drop_dep_includes(h, [{"name": "a", "test_only": True}], owner=o)
+    ('#include "p/a/a_core.h"\n', ['p/a/a_core.h'])
+    >>> _drop_dep_includes(h, ["a_core"], owner=o)[1]
+    []
+    >>> for edited in ('"p/b/b.h"', "<p/a/a_core.h>"):
+    ...     line = f"#include {edited} /* jm:depends_on a */\n"
+    ...     print(_drop_dep_includes(line, [], owner=o)[1])
+    []
+    []
+    """
+    keep = {_dep_stem(n) for n in C.dep_names(C.shipped_deps(entries))}
+    gone: "list[str]" = []
+    for m, path, tail in reversed(_include_lines(text)):
+        tag = _DEP_TAIL_RE.fullmatch(tail)
+        if (
+            tag
+            and _names_its_header(m, tag.group(1), owner)
+            and _dep_stem(tag.group(1)) not in keep
+            and path not in extra
+        ):
+            text = text[: m.start()] + text[m.end() :]
+            gone.insert(0, path)
+    return text, gone
+
+
+def unlinked_includes(
+    root: Path, cfg: dict
+) -> "list[tuple[str, int, str, str]]":
+    """``(rel, line, dep, why)`` for each dependency include in a public
+    ``_core.h`` that jm will not take out and cannot vouch for (gh-2954).
+
+    An untagged include of a ``test_only`` dependency's header (what a jm
+    before gh-2954 wrote and what an author writes look the same), a tagged
+    line the author has added to for a dependency that does not ship, and a
+    tagged line that no longer names that dependency's header as jm spells
+    it. A line exactly as jm writes it is `apply`'s to remove, and `status`
+    reports that header as STALE.
+    """
+    found = []
+    for comp in C.object_order(cfg):
+        # gh-2116: a `no_generate` module's object keeps its header by hand.
+        if C.hand_written_module(cfg, comp) is not None:
+            continue
+        path = INC.core_h(root, comp, cfg)
+        if not path.is_file():
+            continue
+        shipped = {_dep_stem(n) for n in C.depends_on(cfg, comp)}
+        test_only = {
+            INC.core_include(n, cfg): n
+            for n in C.dep_names(C.depends_on_raw(cfg, comp))
+            if _dep_stem(n) not in shipped
+        }
+        extra = C.param_headers(cfg, comp)
+        text = path.read_text(encoding="utf-8")
+        for m, inc, tail in _include_lines(text):
+            if inc in extra:
+                continue
+            tag = re.search(_DEP_TAG, tail)
+            if tag:
+                dep = tag.group(1)
+                ours = _names_its_header(m, dep, cfg)
+                gone = _dep_stem(dep) not in shipped
+                if ours and (_DEP_TAIL_RE.fullmatch(tail) or not gone):
+                    continue
+            elif inc in test_only:
+                dep, ours, gone = test_only[inc], True, True
+            else:
+                continue
+            why = (
+                f"'{dep}' is test_only or no longer declared"
+                if ours and gone
+                else f"tagged '{dep}', but not the include jm writes for it"
+            )
+            line = text.count("\n", 0, m.start()) + 1
+            found.append((path.relative_to(root).as_posix(), line, dep, why))
+    return found
 
 
 def _inject_includes_into_core_h(
     path: Path,
     comp: str,
-    deps: "list[str]",
+    entries: list,
     extra: "tuple | list" = (),
     *,
     root: Path,
 ) -> bool:
-    """Add a ``#include "<dep>/<dep>_core.h"`` per *deps* entry, idempotently.
+    """Bring a ``_core.h``'s dependency includes up to the manifest.
 
-    gh-170: ``depends_on`` links a component against another's OBJECT lib, but
-    the dependent's header also *uses* the dependency's types (e.g. an opaque
-    ``lfsr_state_t *`` field), so it must include the dependency's header to
-    compile. Only deps whose header actually exists are injected (a bare link
-    target like ``lo_core`` is skipped — see :func:`_dep_header_includes`).
-    gh-432: *extra* carries verbatim header paths from method params'
-    ``header`` keys (a capsule param's foreign type, e.g.
-    ``telemetry/telemetry.h``) — injected the same way when the header file
-    exists under ``native/inc``.
-    The includes are placed after the last existing ``#include`` at the top of
-    the header; one already present is skipped. The sacred struct and inline
-    ``step()`` body are never touched. Returns True if changed."""
-    if not path.exists() or not (deps or extra):
+    gh-170: ``depends_on`` links a component against another's OBJECT lib,
+    but the dependent's header also *uses* the dependency's types (e.g. an
+    opaque ``lfsr_state_t *`` field), so it must include the dependency's
+    header to compile. *entries* is the raw ``depends_on`` list and *extra*
+    the params' ``header`` paths; what is written for them is
+    :func:`_core_h_includes`.
+
+    A missing include is placed after the last existing ``#include`` at the
+    top of the header; one already present, tagged or not, is left as it is.
+    gh-2954: an include jm tagged for a dependency that no longer ships is
+    removed (:func:`_drop_dep_includes`). The sacred struct and inline
+    ``step()`` body are never touched. Returns True if changed.
+    """
+    if not path.exists():
         return False
-    text = original = path.read_text(encoding="utf-8")
-    # *extra* is spelled as the author wrote it: relative to the -I directory.
-    wanted = _dep_header_includes(root, deps) + [
-        f'#include "{h}"' for h in extra if INC.resolve(root, h).exists()
+    original = path.read_text(encoding="utf-8")
+    text, gone = _drop_dep_includes(original, entries, extra, owner=root)
+    for inc in gone:
+        print(f"  note: removed jm's #include of '{inc}' from {path}")
+    missing = [
+        line
+        for inc, line in _core_h_includes(root, entries, extra)
+        if f'#include "{inc}"' not in text
     ]
-    missing = [inc for inc in wanted if inc not in text]
-    if not missing:
-        return False
-    block = "\n".join(missing)
-    incs = list(re.finditer(r"^#include\s+[\"<][^\n]*$", text, re.MULTILINE))
-    if incs:
-        pos = incs[-1].end()
-        text = text[:pos] + "\n" + block + text[pos:]
-    else:  # no includes yet — fall back to before the extern "C" / guard
-        anchor = "#ifdef __cplusplus"
-        if anchor in text:
-            text = text.replace(anchor, f"{block}\n\n{anchor}", 1)
-        else:
-            return False
+    if missing:
+        block = "\n".join(missing)
+        incs = list(
+            re.finditer(r"^#include\s+[\"<][^\n]*$", text, re.MULTILINE)
+        )
+        if incs:
+            pos = incs[-1].end()
+            text = text[:pos] + "\n" + block + text[pos:]
+        else:  # no includes yet: before the extern "C"
+            anchor = "#ifdef __cplusplus"
+            if anchor in text:
+                text = text.replace(anchor, f"{block}\n\n{anchor}", 1)
     if text == original:
         return False
     _textio.write_text(path, text)
@@ -1853,15 +2024,12 @@ def run(
     # gh-432: method params' `header` keys (a capsule param's foreign type)
     # are included the same way when the header exists.
     ctx["depends_includes"] = "".join(
-        "\n" + inc
-        for inc in _dep_header_includes(root, C.dep_names(depends_on))
-        + [
-            f'#include "{h}"'
-            for h in _param_headers_at_create(
-                cfg, ctx["component"], init_params
-            )
-            if INC.resolve(root, h).exists()
-        ]
+        "\n" + line
+        for _inc, line in _core_h_includes(
+            root,
+            depends_on,
+            _param_headers_at_create(cfg, ctx["component"], init_params),
+        )
     )
 
     # gh-994: a declared method may replace a built-in outright — a

@@ -3855,7 +3855,8 @@ def _sync_aggregates(
                 updated.append(root / rel)
         # gh-170: each module object's own _core.h gains its depends_on
         # includes (the per-object headers are otherwise sacred / never
-        # refreshed on apply).
+        # refreshed on apply), and loses jm's for one that no longer ships
+        # (gh-2954).
         from ._init import _inject_includes_into_core_h
 
         for obj in C.module_objects(cfg, mod):
@@ -3863,7 +3864,7 @@ def _sync_aggregates(
             if _inject_includes_into_core_h(
                 obj_h,
                 obj,
-                C.depends_on(cfg, obj),
+                C.depends_on_raw(cfg, obj),
                 extra=C.param_headers(cfg, obj),
                 root=root,
             ):
@@ -4284,13 +4285,14 @@ def _refresh_component_core_h(
         C.max_out_symbols(cfg, comp),
     )
     # gh-170: also inject `#include "<dep>/<dep>_core.h"` for each depends_on
-    # entry, so opaque fields of a dependency's types compile.
+    # entry, so opaque fields of a dependency's types compile; gh-2954: and
+    # take jm's back for one that no longer ships.
     from ._init import _inject_includes_into_core_h
 
     if _inject_includes_into_core_h(
         root / rel,
         comp,
-        C.depends_on(cfg, comp),
+        C.depends_on_raw(cfg, comp),
         extra=C.param_headers(cfg, comp),
         root=root,
     ):

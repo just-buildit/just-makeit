@@ -728,7 +728,11 @@ the dependent's `<comp>_core.h` — "if jm links it, it includes it":
 
 So an opaque field of a dependency's type — e.g. `demo_resamp_state_t *resamp;` —
 compiles with no manual `#include`. The include is generated for fresh objects
-and injected idempotently into existing headers on `jm apply`.
+and injected idempotently into existing headers on `jm apply`. A
+`test_only` entry gets none, and jm takes back the line it wrote when an entry
+goes `test_only` or is removed
+([`depends_on`](configuration.md#depends_on-link-and-include-a-dependency),
+gh-2954).
 
 ### Full example
 

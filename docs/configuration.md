@@ -498,6 +498,20 @@ depends_on = [
 ]
 ```
 
+The include follows the link (gh-2954). jm tags each line it writes:
+
+```c
+#include "demo/source/source_core.h" /* jm:depends_on source */
+```
+
+When the entry goes `test_only`, or is removed, `jm apply` takes that line out
+of the public `_core.h`. It removes only a line still reading exactly so,
+naming that dependency's header in quotes: an include you wrote stays, and so
+does a tagged one you added a note to, repointed or re-bracketed. A formatter may
+move or respace the line; the tag travels with it. `jm status` lists what it
+leaves behind as `UNLINKED INCLUDE`, which includes lines written before the
+tag existed. Delete those by hand if the header does not need them.
+
 ### `c_deps` — hand-written C support directories
 
 For a pure-C directory (object libraries, vendored code) that has **no** Python

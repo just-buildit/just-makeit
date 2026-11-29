@@ -6849,6 +6849,20 @@ def _dep_test_only(d) -> bool:
     return _truthy(d.get("test_only")) if isinstance(d, dict) else False
 
 
+def shipped_deps(entries) -> list:
+    """The raw ``depends_on`` entries the shipped artifact is built from.
+
+    Every entry not marked ``test_only`` (gh-537). The one answer to "does
+    this dependency ship", read by the core's PUBLIC link line, the
+    ``link = true`` libraries and the ``#include`` jm writes into the public
+    ``_core.h`` (gh-2954), so the three cannot disagree.
+
+    >>> shipped_deps(["a", {"name": "b", "test_only": True}])
+    ['a']
+    """
+    return [d for d in entries if not _dep_test_only(d)]
+
+
 def depends_on(cfg: dict, component: str) -> list[str]:
     """Return the transitive C OBJECT library deps for a component.
 
@@ -6865,11 +6879,7 @@ def depends_on(cfg: dict, component: str) -> list[str]:
     that build the *test/bench* link line take :func:`depends_on_raw` (or
     :func:`depends_test_cores`) instead, which keep them.
     """
-    return [
-        _dep_name(d)
-        for d in cfg.get(component, {}).get("depends_on", [])
-        if not _dep_test_only(d)
-    ]
+    return dep_names(shipped_deps(depends_on_raw(cfg, component)))
 
 
 def depends_on_raw(cfg: dict, component: str) -> list:
@@ -6897,11 +6907,11 @@ def dep_link_libs(entries) -> list[str]:
     ``.so`` (see gh-160), so the link must be direct on the consuming target.
     Names are normalised to the ``<name>_core`` OBJECT-lib target."""
     out: list[str] = []
-    for d in entries:
-        # gh-537: a test_only entry never reaches a shipped target, even if it
-        # also carries link = true — the two would be contradictory, and
-        # silently honouring `link` is how the dependency ends up in the .so.
-        if _dep_links(d) and not _dep_test_only(d):
+    # gh-537: a test_only entry never reaches a shipped target, even if it
+    # also carries link = true — the two would be contradictory, and
+    # silently honouring `link` is how the dependency ends up in the .so.
+    for d in shipped_deps(entries):
+        if _dep_links(d):
             name = _dep_name(d)
             out.append(name if name.endswith("_core") else f"{name}_core")
     return out
@@ -6963,13 +6973,7 @@ def transitive_dep_cores(
             # and nothing else, so the walk never follows one past the first
             # level. Followed, it put a sibling's test fixture on every
             # dependent's core PUBLIC link line, test and bench.
-            _visit(
-                [
-                    d
-                    for d in depends_on_raw(graph, core[:-5])
-                    if not _dep_test_only(d)
-                ]
-            )
+            _visit(shipped_deps(depends_on_raw(graph, core[:-5])))
 
     _visit(entries)
     return out
@@ -6985,9 +6989,8 @@ def test_only_dep_cores(cfg: dict, entries: list) -> "set[str]":
     too (gh-2318), while one also reached through a real edge is not. The
     one answer for both places that build a core's PUBLIC line.
     """
-    shipped = [d for d in entries if not _dep_test_only(d)]
     return set(transitive_dep_cores(cfg, entries)) - set(
-        transitive_dep_cores(cfg, shipped)
+        transitive_dep_cores(cfg, shipped_deps(entries))
     )
 
 
