@@ -438,7 +438,9 @@ def test_str_without_variable_output_says_what_it_needs():
 def test_accepted_rows_apply_and_report_clean(blank, tmp_path):
     """End to end: the shapes a project really declares still build."""
     root = _copy(blank, tmp_path)
-    _poison(root, "method", {"out_type": "uint8_t"})
+    # gh-2109: a fixed out_type is sized by an array input (or an integer
+    # param); a scalar input alone gives it no length and is refused.
+    _poison(root, "method", {"out_type": "uint8_t", "arg_type": "float[]"})
     _write_row(
         root,
         "method",
@@ -622,12 +624,13 @@ POOL = sorted(T.SUPPORTED_TYPES | {"void", "float[]", PROBE})
 #: (the command line, given the spelling; the manifest row it stands for;
 #: the flag a refusal names).
 FACES = {
+    # gh-2109: sized by its array input, so only the out_type is in question.
     "method-out-type": (
         lambda x: (
-            ["method", "o", "m", "--arg-type", "float"]
+            ["method", "o", "m", "--arg-type", "float[]"]
             + ["--return-type", "float", "--out-type", x]
         ),
-        lambda x: _method_cfg(out_type=x),
+        lambda x: _method_cfg(out_type=x, arg_type="float[]"),
         "--out-type",
     ),
     "method-multi-output": (

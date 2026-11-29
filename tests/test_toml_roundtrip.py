@@ -329,7 +329,7 @@ class TestMethodFlagsRoundTrip:
             "--module",
             "dsp",
             "--arg-type",
-            "float _Complex",
+            "float _Complex[]",  # gh-2109: sized by its input
             "--out-type",
             "float",
             "--return-type",
@@ -350,7 +350,7 @@ class TestMethodFlagsRoundTrip:
             "--module",
             "dsp",
             "--arg-type",
-            "int16_t",
+            "int16_t[]",  # gh-2109: sized by its input
             "--out-type",
             "float _Complex",
             "--out-divisor",

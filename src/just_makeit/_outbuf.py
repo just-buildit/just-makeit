@@ -630,6 +630,23 @@ def length(
     return ""
 
 
+def method_sizing(arg_type: str, params: "list[dict]") -> "list[dict]":
+    """What a method's fixed ``out_type`` is sized from: its parsed params,
+    an array ``arg_type`` input first, as the ``x`` it is parsed as.
+
+    The one list the binding (`_context._methods`) and the refusal
+    (:func:`length_why_not` with ``method=True``) both read (gh-2109).
+
+    >>> [p["name"] for p in method_sizing("float[]", [{"name": "n",
+    ...                                                "type": "int"}])]
+    ['x', 'n']
+    >>> method_sizing("float", [])
+    []
+    """
+    arr = [{"name": "x", "type": arg_type}] if arg_type.endswith("[]") else []
+    return arr + list(params)
+
+
 def length_why_not(
     what: str,
     params: "list[dict]",
@@ -637,8 +654,16 @@ def length_why_not(
     out_type: str,
     out_size: str = "",
     variable_output: bool = False,
+    method: bool = False,
 ) -> str:
-    """Why a module function's allocated output has no length, or ``""``.
+    """Why an allocated output the kernel fills blind has no length, or ``""``.
+
+    *method* reads the row as a method's fixed ``out_type`` (gh-2109):
+    *params* is :func:`method_sizing`'s list, the integer-param fallback
+    (gh-65) answers too, and the remedy is the method's. With none of an
+    array input, an integer param or a ``[n]``, the binding allocated ZERO
+    elements and a kernel writing anything wrote past them; `jm method`,
+    `apply` (whose replay asks the binding) and `status` all refuse it.
 
     gh-1888. Asked by ``jm function`` before it writes anything -- which
     ``apply``'s replay and so ``status`` go through too -- and by the
@@ -695,9 +720,28 @@ def length_why_not(
             "must name an\n"
             "  integer parameter the function takes."
         )
-    if length(params, out_type=out_type, out_size=out_size):
+    if length(
+        params, out_type=out_type, out_size=out_size, count_fallback=method
+    ):
         return ""
     elem = parse_out_type(out_type)[0]
+    if method:
+        return (
+            f"{what} returns a fresh out_type '{out_type}', but nothing says "
+            "how\n"
+            "  long it is. jm allocates it and the C kernel fills it through "
+            "a bare\n"
+            "  pointer, never told its length, so the length must come from "
+            "the call:\n"
+            "  this one has no array input and no integer parameter, so jm "
+            "would\n"
+            "  allocate ZERO elements and any write is past the buffer.\n"
+            "  Take the length as an integer parameter -- --param n:size_t, "
+            "which it is\n"
+            "  then sized by -- or an array input (--arg-type "
+            f"'{elem}[]'), whose length\n"
+            "  it then is."
+        )
     remedy = (
         "Give its capacity with --out-size EXPR (`out_size`), a C "
         "expression over\n"

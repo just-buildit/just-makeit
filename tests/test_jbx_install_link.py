@@ -39,13 +39,14 @@ SCANNED = (
     + sorted((ROOT / "src" / "just_makeit" / "examples").rglob("*.md"))
 )
 #: Kept verbatim on purpose (see the module docstring).
-FROZEN = ROOT / "src" / "just_makeit" / "examples" / "stale_project" / "tree"
+_STALE = ROOT / "src" / "just_makeit" / "examples" / "stale_project"
+FROZEN = (_STALE / "tree", _STALE / "tree2")  # gh-2109: both freezes
 
 _JBX = re.compile(r"(?<![\w/.-])jbx(?![\w-])")
 
 
 def _files() -> "list[Path]":
-    return [p for p in SCANNED if FROZEN not in p.parents]
+    return [p for p in SCANNED if not set(FROZEN) & set(p.parents)]
 
 
 def test_the_scan_sees_the_known_mentions():
