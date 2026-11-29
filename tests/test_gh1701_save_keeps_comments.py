@@ -214,7 +214,7 @@ def test_an_objects_fragment_keeps_its_comments(tmp_path) -> None:
 
 MODULE = """\
 [module.filt]
-objects = ["fir"]
+objects = []
 
 # why f exists
 [[module.filt.functions]]

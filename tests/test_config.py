@@ -574,6 +574,8 @@ class TestCommentPreservation:
         cfg.setdefault("module", {}).setdefault("dsp", {}).setdefault(
             "objects", []
         ).append("fir")
+        # gh-2927: a member is a component, with the table that says so.
+        cfg["fir"] = {"arg_type": "float", "return_type": "float"}
         save(tmp_path, cfg)
         result = toml.read_text(encoding="utf-8")
         assert "# DSP filter bank" in result
