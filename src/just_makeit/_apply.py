@@ -4279,6 +4279,9 @@ def _declared_method_decls(cfg: dict, comp: str, temp_root: Path) -> list[str]:
     Which names to offer comes from the manifest, so an unrelated declaration
     in the temp header is not swept along. `variable_output` methods declare a
     sibling `_max_out`, and it is as undeclared as its method.
+
+    gh-3001: a view's methods are bodies of its parent's core too, and one
+    added by editing the manifest got a call and a stub but no prototype.
     """
     temp_h = INC.core_h(temp_root, comp, cfg)
     if not temp_h.exists():
@@ -4286,8 +4289,12 @@ def _declared_method_decls(cfg: dict, comp: str, temp_root: Path) -> list[str]:
     from ._init import _core_h_decl_lines
 
     want: set = set()
-    for m in C.methods(cfg, comp):
-        stem = CSYM.stem(cfg, comp)
+    stem = CSYM.stem(cfg, comp)
+    rows = list(C.methods(cfg, comp))
+    # gh-3001: what each view renders from its own entries.
+    for v in C.views(cfg, comp):
+        rows += C.resolved_view_methods(cfg, comp, v)
+    for m in rows:
         want.add(C.method_c_symbol(stem, m))
         # gh-2680: the capacity function the binding calls, the NAMED one
         # when the method declares `max_out_fn` -- so a header that already
@@ -4324,13 +4331,20 @@ def _property_accessor_decls(cfg: dict, comp: str) -> list[str]:
     codec property's accessors are the user's to declare (see
     ``_property.run``). Those shapes declare nothing here, so offering a
     prototype for them would be wrong rather than merely redundant.
+
+    gh-3001: *comp*'s views' own properties too, whose accessors are
+    functions of its core. One declaration per name, the object's first: a
+    view overriding a property reads the same function.
     """
     from . import _types as _T
     from ._context._diagnostics import setter_return_type
     from ._property import buffer_status_decls, plain_accessor_decls
 
     out: list[str] = []
-    for p in C.properties(cfg, comp):
+    rows = list(C.properties(cfg, comp))
+    for v in C.views(cfg, comp):
+        rows += C.view_properties(v)
+    for p in rows:
         # gh-2543: a buffer view's status function, the one C call it makes.
         out += buffer_status_decls(p, csym=CSYM.stem(cfg, comp))
         if (
@@ -4359,7 +4373,10 @@ def _property_accessor_decls(cfg: dict, comp: str) -> list[str]:
             setter_type=setter_return_type(p),  # gh-2182
             getter_status=truthy(p.get("getter_status")),  # gh-2538
         )
-    return out
+    by_name: "dict[str, str]" = {}
+    for decl in out:
+        by_name.setdefault(re.search(r"(\w+)\s*\(", decl).group(1), decl)
+    return list(by_name.values())
 
 
 def _refresh_component_core_h(
