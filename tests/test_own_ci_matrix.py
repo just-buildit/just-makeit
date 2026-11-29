@@ -533,8 +533,15 @@ class TestTheWorkflowRunsWhatThePlannerSays:
         """gh-2125: over 33 PR runs each macOS leg's median was 20-21 min,
         every version had 3-7 runs past 25, and 30 minutes cancelled #2096's
         3.12 leg at 85%. A cancel there reads as `CI passed` red with no
-        failing test, so the ceiling sits clear of the measured tail."""
-        assert _jobs()["test"]["timeout-minutes"] >= 40
+        failing test, so the ceiling sits clear of the measured tail.
+
+        gh-2949: on train #2946 (run 46224704530) ubuntu-latest 3.12 was
+        at 84% after 56 min -- about 67 min whole -- so the floor is that
+        leg's projected length, and the ceiling GitHub honours bounds it.
+        """
+        minutes = _jobs()["test"]["timeout-minutes"]
+        assert minutes >= 67, minutes
+        assert minutes <= 360, minutes
 
 
 class TestTheParsersAreArmed:
