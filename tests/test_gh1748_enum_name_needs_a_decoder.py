@@ -27,7 +27,7 @@ ENUM = {
     "values": ["auto", "debug"],
     "enumerators": ["LVL_AUTO", "LVL_DEBUG"],
 }
-NAME_FN = "_enum_lvl_name(long v)"
+NAME_FN = "_enumstr_lvl(long v)"
 
 
 def _handle_cfg(*, create_args=(), getter_fields=()) -> dict:
@@ -60,7 +60,7 @@ def test_a_create_arg_only_handle_gets_no_reverse_lookup() -> None:
     from just_makeit._handle import render_enum_tables
 
     tables = render_enum_tables(_handle_cfg(create_args=[_ARG]), "rdr")
-    assert "static const int _enum_lvl_c[]" in tables
+    assert "static const int _enumval_lvl[]" in tables
     assert NAME_FN not in tables
 
 
@@ -69,7 +69,7 @@ def test_a_handle_getter_still_gets_the_reverse_lookup_it_calls() -> None:
 
     cfg = _handle_cfg(create_args=[_ARG], getter_fields=[_GETTER])
     assert NAME_FN in render_enum_tables(cfg, "rdr")
-    assert "_enum_lvl_name(_v)" in render_getsets(cfg, "rdr")[0]
+    assert "_enumstr_lvl(_v)" in render_getsets(cfg, "rdr")[0]
 
 
 def test_an_expr_getter_decodes_nothing() -> None:
@@ -78,7 +78,7 @@ def test_an_expr_getter_decodes_nothing() -> None:
 
     expr = {**_GETTER, "expr": "tmp.level + 0"}
     cfg = _handle_cfg(getter_fields=[expr])
-    assert "_enum_lvl_name(" not in render_getsets(cfg, "rdr")[0]
+    assert "_enumstr_lvl(" not in render_getsets(cfg, "rdr")[0]
     assert NAME_FN not in render_enum_tables(cfg, "rdr")
 
 
@@ -119,8 +119,8 @@ def test_a_composer_source_field_gets_it_and_the_cli_does_not() -> None:
     cfg["module"]["c"]["segment"]["struct"] = "c_seg_t"
     assert NAME_FN in render_enum_tables(cfg, "c")
     cli = render_cli(cfg, "c")
-    assert "static const int _enum_lvl_c[]" in cli
-    assert "_enum_lvl_name(" not in cli
+    assert "static const int _enumval_lvl[]" in cli
+    assert "_enumstr_lvl(" not in cli
 
 
 def test_an_object_method_param_gets_no_reverse_lookup() -> None:
@@ -130,8 +130,8 @@ def test_an_object_method_param_gets_no_reverse_lookup() -> None:
     out = make_enum_tables_ctx(
         "o", "O", methods=methods, enums=C.enums({"enum": [ENUM]})
     )["enum_tables"]
-    assert "static const int _enum_O_lvl_c[]" in out
-    assert "_enum_O_lvl_name(long v)" not in out
+    assert "static const int _enumval_1_O_lvl[]" in out
+    assert "_enumstr_1_O_lvl(long v)" not in out
 
 
 def test_an_object_property_gets_the_reverse_lookup() -> None:
@@ -141,7 +141,7 @@ def test_an_object_property_gets_the_reverse_lookup() -> None:
     out = make_enum_tables_ctx(
         "o", "O", properties=props, enums=C.enums({"enum": [ENUM]})
     )["enum_tables"]
-    assert "_enum_O_lvl_name(long v)" in out
+    assert "_enumstr_1_O_lvl(long v)" in out
 
 
 def test_the_default_decodes_every_enum() -> None:

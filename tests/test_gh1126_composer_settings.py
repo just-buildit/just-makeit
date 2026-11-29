@@ -14,7 +14,7 @@ as a setter would be jm dictating that API.
 Three things had to line up, and rendering found two of them wrong before any
 test did:
 
-- the string→int lookup uses the **bare** enum convention (`_enum_index` /
+- the string→int lookup uses the **bare** enum convention (`_enumfind` /
     `_enum_<name>`) that composers emit, not a cname-prefixed one;
 - `_enums_used` has to scan `settings`, or the emitted C references a table
     nothing declares — a compile error in the user's project.
@@ -159,10 +159,10 @@ class TestTheEnumWiring:
         assert "_enum_seed_advance[] = {" in ext
 
     def test_the_bare_convention_is_used_consistently(self):
-        """Composers emit `_enum_index` / `_enum_<name>`. A cname-prefixed
+        """Composers emit `_enumfind` / `_enum_<name>`. A cname-prefixed
         lookup compiles against nothing."""
         ext = _composer.render_ext(_cfg(), "wc")
-        assert "_enum_index(_enum_seed_advance, _s)" in ext
+        assert "_enumfind(_enum_seed_advance, _s)" in ext
         assert "_enum_wc_seed_advance" not in ext
 
 

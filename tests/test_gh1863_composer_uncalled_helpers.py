@@ -1,6 +1,6 @@
 """gh-1863: a composer emits a static helper only when something calls it.
 
-A composer module's ``_ext.c`` carried ``_enum_index`` and ``_attach_bytes``
+A composer module's ``_ext.c`` carried ``_enumfind`` and ``_attach_bytes``
 whatever its shape. With no enum looked up and no bytes field, neither had
 a caller, and an uncalled ``static`` function is ``-Wunused-function``: two
 warnings from generated glue under ``-Wall -Wextra``, which a downstream
@@ -14,7 +14,7 @@ without callers, and check the extension and the generated CLI. The
 end-to-end gate is the ``composer_seams`` example, which builds the glue with
 ``-Wall -Wextra -Werror``.
 
-GATE: a composer emits `_enum_index` / `_attach_bytes` only with a caller.
+GATE: a composer emits `_enumfind` / `_attach_bytes` only with a caller.
 """
 
 from __future__ import annotations
@@ -53,14 +53,14 @@ def _no_callers():
 
 def test_helpers_kept_when_called():
     text = _composer.render_ext(_cfg(), MODULE)
-    for fn in ("_enum_index", "_attach_bytes"):
+    for fn in ("_enumfind", "_attach_bytes"):
         assert _calls(text, fn), f"fixture no longer calls {fn}"
         assert _defines(text, fn), f"{fn} is called and not defined"
 
 
 def test_helpers_dropped_when_uncalled():
     text = _composer.render_ext(_no_callers(), MODULE)
-    for fn in ("_enum_index", "_attach_bytes"):
+    for fn in ("_enumfind", "_attach_bytes"):
         assert not _calls(text, fn), f"fixture still calls {fn}"
         assert not _defines(text, fn), (
             f"{fn} is defined with no caller: -Wunused-function"
@@ -70,6 +70,4 @@ def test_helpers_dropped_when_uncalled():
 def test_cli_lookup_only_with_a_caller():
     for cfg in (_cfg(), _no_callers()):
         text = _composer.render_cli(cfg, MODULE)
-        assert _defines(text, "_enum_index") == bool(
-            _calls(text, "_enum_index")
-        )
+        assert _defines(text, "_enumfind") == bool(_calls(text, "_enumfind"))

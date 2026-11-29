@@ -10,12 +10,12 @@ The fix teaches ``make_properties_ctx`` the ``[[enum]]`` registry. The C side
 still stores the int; only the Python face becomes the ordered string:
 
   getter  -> ``PyUnicode_FromString(_enum_<Component>_<name>[<acc>])``
-  setter  -> parse ``"s"``, resolve via ``_enum_index_<Component>``, raise
+  setter  -> parse ``"s"``, resolve via ``_enumfind_<Component>``, raise
              ValueError listing the choices when it is not a member
   stub    -> ``Literal["a", "b", ...]`` instead of ``int``
 
 The tables are namespaced by ``Component`` rather than emitted under the bare
-``_enum_index`` / ``_enum_<name>`` names the composer, handle and module
+``_enumfind`` / ``_enum_<name>`` names the composer, handle and module
 ``function`` generators already use. A module aggregator ``#include``s every
 object's *and* every view's fragment into one translation unit, so two types
 declaring a property on the same enum — or one object plus a module-level
@@ -72,7 +72,7 @@ class TestGetterDecode:
         )
         assert "long _v = (long)(self->handle->ft);" in ctx["getset_def"]
         assert (
-            "return PyUnicode_FromString(_enum_Rdr_ftype[_v]);"
+            "return PyUnicode_FromString(_enum_3_Rdr_ftype[_v]);"
             in ctx["getset_def"]
         )
         assert "PyLong_FromLong" not in ctx["getset_def"]
@@ -91,7 +91,7 @@ class TestGetterDecode:
         )
         assert "long _v = (long)(self->handle->raw_kind);" in ctx["getset_def"]
         assert (
-            "return PyUnicode_FromString(_enum_Rdr_ftype[_v]);"
+            "return PyUnicode_FromString(_enum_3_Rdr_ftype[_v]);"
             in ctx["getset_def"]
         )
 
@@ -105,7 +105,7 @@ class TestGetterDecode:
         body = ctx["getset_def"]
         assert "long _v = (long)(rdr_get_ft(self->handle));" in body
         assert body.count("rdr_get_ft(self->handle)") == 1
-        assert "return PyUnicode_FromString(_enum_Rdr_ftype[_v]);" in body
+        assert "return PyUnicode_FromString(_enum_3_Rdr_ftype[_v]);" in body
 
     def test_decode_is_range_checked_before_indexing(self):
         """gh-519: C owns the stored value — typically decoded from an
@@ -128,14 +128,14 @@ class TestGetterDecode:
         assert "out-of-range ftype value" in body
         # The check must precede the subscript, not follow it.
         assert body.index("if (_v < 0 || _v >= 3)") < body.index(
-            "_enum_Rdr_ftype[_v]"
+            "_enum_3_Rdr_ftype[_v]"
         )
 
     def test_table_order_is_the_c_int(self):
         table = _tables(
             [{"name": "ft", "type": "int", "field": True, "enum": "ftype"}],
             enums=ENUMS,
-        ).split("_enum_Rdr_ftype[] = {")[1]
+        ).split("_enum_3_Rdr_ftype[] = {")[1]
         table = table.split("};")[0]
         assert (
             table.index('"raw"') < table.index('"wav"') < table.index('"blue"')
@@ -155,8 +155,8 @@ class TestGetterDecode:
             [{"name": "ft", "type": "int", "field": True, "enum": "ftype"}],
             enums=registry,
         )
-        assert "static const char *const _enum_Rdr_ftype[]" in tables
-        assert "_enum_Rdr_unused" not in tables
+        assert "static const char *const _enum_3_Rdr_ftype[]" in tables
+        assert "_enum_3_Rdr_unused" not in tables
 
     def test_two_properties_on_one_enum_emit_one_table(self):
         _ctx(
@@ -188,8 +188,8 @@ class TestGetterDecode:
             ],
             enums=ENUMS,
         )
-        assert body.count("static const char *const _enum_Rdr_ftype[]") == 1
-        assert body.count("_enum_index_Rdr(const char") == 1
+        assert body.count("static const char *const _enum_3_Rdr_ftype[]") == 1
+        assert body.count("_enumfind_Rdr(const char") == 1
 
 
 # ── setter encode + errors ───────────────────────────────────────────────────
@@ -216,7 +216,7 @@ class TestSetterEncode:
         assert 'PyArg_Parse(value, "i"' not in setter
 
     def test_resolves_through_the_namespaced_index_fn(self, setter):
-        assert "_enum_index_Rdr(_enum_Rdr_ftype, v_str)" in setter
+        assert "_enumfind_Rdr(_enum_3_Rdr_ftype, v_str)" in setter
 
     def test_unknown_choice_raises_value_error_listing_choices(self, setter):
         assert "if (v_idx < 0) {" in setter
@@ -383,8 +383,8 @@ class TestEndToEnd:
         ext = (project / "native" / "src" / "rdr" / "rdr_ext.c").read_text(
             encoding="utf-8"
         )
-        assert "_enum_Rdr_ftype" in ext
-        assert "PyUnicode_FromString(_enum_Rdr_ftype[" in ext
+        assert "_enum_3_Rdr_ftype" in ext
+        assert "PyUnicode_FromString(_enum_3_Rdr_ftype[" in ext
 
     def test_out_of_range_value_raises_instead_of_reading_past_the_table(
         self, project
@@ -392,7 +392,7 @@ class TestEndToEnd:
         """The emitted C must refuse an index the table cannot hold.
 
         Before the range check this compiled to a bare
-        ``_enum_Rdr_ftype[self->handle->ft]``, so a value the C side decoded
+        ``_enum_3_Rdr_ftype[self->handle->ft]``, so a value the C side decoded
         from an external source (a file header's format code, say) read past
         the table — returning adjacent memory as a string, raising
         UnicodeDecodeError, or crashing, depending on what followed it.
@@ -407,7 +407,7 @@ class TestEndToEnd:
         assert "out-of-range ftype value" in ext
         # Guard precedes the subscript.
         assert ext.index("if (_v < 0 || _v >= 3)") < ext.index(
-            "_enum_Rdr_ftype[_v]"
+            "_enum_3_Rdr_ftype[_v]"
         )
 
     def test_generated_pyi_parses_and_imports_literal(self, project):
@@ -430,7 +430,7 @@ class TestEndToEnd:
         assert ext_path.read_text(encoding="utf-8") == first
         apply_run(project)
         assert ext_path.read_text(encoding="utf-8") == first
-        assert "_enum_Rdr_ftype" in first
+        assert "_enum_3_Rdr_ftype" in first
 
     def test_script_round_trips_the_enum_flag(self, project):
         property_run(
@@ -468,7 +468,7 @@ class TestModuleSharedEnum:
     ``<module>_ext.c`` ``#include``s each object's ``<module>_ext_<id>.c``
     fragment, so every object *and* every view in a module lands in a single
     translation unit. Two of them declaring a property on the same enum would
-    define ``_enum_index`` and ``_enum_ftype`` twice and fail to compile.
+    define ``_enumfind`` and ``_enum_ftype`` twice and fail to compile.
     """
 
     @pytest.fixture()
@@ -504,12 +504,14 @@ class TestModuleSharedEnum:
         )
         # One index fn + one table per *type*, never a bare shared symbol.
         for comp in ("Rdr", "RdrView", "Wtr"):
-            assert blob.count(f"_enum_index_{comp}(const char") == 1
+            assert blob.count(f"_enumfind_{comp}(const char") == 1
             assert (
-                blob.count(f"static const char *const _enum_{comp}_ftype[]")
+                blob.count(
+                    f"static const char *const _enum_{len(comp)}_{comp}_ftype[]"
+                )
                 == 1
             )
-        assert "_enum_index(const char" not in blob
+        assert "_enumfind(const char" not in blob
         assert "static const char *const _enum_ftype[]" not in blob
 
     def test_the_aggregated_translation_unit_compiles(self, module_project):

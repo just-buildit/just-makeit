@@ -151,7 +151,7 @@ def run(root: Path) -> None:
     # ── 3. The binding spells constants, never an index ──────────────────
     ext = (proj / "native/src/gate/gate_ext.c").read_text(encoding="utf-8")
     assert 'if (strcmp(level_str, "auto") == 0) level = LVL_AUTO;' in ext
-    assert "static const int _enum_Gate_level_c[] = {" in ext
+    assert "static const int _enumval_4_Gate_level[] = {" in ext
     for i in range(4):
         assert f") level = {i};" not in ext, "a choice bound to its index"
 

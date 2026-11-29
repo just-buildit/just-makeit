@@ -65,26 +65,26 @@ def test_a_constructor_param_resolves_to_its_constants() -> None:
 def test_the_lookup_maps_its_index_to_the_constant() -> None:
     reg = C.enums(CFG)
     code = _enumc.validate_c("level", "lvl", reg)
-    assert "int _arg_level_i = _enum_index(_enum_lvl, level);" in code
-    assert "if (_arg_level_i < 0)" in code
-    assert "int _arg_level = _enum_lvl_c[_arg_level_i];" in code
+    assert "int _idx_arg_level = _enumfind(_enum_lvl, level);" in code
+    assert "if (_idx_arg_level < 0)" in code
+    assert "int _arg_level = _enumval_lvl[_idx_arg_level];" in code
 
 
 def test_without_constants_nothing_changes() -> None:
     reg = C.enums({"enum": [{"name": "lvl", "values": ["a", "b"]}]})
     code = _enumc.validate_c("level", "lvl", reg)
-    assert "_c[" not in code and "_arg_level_i" not in code
+    assert "_c[" not in code and "_idx_arg_level" not in code
     tables = _enumc.render_tables(["lvl"], reg)
-    assert "_enum_lvl_c" not in tables
+    assert "_enumval_lvl" not in tables
 
 
 def test_decode_searches_the_constants() -> None:
     reg = C.enums(CFG)
     tables = _enumc.render_tables(["lvl"], reg)
-    assert "static const int _enum_lvl_c[] = {" in tables
-    assert "LVL_AUTO," in tables and "_enum_lvl_name(long v)" in tables
+    assert "static const int _enumval_lvl[] = {" in tables
+    assert "LVL_AUTO," in tables and "_enumstr_lvl(long v)" in tables
     body = _enumc.decode_c("level", "lvl", "self->x", reg)
-    assert "_enum_lvl_name(_v)" in body and "[_v]" not in body
+    assert "_enumstr_lvl(_v)" in body and "[_v]" not in body
 
 
 def test_a_module_function_binds_constants() -> None:
@@ -100,7 +100,7 @@ def test_a_module_function_binds_constants() -> None:
     w = make_functions_ctx(
         "m", "M", fns, C.enums(CFG), owner={"project": {"name": "p"}}
     )
-    assert "_enum_lvl_c[" in w["function_wrappers"]
+    assert "_enumval_lvl[" in w["function_wrappers"]
     assert "LVL_WARN" in w["function_enum_tables"]
 
 

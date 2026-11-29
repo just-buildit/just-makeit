@@ -168,7 +168,7 @@ values = ["tone", "noise", "pn", "bpsk", "qpsk", "chirp", "bits"]
 
 The composer generator emits one C table per referenced enum
 (`_enum_wfm_type[]`), **only** for the enums the module's fields actually
-reference, plus a shared `_enum_index()` lookup whenever some face parses a
+reference, plus a shared `_enumfind()` lookup whenever some face parses a
 name back to its int (gh-1863). Every face — type-attribute
 validation, JSON ser/de, CLI choice flags — resolves names↔ints through these
 tables. There is no second copy to drift against.
@@ -1027,7 +1027,7 @@ The generated type carries:
     `context_manager` is set;
 - an optional **weak-symbol backend guard** (§5.3).
 
-Almost everything is reused: the enum SSOT tables + `_enum_index` (composer), the
+Almost everything is reused: the enum SSOT tables + `_enumfind` (composer), the
 scalar format-char machinery and numpy marshaling (capsule / `_types`), and the
 context-manager + idempotent-close pattern (composer). The only genuinely new C
 is the decoded-getter property and the weak-symbol guard.

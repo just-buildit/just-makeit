@@ -71,7 +71,7 @@ jm apply
 Every table jm generates spells the constants **by name**:
 
 ```c
-static const int _enum_Gate_level_c[] = {
+static const int _enumval_4_Gate_level[] = {
     LVL_AUTO,
     LVL_DEBUG,
     LVL_INFO,
