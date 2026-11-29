@@ -2258,6 +2258,7 @@ def run(
             " put the source\n"
             "  that defines it in the component's directory."
         )
+        print(f"  {_report.verdict('UNDEFINED')}")
         print()
     if family_entries:
         print(
@@ -2271,6 +2272,7 @@ def run(
             " it alone until\n"
             "  exactly one closed invocation is there."
         )
+        print(f"  {_report.verdict('FAMILY')}")
         print()
     if unanchored_entries:
         print(
@@ -3327,6 +3329,17 @@ def run(
             + (
                 f", {len(_order_drift)} param-order{_report.mark('ORDER')}"
                 if _order_drift
+                else ""
+            )
+            + (
+                f", {len(undefined_entries)} undefined"
+                f"{_report.mark('UNDEFINED')}"
+                if undefined_entries
+                else ""
+            )
+            + (
+                f", {len(family_entries)} family{_report.mark('FAMILY')}"
+                if family_entries
                 else ""
             )
             + (
