@@ -1037,9 +1037,7 @@ def str_hint_rows(cfg: dict) -> "list[tuple[str, dict, str, bool]]":
         )
 
     for comp in _config.components(cfg):
-        body = cfg[comp]
-        if not isinstance(body, dict):
-            continue
+        body = cfg[comp]  # gh-2974: tables only
         add(f"[[{comp}.init_params]]", body.get("init_params"))
         # gh-1761: the declaration of an array field's `set_<name>`.
         add(
@@ -1146,9 +1144,7 @@ def str_hint_errors(cfg: dict) -> "list[str]":
     # in `str_hint_rows`; the key there is the natural wrong guess for an
     # array field's setter, and accepted it would do nothing.
     for comp in components(cfg):
-        body = cfg[comp]
-        if not isinstance(body, dict):
-            continue
+        body = cfg[comp]  # gh-2974: tables only
         tables = [(f"[[{comp}.properties]]", body.get("properties"))]
         tables += [
             (f"[[{comp}.views.properties]]", v.get("properties"))
