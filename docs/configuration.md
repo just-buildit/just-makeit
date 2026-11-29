@@ -1711,6 +1711,16 @@ ______________________________________________________________________
 The full key list, with the CLI flag for each, is the
 [Complete CLI ↔ TOML mapping](#complete-cli-toml-mapping) above.
 
+#### Names beginning `Py` are CPython's
+
+`Python.h` owns every C name beginning `Py` or `_Py`, so jm refuses a name it
+would derive one from: a project, `c_prefix`, object, view, module, module
+function, handle or composer type, or composer `backing`. An object `py_list`
+is the class `PyList`, whose C struct `PyListObject` is CPython's own. The
+test is on the C name, so `Python` and `Pyramid` (`Py` and then a lowercase
+letter) are fine, and so is `py_gain` as a method or a state field. A name you
+write yourself (`fn`, `create_fn`, a record's struct) is not checked.
+
 #### Omitting `version` defers to `pyproject.toml`
 
 `version` is the one `[project]` key you may delete. Leave it out and jm reads
