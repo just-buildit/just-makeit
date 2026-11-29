@@ -316,6 +316,75 @@ _PLANTS = {
 }
 
 
+def _drift(p: Path) -> None:
+    """gh-442's: a hand-written create() doc whose default disagrees."""
+    r = run_cli("object", "v", "--init-param", "rate:double:0.5", cwd=p)
+    assert r.returncode == 0, r.stderr
+    header = p / INC_ROOT / "v" / "v_core.h"
+    _edit(header, "@brief Create a v instance.", "@brief Open a v.")
+    _edit(header, "(default: 0.5)", "(default: 0.7)")
+
+
+#: More findings, planted for the exemption column alone. DROPPED is here and
+#: not above because its `--json` row counts only an allowed file: an
+#: unallowed one reaches the exit through STALE.
+_EXEMPTION_PLANTS = {
+    "DRIFT": _drift,
+    "CTOR": lambda p: _edit(
+        p / INC_ROOT / "w" / "w_core.h",
+        "w_create(double k);",
+        "w_create(float k);",
+    ),
+    "ORDER": lambda p: _edit(
+        p / "native" / "src" / "g" / "g_core.c",
+        "g_create(double a, double b)",
+        "g_create(double b, double a)",
+    ),
+    "DROPPED": lambda p: _append(
+        p / "src" / "p" / "w.pyi", "\n    def extra(self) -> int: ...\n"
+    ),
+    "UNPARSEABLE": lambda p: _append(
+        p / "src" / "p" / "w.pyi",
+        "\n    # jm:hand\n    def extra(self) -> int: ...\n)))\n",
+    ),
+    "DOC": lambda p: _edit(
+        p / "objects" / "w.toml",
+        "[w]",
+        '[w]\ndoc = "x\\n\\nParameters\\n----------\\ny : int\\n"',
+    ),
+    "BACKEND": lambda p: _edit(
+        p / "just-makeit.toml", 'build = "cmake"', 'build = "make"'
+    ),
+    "DECLINED": lambda p: _edit(
+        p / "objects" / "w.toml", "[w]", "[w]\nno_python_bench = true"
+    ),
+    "UNRUN": lambda p: _append(
+        p / "native" / "src" / "w" / "CMakeLists.txt",
+        "add_executable(bench_zz\n"
+        "  ${CMAKE_SOURCE_DIR}/native/benchmarks/bench_w_core.c)\n",
+    ),
+}
+
+#: Headings whose exemption is NOT measured here: each needs a fixture its
+#: own issue's tests own. A new heading fails the test below until it is
+#: planted or named.
+_UNPLANTED = {
+    "SUPERSEDED",
+    "RECORDS",
+    "PROPERTY STATUS",
+    "DIAGNOSTICS",
+    "WHY",
+    "GUARD",
+    "CHANGED WHILE STATUS RAN",
+}
+
+
+def test_every_gating_heading_is_planted_or_named() -> None:
+    planted = set(_PLANTS) | set(_EXEMPTION_PLANTS)
+    assert not planted & _UNPLANTED
+    assert planted | _UNPLANTED == set(_report.GATES)
+
+
 def _gating(p: Path) -> "dict[str, int]":
     js = run_cli("status", "--check", "--json", cwd=p)
     return json.loads(js.stdout)["gating"]
@@ -365,11 +434,12 @@ def test_what_is_printed_agrees_with_the_exit(
         assert counted == (heading in gating), (heading, r.stdout)
 
 
-@pytest.mark.parametrize("name", sorted(_PLANTS))
+@pytest.mark.parametrize("name", sorted({**_PLANTS, **_EXEMPTION_PLANTS}))
 def test_status_allow_exempts_what_the_table_says(
     root: Path, name: str
 ) -> None:
-    _PLANTS[name](root)
+    {**_PLANTS, **_EXEMPTION_PLANTS}[name](root)
+    assert name == "DROPPED" or name in _gating(root), "the plant missed"
     _edit(
         root / "just-makeit.toml",
         "[project]",
