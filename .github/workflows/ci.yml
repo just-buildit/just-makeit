@@ -313,8 +313,13 @@ jobs:
     # a red `CI passed` with no failing test. 55, not 40 (2026-11-08): on
     # main the macOS legs had grown to 33-38 min, and the train carrying
     # gh-2552/2543/2559 cancelled macOS 3.10 with every test passed
-    # (38:51 of suite). Cutting macOS time is gh-2567.
-    timeout-minutes: 55
+    # (38:51 of suite). Cutting macOS time is gh-2567. 90, not 55
+    # (2026-11-29, gh-2949): train #2946 (run 46224704530) lost two legs to
+    # the clock with every test passing -- ubuntu-latest 3.12 at 84% after
+    # 56 min, so about 67 min whole, and macOS 3.10 after 55 -- while their
+    # siblings took 35-53 (ubuntu-latest) and 39-50 (macOS). 67 min x 1.35
+    # is 90. A STOPGAP: cutting the cost and gating the margin is gh-2949.
+    timeout-minutes: 90
     # gh-1796: a Linux leg runs in the pinned CI toolchain image, so its
     # compilers, cmake and every apt package are the snapshot the pin names,
     # not whatever a live mirror serves this minute. An empty image -- a
