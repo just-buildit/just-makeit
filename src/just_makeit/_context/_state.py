@@ -1993,6 +1993,9 @@ def _build_no_state_init_ctx(
         # stubbed beside create() so a scaffold builds untouched.
         "alt_create_decls": alt_create_decls,
         "alt_create_impls": alt_create_impls,
+        # gh-2951: and each one's parameter list by name, which a view's
+        # scaffold declares and stubs one at a time (`_view.ctors_of`).
+        "alt_create_params": {fn: c[0] for fn, c in alt_ctors.items()},
         "init_kwlist": init_kwlist,
         "init_locals": init_locals,
         "init_post_parse": init_post_parse,
@@ -4186,6 +4189,7 @@ def make_state_ctx(
             # the create() they stand beside.
             "alt_create_decls",
             "alt_create_impls",
+            "alt_create_params",
             "init_kwlist",
             "init_locals",
             "init_post_parse",
