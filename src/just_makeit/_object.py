@@ -2330,7 +2330,7 @@ def _make_view_ctx(
     _doc_args = (
         obj,
         ctx["Component"],
-        S.class_state_vars(_vcfg, _vsynth),
+        C.state_vars(cfg, obj),
         C.is_no_state(cfg, obj),
         _vinit,
         class_import_line(pkg, ctx["Component"], ctx["module_dir"]),
@@ -2347,6 +2347,7 @@ def _make_view_ctx(
         warns=_cls_warns,
         enum_choices=_cls_enums,
         csym=ctx["csym"],
+        readback_vars=S.class_state_vars(_vcfg, _vsynth),
     )
     ctx["tp_doc_authored"] = S.class_doc_authored(
         *_doc_args, custom_reset=_reset, **_doc_kw
@@ -2584,6 +2585,7 @@ def build_component_ctxs(
             warns=_cls_warns,
             enum_choices=_cls_enums,
             csym=ctx["csym"],
+            readback_vars=S.class_state_vars(cfg, obj),
         )
         # gh-2401: the one predicate (`_stubs.class_doc_authored`), which
         # `_docsync` reads back from this slot rather than asking again.
