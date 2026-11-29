@@ -38,6 +38,7 @@ was in sync is reported stale by it
 from __future__ import annotations
 
 import ast
+import functools
 import re
 from pathlib import Path
 
@@ -157,6 +158,7 @@ def _sites(mods: "dict[str, ast.Module]", target: str) -> "set[str]":
     return out
 
 
+@functools.cache
 def derived():
     """``(writers, adders, replay_only)``, all read from the source.
 
@@ -164,6 +166,12 @@ def derived():
       that put an entry into either file in order;
     - adders: every function that calls a writer;
     - replay_only: the adders reached from nowhere but `_apply._replay`.
+
+    Derived once per process (gh-2097, gh-2949): it parses every module of
+    jm's source and walks each tree once per adder, ~14 s on a CI runner,
+    and the source does not change under a test run. Every case asked it
+    again, so most of each case's cost was this. Frozen, so the one answer
+    the cases share cannot be changed by one of them.
     """
     mods = _modules()
     writers = {
@@ -171,7 +179,7 @@ def derived():
     }
     adders = _callers(mods, writers)
     replay_only = {a for a in adders if _sites(mods, a) == {"_apply._replay"}}
-    return writers, adders, replay_only
+    return frozenset(writers), frozenset(adders), frozenset(replay_only)
 
 
 # ── The scenarios ────────────────────────────────────────────────────────────
