@@ -236,6 +236,20 @@ _MOD = (("module", "mod"), ("object", "o", *_M))
 _O = frozenset({"o", "standalone"})
 _OM = frozenset({"o", "module"})
 
+
+def _destroy_table(root: Path) -> None:
+    """``[o.destroy]`` (gh-541): the teardown wrappers become the
+    declaration's, which a fragment carries as jm-owned units."""
+    cfg = C.load(root)
+    cfg["o"]["destroy"] = {"returns": "int"}
+    C.save(root, cfg)
+
+
+def _in_mod(*flags: str) -> tuple:
+    """`jm module mod`, then `o` in it with *flags*."""
+    return (("module", "mod"), ("object", "o", *_M, *flags))
+
+
 SHAPES: "dict[str, Shape]" = {
     "empty": Shape((), (), frozenset()),
     # gh-2072: with a header nothing declares, which every verb on `o` must
@@ -459,6 +473,58 @@ SHAPES: "dict[str, Shape]" = {
     "no-c-prefix": Shape(("--no-c-prefix",), (("object", "o"),), _O),
     # gh-2062: a vendored C dependency, and nothing else yet.
     "c-dep": Shape(("--c-dep", "vend"), (), frozenset({"c-dep"})),
+    # gh-2918: module objects whose binding fragment's render varies with
+    # the members -- the stream glue tracks the producer method (gh-203),
+    # the teardown the destroy table (gh-541), the triplet the serializable
+    # flag (gh-404), the constructor its init params -- so the in-place
+    # reconcile of a kept fragment meets each (MEMBER_SHAPES).
+    "stream-in-module": Shape(
+        (),
+        _in_mod(
+            "--arg-type",
+            "void",
+            "--return-type",
+            "float _Complex",
+            "--no-step",
+            "--mutable",
+            "--streamable",
+            "--state",
+            "total:int32_t:10",
+        ),
+        _OM | {"stream"},
+        "mod",
+    ),  # fmt: skip
+    "async-stream-in-module": Shape(
+        (),
+        _in_mod("--arg-type", "void", "--async-stream"),
+        _OM | {"stream"},
+        "mod",
+    ),
+    "serializable-in-module": Shape(
+        (), _in_mod("--serializable", "--state", "k:int:1"), _OM, "mod"
+    ),
+    "destroy-in-module": Shape(
+        (),
+        (*_in_mod(), _destroy_table, ("apply",)),
+        _OM | {"destroy-status"},
+        "mod",
+    ),
+    "blockwise-in-module": Shape(
+        (),
+        _in_mod("--arg-type", "float[]", "--return-type", "float[]"),
+        _OM,
+        "mod",
+    ),
+    "varout-in-module": Shape(
+        (), _in_mod("--variable-output", "--max-out", "8"), _OM, "mod"
+    ),
+    "init-param-in-module": Shape(
+        (), _in_mod("--init-param", "rate:double:1.0"), _OM, "mod"
+    ),
+    "required-in-module": Shape(
+        (), _in_mod("--init-param", "n:size_t:required"), _OM, "mod"
+    ),
+    "no-state-in-module": Shape((), _in_mod("--no-state"), _OM, "mod"),
     # gh-2045 / gh-2046 / gh-2036: a central manifest holding keys the
     # layout-moving verbs rewrote through `_dump` and lost. Last, holding no
     # `o`, so it is the module-side home of `split-objects` and `migrate`
@@ -691,7 +757,14 @@ CASES: "dict[str, dict[str, Case]]" = {
                           only=BASE),
         "borrow": _case("method", "o", "m2", "{M}", "--arg-type", "void",
                         "--return-type", "float", "--borrow", "--param",
-                        "n:size_t"),
+                        "n:size_t", without=("destroy-status",)),
+        # gh-2187: a borrow lends views, and a destroy() that returns a
+        # status cannot defer its free to tp_dealloc; refused, naming the
+        # finalizer route.
+        "borrow-under-destroy-status": _case(
+            "method", "o", "m2", "{M}", "--arg-type", "void",
+            "--return-type", "float", "--borrow", "--param", "n:size_t",
+            needs=("o", "destroy-status"), refuses=("`exit`",)),
         "borrow-writeable": _case(
             "method", "o", "m2", "{M}", "--arg-type", "void",
             "--return-type", "float", "--borrow", "--param", "n:size_t",

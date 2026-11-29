@@ -1740,14 +1740,11 @@ def _restore_c_function_bodies(
     object has no destroy table is preserved exactly as before.
     """
     _INFRA_SUFFIXES = ("_dealloc", "_init")
-    _STREAM_SUFFIXES = ("_stream", "_getiter", "_make_iter")
     _has_stream = any("StreamIter" in n for n in preserved)
     for fn_name, old_body in preserved.items():
         if fn_name in force_regen:
             continue
-        if "StreamIter" in fn_name:
-            continue
-        if _has_stream and fn_name.endswith(_STREAM_SUFFIXES):
+        if _is_stream_glue(fn_name, _has_stream):
             continue
         if fn_name.endswith(_INFRA_SUFFIXES):
             continue
@@ -1808,6 +1805,31 @@ def _restore_c_function_bodies(
             end += 1
         new_source = new_source[:start] + old_body + new_source[end:]
     return new_source
+
+
+_STREAM_SUFFIXES = ("_stream", "_getiter", "_make_iter")
+
+
+def _is_stream_glue(name: str, has_stream: bool) -> bool:
+    """Whether function *name* is the stream generator's glue (gh-203).
+
+    The iterator type's own functions (``*StreamIter_*``), and -- only in a
+    fragment that carries a ``StreamIter`` type, *has_stream* -- the
+    ``_stream`` / ``_getiter`` / ``_make_iter`` wrappers, so a user method
+    literally named ``stream`` elsewhere keeps its body. It is pure
+    generated code tracking the manifest (the producer method), so it is
+    jm's: `_restore_c_function_bodies` never restores it, and
+    `jm_owned_functions` lists it, so `jm apply` and every verb refresh it
+    in a kept fragment (gh-2918).
+
+    >>> _is_stream_glue("ODecimStreamIter_next", False)
+    True
+    >>> _is_stream_glue("Decim_getiter", True), _is_stream_glue("O_stream", False)
+    (True, False)
+    """
+    return "StreamIter" in name or (
+        has_stream and name.endswith(_STREAM_SUFFIXES)
+    )
 
 
 def replace_functions(text: str, bodies: "dict[str, str]") -> str:
@@ -2903,6 +2925,8 @@ def jm_owned_functions(
     - gh-2055: every record dtype builder (`_record.dtype_builders`). It is
       the declared columns, so a kept one describes the old element while
       the element contract asserts the new one.
+    - gh-2918: the stream generator's glue (`_is_stream_glue`), which
+      calls the producer method the manifest resolves.
 
     A teardown that parks is taken from the render only where the text it
     lands in declares `PARK_FIELD`. *into* is the fresh render for a verb,
@@ -2968,7 +2992,15 @@ def jm_owned_functions(
         and not m.get("result_fields")
         and _record.declared_struct(m, scope)
     )
-    return teardown + _record.dtype_builders(rendered) + shared
+    # gh-2918: the stream generator's glue, which tracks the producer
+    # method and has nothing in it to author (`_is_stream_glue`). The
+    # re-render a verb used to do refreshed it only because it re-rendered
+    # everything; a kept fragment's, updated in place, kept calling the old
+    # producer.
+    _rendered = _extract_c_function_bodies(rendered)
+    _streams = any("StreamIter" in n for n in _rendered)
+    stream = tuple(n for n in _rendered if _is_stream_glue(n, _streams))
+    return teardown + _record.dtype_builders(rendered) + shared + stream
 
 
 #: One struct member declaration, its name captured. Read on comment-masked
@@ -3157,8 +3189,17 @@ def reconcile_dealloc(text: str, reference: str, ComponentW: str):
     def bare(body: str) -> str:
         # The dealloc with jm's lines and every comment taken out, and no
         # whitespace: what is left is what the author could have written.
-        code = "".join(ln for ln in body.splitlines(True) if not jm(ln))
-        return re.sub(r"\s+", "", _C_COMMENT_RE.sub("", code))
+        # The handle's teardown is jm's too -- its guard and its destroy
+        # call change with `[<obj>.destroy]` (gh-541) -- and so is a brace
+        # alone on its line, which is only that guard's block.
+        code = "".join(
+            ln
+            for ln in _C_COMMENT_RE.sub("", body).splitlines(True)
+            if not jm(ln)
+            and "self->handle" not in ln
+            and ln.strip() not in ("{", "}")
+        )
+        return re.sub(r"\s+", "", code)
 
     # gh-2918: one that is jm's render but for its jm lines -- the author
     # wrote nothing in it -- is re-rendered whole, as a verb always did,
