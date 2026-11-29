@@ -5085,26 +5085,18 @@ def run(
     # with a real header are included — a bare link target like `lo_core` is
     # skipped. gh-432: method params' `header` keys (a capsule param's
     # foreign type) are included the same way when the header exists.
-    from ._init import _dep_header_includes, _param_headers_at_create
+    from ._init import _core_h_includes, _param_headers_at_create
 
     ctx["depends_includes"] = "".join(
-        "\n" + inc
-        # gh-537: a test_only dep's header stays out of the object's PUBLIC
-        # core header. The C test includes it directly; pulling it in here
-        # would make the shipped header advertise a dependency the shipped
-        # artifact does not have — the same untruth test_only exists to fix.
-        for inc in _dep_header_includes(
+        "\n" + line
+        for _inc, line in _core_h_includes(
             root,
-            C.dep_names([d for d in depends_on if not C._dep_test_only(d)]),
-        )
-        + [
-            f'#include "{h}"'
+            depends_on,
             # gh-1893: the init-params' headers too, read off the argument --
             # the object is not in the manifest yet, which is the gh-790 trap
             # the standalone path in `_init.run` already reads around.
-            for h in _param_headers_at_create(cfg, object_name, init_params)
-            if INC.resolve(root, h).exists()
-        ]
+            _param_headers_at_create(cfg, object_name, init_params),
+        )
     )
 
     def r(tmpl):

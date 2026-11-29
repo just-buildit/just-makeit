@@ -149,9 +149,10 @@ def test_inject_includes_idempotent(tmp_path):
     assert (
         _inject_includes_into_core_h(hdr, "x", ["dep"], root=tmp_path) is False
     )  # no-op
-    assert (
-        _inject_includes_into_core_h(hdr, "x", [], root=tmp_path) is False
-    )  # no deps
+    # gh-2954: the entry gone, jm takes back the line it wrote, once.
+    assert _inject_includes_into_core_h(hdr, "x", [], root=tmp_path) is True
+    assert "dep_core.h" not in hdr.read_text(encoding="utf-8")
+    assert _inject_includes_into_core_h(hdr, "x", [], root=tmp_path) is False
 
 
 def test_inject_skips_dep_without_a_header(tmp_path):

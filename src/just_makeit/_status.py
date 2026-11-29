@@ -1256,6 +1256,11 @@ def run(
     # code: the example is author text jm does not rewrite, so a gating
     # finding would be one the author could clear only by retyping jm's.
     _example_drift = _ctorsig.example_drift(root, cfg)
+    # gh-2954: a public header still including a dependency that does not
+    # ship, in a line jm cannot claim and so will not remove. Advisory.
+    from ._init import unlinked_includes
+
+    _unlinked = unlinked_includes(root, cfg)
     from . import _libwiring
     from . import _procglobal
 
@@ -1614,6 +1619,11 @@ def run(
                         }
                         for e in _example_drift
                     ],
+                    # gh-2954: advisory, as `create_example_drift`.
+                    "unlinked_includes": [
+                        {"path": p, "line": ln, "dependency": d}
+                        for p, ln, d, _why in _unlinked
+                    ],
                     "unparseable_stubs": [
                         {
                             "path": p,
@@ -1813,12 +1823,14 @@ def run(
         if _sacred:
             # Not "will rewrite", and not "never changes" either: apply
             # APPENDS a definition the manifest declares and the file
-            # does not have (gh-1294). It never edits or removes a line
-            # the author wrote. Saying either absolute was wrong in one
-            # direction or the other.
+            # does not have (gh-1294), and takes back an include jm itself
+            # tagged (gh-2954). It never edits or removes a line the author
+            # wrote. Saying either absolute was wrong in one direction or
+            # the other.
             print(
                 f"STALE ({len(_sacred)}) — yours; `jm apply` will ADD "
-                "a missing definition, never rewrite what you wrote:"
+                "a missing definition and take back an include it tagged, "
+                "never rewrite what you wrote:"
             )
             _emit(_sacred)
             print(
@@ -2722,6 +2734,26 @@ def run(
         print(f"  {_report.verdict('EXAMPLE')}")
         print()
 
+    # gh-2954: printed under --check too, since the exit code does not
+    # carry it.
+    if _unlinked:
+        print(
+            f"UNLINKED INCLUDE ({len(_unlinked)}) — a public header holds a"
+            " dependency include jm will not remove:"
+        )
+        for p, ln, _dep, why in _unlinked:
+            print(f"  ~ {p}:{ln}  {why}")
+        print(
+            "  Advisory: jm removes only the line exactly as it writes it,"
+            " the dependency's\n"
+            "  header in quotes tagged `/* jm:depends_on <name> */`. If an"
+            " earlier jm wrote this\n"
+            "  line, delete it; if the header needs it, the dependency is not"
+            " test_only."
+        )
+        print(f"  {_report.verdict('UNLINKED INCLUDE')}")
+        print()
+
     # gh-806: advisory, and printed beside the orphans because they are the
     # same discovery from opposite ends — one target covers nothing because
     # its content moved, the other because it never had any.
@@ -3182,6 +3214,7 @@ def run(
         _sil += (
             f"; {len(_example_drift)} stale example" if _example_drift else ""
         )
+        _sil += f"; {len(_unlinked)} unlinked include" if _unlinked else ""
         # gh-949: a file jm ships a newer version of is not "up to date",
         # even though `apply` cannot fix it. Same qualification as
         # `unreconciled` beside it, for the same gh-767 reason.
@@ -3404,6 +3437,7 @@ def run(
                 if _example_drift
                 else ""
             )
+            + (f", {len(_unlinked)} unlinked include" if _unlinked else "")
             + (
                 f", {len(unparseable_entries)} unparseable{_report.mark('UNPARSEABLE')}"
                 if unparseable_entries

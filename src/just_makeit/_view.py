@@ -432,7 +432,7 @@ def run(
     if create_core and _inject_includes_into_core_h(
         core_h,
         home,
-        C.depends_on(cfg, home),
+        C.depends_on_raw(cfg, home),
         extra=C.param_headers(cfg, home),
         root=root,
     ):
