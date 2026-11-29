@@ -9105,7 +9105,7 @@ def varargs_core_c(object_name: str, method_name: str) -> str:
 def view_signature_override_members(
     cfg: dict, component: str, view: dict
 ) -> "list[str]":
-    """Wrapper names on *view* whose body jm owns and must re-render.
+    """Members of *view* whose binding jm owns and must re-render.
 
     A gh-1012 signature override reuses a Python name the view already has a
     wrapper for — the one inherited from the parent, converting the parent's
@@ -9121,9 +9121,8 @@ def view_signature_override_members(
     incremental path disagree with `apply` while this was threaded by hand.
     """
     parents = {m["name"] for m in methods(cfg, component)}
-    cls = view.get("class_name", "")
     return [
-        f"{cls}_{m['name']}"
+        m["name"]
         for m in view_methods(view)
         # gh-1951: and `reset`, whose wrapper the view inherits built in.
         if (m["name"] in parents or m["name"] == "reset") and m.get("fn")

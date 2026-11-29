@@ -3507,7 +3507,7 @@ def run(
     # gh-1951: the wrapper a module fragment holds under this name is the
     # built-in's, withdrawn above with its body, so it is not preserved.
     if _withdrew_builtin:
-        cfg.setdefault(object_name, {})["_replaced_builtin"] = method_name
+        cfg.setdefault(object_name, {})["_reglue"] = (method_name, "")
 
     # 3. Regenerate ext.c (with updated method wrappers)
     # gh-1319: bound on BOTH paths. Assigned in one branch and read after the
