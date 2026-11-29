@@ -1498,6 +1498,7 @@ def _remove_view(
     and each function its own methods bind, named in the closing note.
     """
     from ._linkcheck import binding_sources
+    from ._view import ctors_of
 
     pkg = C.project_name(cfg)
     entry, where = _owner(cfg, obj, class_name)
@@ -1507,7 +1508,7 @@ def _remove_view(
     csym = CSYM.stem(cfg, obj)
     # Where each lives: the constructor in the core that owns it (gh-2681),
     # a method's `fn` in the parent's.
-    left = {home: [entry["create_fn"]]}
+    left = {home: [fn for fn, _ in ctors_of(cfg, obj, entry)]}
     parents = {m.get("name") for m in cfg[obj].get("methods", [])}
     left.setdefault(obj, []).extend(
         C.method_c_symbol(csym, m)

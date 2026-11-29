@@ -280,7 +280,7 @@ def drift(root: Path, cfg: dict) -> list[CtorDrift]:
     names a command that refuses on it (gh-2087).
     """
     from . import _glue
-    from ._view import create_params_of
+    from ._view import ctors_of
 
     pkg = C.project_name(cfg) or ""
     out: list[CtorDrift] = []
@@ -305,7 +305,7 @@ def drift(root: Path, cfg: dict) -> list[CtorDrift]:
                 ctors.append(
                     (
                         v["create_fn"],
-                        create_params_of(cfg, comp, v),
+                        ctors_of(cfg, comp, v)[0][1],
                         # gh-2681: declared where its core is.
                         C.view_create_core(cfg, comp, v),
                     )

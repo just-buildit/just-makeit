@@ -1,0 +1,1 @@
+- **A view's dispatch constructors are declared and stubbed (gh-2951).** A view declaring an `optional` array or a dtype dispatch in its own `init_params` called a `create_fn` / `real_create_fn` that nothing declared, so the extension did not compile; `jm view` and `apply` now write both, as for an object.
