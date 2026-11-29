@@ -4324,13 +4324,14 @@ def _declared_method_decls(cfg: dict, comp: str, temp_root: Path) -> list[str]:
 
 
 def _property_accessor_decls(cfg: dict, comp: str) -> list[str]:
-    """Getter/setter prototypes for *comp*'s plainly-backed properties.
+    """Accessor prototypes for the properties that call into *comp*'s core.
 
-    Only properties with no other backing: a ``field`` lives in the struct, an
-    ``expr`` is inline, a ``buf_field`` is a buffer view, and a container /
-    codec property's accessors are the user's to declare (see
-    ``_property.run``). Those shapes declare nothing here, so offering a
-    prototype for them would be wrong rather than merely redundant.
+    A plainly-backed property's getter and setter, and a container
+    property's count, key and value accessors (gh-3001), the declarations
+    ``jm property`` writes. A ``field`` lives in the struct, an ``expr`` is
+    inline and a ``buf_field`` is a buffer view: those declare nothing here,
+    so offering a prototype for them would be wrong rather than merely
+    redundant.
 
     gh-3001: *comp*'s views' own properties too, whose accessors are
     functions of its core. One declaration per name, the object's first: a
@@ -4338,7 +4339,11 @@ def _property_accessor_decls(cfg: dict, comp: str) -> list[str]:
     """
     from . import _types as _T
     from ._context._diagnostics import setter_return_type
-    from ._property import buffer_status_decls, plain_accessor_decls
+    from ._property import (
+        buffer_status_decls,
+        container_accessor_decls,
+        plain_accessor_decls,
+    )
 
     out: list[str] = []
     rows = list(C.properties(cfg, comp))
@@ -4347,13 +4352,13 @@ def _property_accessor_decls(cfg: dict, comp: str) -> list[str]:
     for p in rows:
         # gh-2543: a buffer view's status function, the one C call it makes.
         out += buffer_status_decls(p, csym=CSYM.stem(cfg, comp))
+        if _T.is_container_type(p.get("type", "")):
+            out += container_accessor_decls(p, csym=CSYM.stem(cfg, comp))
+            continue
         if (
             truthy(p.get("field"))
             or p.get("expr")
             or p.get("buf_field")
-            or p.get("codec")
-            or p.get("value_fn")
-            or p.get("count_fn")
             # gh-788: a capsule property reads a pointer it already has —
             # pure glue, like expr/buf_field, so nothing is declared.
             or p.get("capsule")
@@ -4363,7 +4368,7 @@ def _property_accessor_decls(cfg: dict, comp: str) -> list[str]:
         # gh-2347: a json property's getter is declared like a plain one,
         # returning the `char *` the binding parses and frees.
         if ctype not in _T._CTYPE_META and not _T.is_json_type(ctype):
-            continue  # dict/list/tuple and friends are declared by the user
+            continue  # any other type's accessors are the user's
         out += plain_accessor_decls(
             comp,
             p["name"],

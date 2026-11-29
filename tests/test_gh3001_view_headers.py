@@ -280,6 +280,73 @@ def test_the_view_members_build(tmp_path: Path) -> None:
     _build(root)
 
 
+#: A container property's keys, and the accessors its binding calls.
+CONTAINERS = {
+    "dict": (
+        {"name": "tags", "type": "dict", "value_type": "int"},
+        (
+            "size_t demo_lo_num_tags(const demo_lo_state_t *state);",
+            "const char *demo_lo_tags_key(",
+            "int demo_lo_tags_value(",
+        ),
+    ),
+    "named": (
+        {
+            "name": "rows",
+            "type": "list",
+            "value_type": "const char *",
+            "count_fn": "demo_lo_row_count",
+            "value_fn": "demo_lo_row_at",
+        },
+        (
+            "size_t demo_lo_row_count(const demo_lo_state_t *state);",
+            "const char *demo_lo_row_at(",
+        ),
+    ),
+    "object-values": (
+        {"name": "meta", "type": "tuple"},
+        ("size_t demo_lo_num_meta(",),
+    ),
+}
+
+
+@pytest.mark.parametrize("where", ["object", "view"])
+@pytest.mark.parametrize("case", CONTAINERS)
+def test_a_container_added_in_the_manifest_is_declared(
+    tmp_path: Path, case: str, where: str
+) -> None:
+    """A module object's, and a view's: ``jm property`` declares these."""
+    prop, protos = CONTAINERS[case]
+    root = _project(tmp_path)
+    if where == "view":
+        _view(root)
+        _edit_view(root, properties=[prop])
+        _apply_view_edit(root)
+    else:
+        cfg = C.load(root)
+        cfg["lo"]["properties"] = [prop]
+        C.save(root, cfg)
+        _jm(root, "apply")
+    for proto in protos:
+        assert _flat(root).count(proto) == 1, _flat(root)
+    _jm(root, "status", "--check")
+
+
+@_NEEDS_BUILD
+def test_scalar_containers_added_in_the_manifest_build(
+    tmp_path: Path,
+) -> None:
+    root = _project(tmp_path)
+    cfg = C.load(root)
+    cfg["lo"]["properties"] = [
+        CONTAINERS["dict"][0],
+        CONTAINERS["named"][0],
+    ]
+    C.save(root, cfg)
+    _jm(root, "apply")
+    _build(root)
+
+
 # -- views in another module, and create_core --------------------------------
 
 
