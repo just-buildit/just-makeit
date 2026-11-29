@@ -54,8 +54,16 @@ from ._context._parse import INT_RANGE_GUARD_RE, REQUIRED_CAPSULE_RE
 # both ``{name, meth, flags, DOC}`` and ``{name, get, set, DOC, closure}``.
 _DOC_FIELD = 3
 
-_METHODS_RE = re.compile(r"static\s+PyMethodDef\s+\w+\s*\[\s*\]\s*=\s*\{")
-_GETSET_RE = re.compile(r"static\s+PyGetSetDef\s+\w+\s*\[\s*\]\s*=\s*\{")
+# The OBJECT's member tables. A streamable object's fragment also defines
+# its iterator type's (`<Obj>StreamIter_methods`), which is fixed glue and
+# may come first: every first-match reader -- the splices, the drops, the
+# audits -- reached the iterator's table instead (gh-2918).
+_METHODS_RE = re.compile(
+    r"static\s+PyMethodDef\s+(?!\w*StreamIter_)\w+\s*\[\s*\]\s*=\s*\{"
+)
+_GETSET_RE = re.compile(
+    r"static\s+PyGetSetDef\s+(?!\w*StreamIter_)\w+\s*\[\s*\]\s*=\s*\{"
+)
 # gh-1267: the two tables `_record.descriptor_c` emits. Both carry their doc
 # in field 1 -- `{name, DOC}` for a field row, `{qualname, DOC, fields, n}`
 # for the descriptor -- rather than at `_DOC_FIELD` like the two above.
@@ -67,7 +75,8 @@ _SS_DESC_RE = re.compile(
 )
 _SS_DOC_FIELD = 1
 _TP_DOC_RE = re.compile(r"\.tp_doc\s*=\s*")
-_TYPE_RE = re.compile(r"static\s+PyTypeObject\s+\w+\s*=\s*\{")
+# The object's type, not its stream iterator's (gh-2918, as for the tables).
+_TYPE_RE = re.compile(r"static\s+PyTypeObject\s+(?!\w*StreamIter)\w+\s*=\s*\{")
 # The PyTypeObject slot each array kind is wired into. A freshly spliced array
 # is inert until the type points at it (gh-627).
 _ARRAY_SLOT = {"PyMethodDef": "tp_methods", "PyGetSetDef": "tp_getset"}
@@ -363,8 +372,11 @@ def _insert_tp_doc(
 
 
 def _tp_doc_span(text: str, mask: str) -> tuple | None:
-    """Span and text of the ``.tp_doc`` value, up to its terminating comma."""
-    m = _TP_DOC_RE.search(mask)
+    """Span and text of the object type's ``.tp_doc`` value, up to its
+    terminating comma -- searched from the object's `_TYPE_RE`, so a stream
+    iterator type defined earlier in the fragment is not read (gh-2918)."""
+    t = _TYPE_RE.search(mask)
+    m = _TP_DOC_RE.search(mask, t.start() if t else 0)
     if not m:
         return None
     start = m.end()
@@ -1076,6 +1088,10 @@ def _splice_rows(
             # The start of the line after the predecessor's own line.
             nl = target.find("\n", ends[prev])
             at = len(target) if nl == -1 else nl + 1
+            # Past a blank separator: a render's empty slot sits after its
+            # predecessor, and the slot's rows come after that blank.
+            while target.startswith("\n", at):
+                at += 1
             # At the indent the predecessor's entry opens at.
             lead = target[target.rfind("\n", 0, held[prev]) + 1 : held[prev]]
             indent = lead[: len(lead) - len(lead.lstrip())]
@@ -4253,7 +4269,10 @@ def reconcile_fragment(
         _ref_funcs = O._extract_c_function_bodies(reference)
         _own = {n: _ref_funcs[n] for n in _own_names if n in _ref_funcs}
         if _own:
-            updated = O._restore_c_function_bodies(updated, _own)
+            # Whole, by name: these are jm's outright, and the stream glue
+            # is exactly what `_restore_c_function_bodies` declines to
+            # restore (gh-2918).
+            updated = O.replace_functions(updated, _own)
         # gh-2918: a record wrapper jm owns (gh-2889) builds its rows into
         # the file-scope descriptor beside it, so the descriptor -- its
         # fields, its arity -- is the same declaration and moves with it;

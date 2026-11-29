@@ -171,13 +171,39 @@ def _fresh(root: Path, tmp: Path) -> "dict[str, str]":
     return other
 
 
+#: gh-2918: the shapes whose fragment render varies with the members (the
+#: stream glue, the teardown, the serializable triplet, the constructor), in
+#: `test_gh2057_verb_leaves_what_apply_writes.SHAPES`. Every case of a verb
+#: that adds or removes a member runs on each in every `make test`: the
+#: stream glue went unrefreshed because no home shape had any.
+MEMBER_SHAPES = frozenset(
+    {
+        "stream-in-module",
+        "async-stream-in-module",
+        "serializable-in-module",
+        "destroy-in-module",
+        "blockwise-in-module",
+        "varout-in-module",
+        "init-param-in-module",
+        "required-in-module",
+        "no-state-in-module",
+    }
+)
+#: The verbs that add or take out a member of an existing object.
+MEMBER_VERBS = frozenset(
+    {"method", "property", "warning", "error", "view", "add", "remove",
+     "record"}
+)  # fmt: skip
+
+
 def _params():
     full = os.environ.get(FULL_ENV) == "1"
     for verb, cname, sname in _runs():
         case, shape = CASES[verb][cname], SHAPES[sname]
         if "module" not in shape.has or case.refuses:
             continue
-        if full or sname in _home(verb, cname):
+        member = sname in MEMBER_SHAPES and verb in MEMBER_VERBS
+        if full or member or sname in _home(verb, cname):
             yield pytest.param(
                 verb, cname, sname, id=f"{verb}-{cname}@{sname}"
             )
