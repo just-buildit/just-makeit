@@ -22,6 +22,7 @@ from pathlib import Path
 
 from . import _config as C
 from ._keys import truthy
+from ._links import lexical
 from . import _csym as CSYM
 from . import _glue
 from . import _linkcheck
@@ -280,8 +281,8 @@ def _header_closure(root: Path, spelling: str) -> str:
     """
     from ._object import _LOCAL_INCLUDE_RE, _resolve_quoted_include
 
-    inc = INC.inc_dir(root).resolve()
-    first = INC.resolve(root, spelling).resolve()
+    inc = lexical(INC.inc_dir(root))
+    first = lexical(INC.resolve(root, spelling))
     seen, todo, parts = set(), [first], []
     while todo:
         path = todo.pop()

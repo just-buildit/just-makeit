@@ -81,13 +81,6 @@ def find(
     return next((c for c in cands if c.is_file()), None)
 
 
-def project_c_files(root: Path) -> "list[Path]":
-    """Every C or C++ file of the project (`_upgrade._project_files`)."""
-    from . import _upgrade
-
-    return _upgrade._project_files(root, lambda p: p.suffix in C_SUFFIXES)
-
-
 def scan(
     root: Path, cfg: dict, files: "list[Path]"
 ) -> "tuple[list[Include], list[tuple[Path, int, str]]]":

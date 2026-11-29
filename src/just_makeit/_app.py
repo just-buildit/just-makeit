@@ -2728,7 +2728,11 @@ def remove(root: Path, cfg: dict, entry: dict) -> "list[Path]":
     rest = {**cfg, "app": [e for e in C.apps(cfg) if e is not entry]}
     if entry["target"] == "c":
         app_dir = INC.app_path(root)
-        if app_dir.is_dir() and not any(app_dir.iterdir()):
+        if (
+            app_dir.is_dir()
+            and not app_dir.is_symlink()
+            and not any(app_dir.iterdir())
+        ):
             _rm(app_dir)
         cmake = root / "CMakeLists.txt"
         if cmake.is_file() and _splice_cmake(cmake, rest, root):

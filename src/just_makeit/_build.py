@@ -16,6 +16,7 @@ from pathlib import Path
 
 from . import _config as C
 from . import _incpath as INC
+from . import _links as LK
 from . import _testrun
 from ._bench import _project_python
 
@@ -114,6 +115,20 @@ def _ensure_built(root: Path, build_dir: Path) -> None:
     _cmake_build(root, build_dir)
 
 
+def _refuse_outputs(root: Path, also: tuple = ()) -> None:
+    """Ask `_links` about everything a build of *root* works on (gh-2947).
+
+    A ``.venv`` behind a link is the project's environment. The ``make``
+    backend's Makefile may install numpy or pytest into it, which is what it
+    is for. The ``cmake`` backend only runs the venv's interpreter, so when
+    that venv is outside the project the interpreter is told to write no
+    bytecode there.
+    """
+    LK.refuse_toolchain(root, also=also)
+    if _backend(root) != "make":
+        LK.keep_venv_read_only(root)
+
+
 def cmd_build(rest: list[str]) -> None:
     """Build the project with its declared backend, then package a wheel.
 
@@ -123,6 +138,8 @@ def cmd_build(rest: list[str]) -> None:
     interpreter, which is the PEP 517 hook the project's own pyproject names.
     """
     root = Path.cwd()
+    # gh-2947: cmake, make and the packaging are processes of their own.
+    _refuse_outputs(root, also=tuple(rest[:1]))
     python = _project_python(root)
 
     if _backend(root) == "make":
@@ -230,7 +247,22 @@ def run_generated_pytest(proj: Path) -> bool:
     src_dir = proj / "src"
     if not src_dir.is_dir():
         return True
-    if not (list(proj.rglob("*.so")) + list(proj.rglob("*.pyd"))):
+    if not (
+        list(
+            LK.rglob(
+                proj,
+                "*.so",
+                why=LK.needs("the built extensions the tests import"),
+            )
+        )
+        + list(
+            LK.rglob(
+                proj,
+                "*.pyd",
+                why=LK.needs("the built extensions the tests import"),
+            )
+        )
+    ):
         return True
     env = os.environ.copy()
     env["PYTHONPATH"] = str(src_dir)
@@ -253,6 +285,7 @@ def cmd_test(rest: list[str]) -> None:
     runs CTest and then the Python suite, as before.
     """
     root = Path.cwd()
+    _refuse_outputs(root)
 
     if _backend(root) == "make":
         if rest:
@@ -299,7 +332,13 @@ def cmd_dry_run() -> None:
     # C sources
     native = INC.src_root(root)
     if native.is_dir():
-        c_files = sorted(native.rglob("*.c"))
+        c_files = sorted(
+            LK.rglob(
+                native,
+                "*.c",
+                why=LK.check("the C sources a build would compile"),
+            )
+        )
         if c_files:
             print("  C sources:")
             for f in c_files:
@@ -314,8 +353,18 @@ def cmd_dry_run() -> None:
     # Python package
     src = root / "src"
     if src.is_dir():
-        py_files = sorted(src.rglob("*.py"))
-        pyi_files = sorted(src.rglob("*.pyi"))
+        py_files = sorted(
+            LK.rglob(
+                src,
+                "*.py",
+                why=LK.check("the Python files a build would package"),
+            )
+        )
+        pyi_files = sorted(
+            LK.rglob(
+                src, "*.pyi", why=LK.check("the stubs a build would package")
+            )
+        )
         if py_files or pyi_files:
             print("  Python package:")
             for f in py_files + pyi_files:

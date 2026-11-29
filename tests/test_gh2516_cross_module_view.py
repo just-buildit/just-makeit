@@ -35,6 +35,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 from _compilers import default_cc  # noqa: E402
 from _jmrun import run_cli  # noqa: E402
+from _norepair import no_repair  # noqa: E402
 from just_makeit import _config as C  # noqa: E402
 from just_makeit._new import run as new_run  # noqa: E402
 from just_makeit._object import run as object_run  # noqa: E402
@@ -157,17 +158,6 @@ def test_a_view_status_method_raises_its_row():
 def test_the_class_doc_derives_from_the_parents_header():
     assert "A correlator tuned for a wide search." in Acquisition.__doc__
 '''
-
-
-def _no_repair(root: Path) -> None:
-    """Turn off the wheel's repair step, as gh-2127's build test does."""
-    pp = root / "pyproject.toml"
-    body = pp.read_text(encoding="utf-8")
-    old = 'command = "make just-build"\n'
-    assert body.count(old) == 1, "scaffold's [tool.just-buildit] changed"
-    pp.write_text(
-        body.replace(old, old + "repair = false\n"), encoding="utf-8"
-    )
 
 
 def _fill(core_c: Path, fn: str, body: str) -> None:
@@ -550,7 +540,7 @@ class TestTheBuildRuns:
         (tests / "test_gh2516_views.py").write_text(
             _PRODUCT_TEST, encoding="utf-8"
         )
-        _no_repair(root)
+        no_repair(root)
         built = run_cli("build", cwd=root)
         assert built.returncode == 0, built.stdout + built.stderr
         ran = run_cli("test", cwd=root)

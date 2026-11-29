@@ -1347,6 +1347,9 @@ the project's `.venv` when run in a project's root (a directory holding
 reboot anywhere else; `--help` names it. It prints the
 `source <path>/bin/activate` line to run. See [Get it](../index.md#get-it).
 
+What it does with a linked `.venv` is under
+[Symlinks](../configuration.md#symlinks).
+
 ```sh
 just-makeit install-deps             # the default venv, as above
 just-makeit install-deps ~/my-venv   # venv elsewhere

@@ -868,31 +868,93 @@ def main() -> None:
     names its root to `_undo.creating`, which removes it (gh-2111).
     """
     from ._report import Refusal
+    from . import _links
     from . import _undo
 
     args = sys.argv[1:]
-    with _undo.guard(
-        _project_changed_by(args),
-        creates=bool(args) and COMMANDS.get(args[0]) == CREATES,
-    ):
-        try:
-            _refuse_while_files_wait(sys.argv[1:])
-            changes = _project_changed_by(args)
-            _main()
-            # gh-2948: what it regenerated, its hand-written hooks compile
-            # against; refused here, `_undo` puts the tree back.
-            if changes is not None and not _HELP & set(args[1:]):
-                from ._apply import refuse_stale_hooks
+    creates = bool(args) and COMMANDS.get(args[0]) == CREATES
+    try:
+        # gh-2947: outermost, so what the undo guard puts back is asked too.
+        with (
+            _links.confined(_confinement(args)),
+            _undo.guard(_project_changed_by(args), creates=creates),
+        ):
+            try:
+                _refuse_while_files_wait(sys.argv[1:])
+                changes = _project_changed_by(args)
+                _main()
+                # gh-2948: what it regenerated, its hand-written hooks
+                # compile against; refused here, `_undo` puts the tree back.
+                if changes is not None and not _HELP & set(args[1:]):
+                    from ._apply import refuse_stale_hooks
 
-                refuse_stale_hooks(changes)
-            _undo.commit()
-        except Refusal as exc:
-            if _debug():
-                raise
-            sys.stdout.flush()
-            # gh-2440: one `error:` line per problem the refusal names.
-            print(exc.report(), file=sys.stderr)
-            sys.exit(1)
+                    refuse_stale_hooks(changes)
+                _undo.commit()
+            except _links.REFUSALS as exc:
+                _stop(exc)
+            except Refusal as exc:
+                if _debug():
+                    raise
+                sys.stdout.flush()
+                # gh-2440: one `error:` line per problem the refusal names.
+                print(exc.report(), file=sys.stderr)
+                sys.exit(1)
+            except OSError as exc:
+                _refuse_dangling(exc)
+    except _links.REFUSALS as exc:
+        # Raised by the undo record's own listing, before the command ran:
+        # nothing had been changed, so there is nothing to put back.
+        _stop(exc)
+    finally:
+        # gh-2947: what a command went on without is said once, however it
+        # ended.
+        _links.report_unchecked()
+
+
+def _stop(exc: BaseException) -> None:
+    """End the command on a refusal `_links` raised: one ``error:`` line,
+    exit 1 (the traceback with ``JM_DEBUG=1``)."""
+    if _debug():
+        raise exc
+    sys.stdout.flush()
+    print(f"error: {exc}", file=sys.stderr)
+    sys.exit(1)
+
+
+def _refuse_dangling(exc: OSError) -> None:
+    """Print *exc* as one ``error:`` line and exit 1 when a dangling
+    symlink, or a path that cannot be reached, is what stopped the command;
+    raise it otherwise (gh-2947).
+
+    A dangling link jm only passes by reads as no file. One at a file the
+    command needs -- a fragment the manifest includes, a ``_core.c`` it
+    edits, a directory it writes in -- leaves it nothing to read and
+    nowhere to write, and the stack above that is not what the author has
+    to fix.
+    """
+    from . import _links
+
+    name = exc.filename
+    link = None if name is None else _links.dangling_on(Path(name))
+    if link is None:
+        # The net under `_links.unreadable`: a path the command itself names
+        # that cannot be reached is one line, not a traceback.
+        said = _links.explain(exc)
+        if said is None or _debug():
+            raise exc
+        sys.stdout.flush()
+        print(f"error: {said}", file=sys.stderr)
+        sys.exit(1)
+    if _debug():
+        raise exc
+    sys.stdout.flush()
+    print(
+        f"error: {link} is a symlink to {os.readlink(link)}, which does not"
+        " exist, and jm needs a file there. Create the target or remove the"
+        " link.",
+        file=sys.stderr,
+    )
+    sys.exit(1)
 
 
 #: The tokens that ask a command for its usage instead of running it.
@@ -1064,6 +1126,27 @@ def _project_changed_by(args: "list[str]") -> "Path | None":
         return None
     root = Path.cwd()
     return root if (root / C.FILENAME).is_file() else None
+
+
+def _confinement(args: "list[str]") -> "Path | None":
+    """The project *args*' command may not write out of, if it has one yet
+    (gh-2947).
+
+    A command that changes a project works on the working directory, with a
+    manifest there or not (`jm bind` reads the tree). Any other works on it
+    only when it is a project. A command that creates one has none until it
+    names the directory (`_undo.creating`): nothing above that directory is
+    the project, and a link on the way to it is the user's.
+    """
+    from . import _config as C
+
+    kind = COMMANDS.get(args[0]) if args else None
+    if kind == CREATES:
+        return None
+    root = Path.cwd()
+    if kind == MUTATING or (root / C.FILENAME).is_file():
+        return root
+    return None
 
 
 def _main() -> None:

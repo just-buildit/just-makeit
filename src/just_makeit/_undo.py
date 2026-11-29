@@ -26,8 +26,10 @@ before it exits. Every other way out (a refusal, ``sys.exit(1)``, a crash,
 an interrupt) puts the tree back byte for byte.
 
 The record is the bytes of every file :func:`_apply.walk` reaches -- the
-walk `apply` already reads in full to report what it changed -- held for
-the length of one command. Measured 2026-10-08 on doppler, a large jm
+walk `apply` already reads in full to report what it changed -- and the
+target of every symlink it meets, held for the length of one command. A
+link is put back as the link it was, and what a command wrote through it
+is put back through it (gh-2947). Measured 2026-10-08 on doppler, a large jm
 project: 3649 files, 76 MB, read in about 60 ms from a warm cache.
 
 A command that CREATES its project (`jm new`) has no tree to record: its
@@ -46,6 +48,7 @@ refused the non-empty directory they were in).
 from __future__ import annotations
 
 import contextlib
+import os
 import shutil
 from pathlib import Path
 from typing import Iterator, Optional
@@ -77,6 +80,26 @@ class Undo:
     >>> (root / "kept.c").read_bytes(), (root / "new").exists()
     (b'/* mine */\\n', False)
 
+    A link is put back as a link, with what was written through it, and a
+    file made through a dangling one goes:
+
+    >>> (root / "real").write_bytes(b"1")
+    1
+    >>> (root / "link").symlink_to("real")
+    >>> (root / "dangling").symlink_to("later")
+    >>> from just_makeit._links import confined
+    >>> with confined(root):
+    ...     undo = Undo(root)
+    ...     _ = (root / "dangling").write_bytes(b"made")
+    ...     _ = (root / "link").write_bytes(b"jm")
+    ...     (root / "link").unlink()
+    ...     _ = (root / "link").write_bytes(b"a regular file")
+    ...     _ = undo.rollback()
+    >>> (root / "link").is_symlink(), (root / "real").read_bytes()
+    (True, b'1')
+    >>> (root / "dangling").is_symlink(), (root / "later").exists()
+    (True, False)
+
     A committed record puts nothing back:
 
     >>> undo = Undo(root)
@@ -98,6 +121,8 @@ class Undo:
 
     def __init__(self, root: Path) -> None:
         from ._apply import walk
+        from ._links import escapes, exists, is_dir, is_file, is_symlink
+        from ._links import record, unreadable
 
         self._root = root
         #: When the root is one the command creates, the outermost of it
@@ -108,12 +133,37 @@ class Undo:
             self._owned = root
             while not self._owned.parent.exists():
                 self._owned = self._owned.parent
+        #: The bytes each path reads as, through a link too.
         self._files: "Optional[dict[Path, bytes]]" = {}
+        #: Each link's target as written, and whether it is a directory's.
+        self._links: "dict[Path, tuple[str, bool]]" = {}
+        #: The links whose target was not there.
+        self._dangling: "set[Path]" = set()
         self._dirs: "set[Path]" = set()
-        for base, names in walk(root):
+        reading = record("the files a failed command puts back")
+        for base, names in walk(root, why=reading):
             self._dirs.add(base)
             for name in names:
-                self._files[base / name] = (base / name).read_bytes()
+                path = base / name
+                if is_symlink(path, reading):
+                    self._links[path] = (
+                        os.readlink(path),
+                        is_dir(path, reading),
+                    )
+                    if not exists(path, reading):
+                        self._dangling.add(path)
+                # Not a file: a dangling link, or one to a directory, a
+                # device or a pipe. There are no bytes to hold.
+                # Nor of what a link takes out of the project: jm may not
+                # write it, so there is nothing to put back, and a link to
+                # a dataset is never read.
+                if is_file(path, reading) and escapes(path, root) is None:
+                    try:
+                        self._files[path] = path.read_bytes()
+                    except OSError as error:
+                        # A file it cannot read is not in the record, so
+                        # the write hook holds jm out of it (or refuses).
+                        unreadable(path, error, reading)
 
     def commit(self) -> None:
         """Keep the tree as it is now: :meth:`rollback` becomes a no-op."""
@@ -122,33 +172,62 @@ class Undo:
     def rollback(self) -> int:
         """Put the tree back as it was; return how many files that changed.
 
-        A file the command created is deleted, one it changed or deleted
-        is written back, and then a directory it created is removed once
-        it is empty, deepest first, and one it deleted is made again.
+        A file or link the command created is deleted; then every link is
+        made again where it is gone or points elsewhere, and what a command
+        created through a dangling one is deleted; then each file changed
+        or deleted is written back, through its link if it is one; and
+        last a directory the command created is removed once it is empty,
+        deepest first, and one it deleted is made again.
         """
         from ._apply import walk
+        from ._links import created, rollback
 
         if self._files is None:
             return 0
         if self._owned is not None:
             return self._remove_owned()
         dirs: "set[Path]" = set()
-        files: "set[Path]" = set()
-        for base, names in walk(self._root):
+        entries: "set[Path]" = set()
+        for base, names in walk(
+            self._root, why=rollback("the files being put back")
+        ):
             dirs.add(base)
-            files.update(base / name for name in names)
+            entries.update(base / name for name in names)
         changed = 0
-        for path in files - self._files.keys():
-            path.unlink()
-            changed += 1
+        # What a dangling link was waiting for may be anyone's: an IDE
+        # configuring `build/` while the command ran. Kept unless this
+        # command was seen to create it.
+        awaited = {os.path.realpath(p) for p in self._dangling}
+        for path in entries - self._files.keys() - self._links.keys():
+            if os.path.realpath(path) in awaited and not created(path):
+                continue
+            # `unlink` takes a link, never what it points at.
+            if path.is_symlink() or path.is_file():
+                path.unlink()
+                changed += 1
+        for path, (target, is_dir) in self._links.items():
+            if not path.is_symlink() or os.readlink(path) != target:
+                if path.is_dir() and not path.is_symlink():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink(missing_ok=True)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.symlink_to(target, target_is_directory=is_dir)
+                changed += 1
+            if path in self._dangling and path.is_file() and created(path):
+                # Dangling when recorded, and this command made the file --
+                # so it is somewhere jm may write: the hook refuses before
+                # it records.
+                path.resolve().unlink()
+                changed += 1
         for path, data in self._files.items():
-            if path in files and path.read_bytes() == data:
+            if path.is_file() and path.read_bytes() == data:
                 continue
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
             changed += 1
         for d in sorted(dirs - self._dirs, key=lambda d: -len(d.parts)):
-            if d.is_dir() and not any(d.iterdir()):
+            if d.is_dir() and not d.is_symlink() and not any(d.iterdir()):
                 d.rmdir()
         for d in self._dirs - dirs:
             d.mkdir(parents=True, exist_ok=True)
@@ -186,7 +265,8 @@ class Undo:
         if not owned.is_dir():
             owned.unlink()
             return 1
-        removed = sum(1 for p in owned.rglob("*") if not p.is_dir())
+        # Not `_links.rglob`: what a link points at is not being removed.
+        removed = sum(len(names) for _, _, names in os.walk(owned))
         shutil.rmtree(owned)
         return removed
 
@@ -218,11 +298,29 @@ def guard(root: "Optional[Path]", *, creates: bool = False) -> Iterator[None]:
     under the tree, gh-2828) says which path it left, on one more line, and
     does not raise: the command's own refusal or crash is the error the user
     sees.
+
+    The project `_links` confines a command to is what it was on entry
+    when the guard leaves: :func:`creating` names a new one, and that is
+    the guard's to give back, not only the enclosing `confined`'s, since a
+    caller that opens no `confined` would leave every later command in the
+    process confined to a project that is gone.
+
+    Guards nest: an inner guard puts the outer one's record back when it
+    leaves, so the outer still rolls back what it recorded. A put-back that
+    fails for ANY reason, not only an ``OSError``, is reported the same way
+    and never replaces the error that stopped the command. That includes the
+    refusals `_links` raises as a ``BaseException`` (:data:`REFUSALS`): one
+    raised while the tree is being put back is a path that could not be put
+    back, never a reason to leave the rest where it is.
     """
     global _active, _awaiting_root
     if root is None and not creates:
         yield
         return
+    from ._links import REFUSALS, project, project_back
+
+    was = project()
+    outer = _active, _awaiting_root
     _active = None if root is None else Undo(root)
     _awaiting_root = root is None
     try:
@@ -231,18 +329,29 @@ def guard(root: "Optional[Path]", *, creates: bool = False) -> Iterator[None]:
         undo, _active, _awaiting_root = _active, None, False
         try:
             restored = undo.rollback() if undo is not None else 0
-        except OSError as exc:
+        except (Exception, *REFUSALS) as exc:
             # gh-2828: this runs on the way out of a command that failed, so
             # an error raised here would replace the one the user needs. Say
             # what is left, on a line of its own, and let the command's own
-            # error leave.
+            # error leave. An `OSError` names the path it failed on; any
+            # other is a bug in the put-back, and the root it was putting
+            # back is what to look at.
             assert undo is not None
-            left = Path(exc.filename) if exc.filename else undo.root
+            if isinstance(exc, OSError):
+                left = Path(exc.filename) if exc.filename else undo.root
+                why = exc.strerror or str(exc)
+            else:
+                left = undo.root
+                why = f"{type(exc).__name__}: {exc}"
             print(
                 f"just-makeit: could not {'remove' if undo.creates else 'put back'}"
-                f" {left}: {exc.strerror or exc}; it is left behind."
+                f" {left}: {why}; it is left behind."
             )
             restored = 0
+        finally:
+            # After the rollback, whose writes are asked of the new project.
+            project_back(was)
+            _active, _awaiting_root = outer
         if restored and undo is not None and undo.creates:
             print(
                 f"just-makeit: removed {undo.root} and the {restored}"
@@ -269,6 +378,10 @@ def creating(root: Path) -> None:
     """
     global _active, _awaiting_root
     if _awaiting_root:
+        from ._links import project_is
+
+        # gh-2947: from here the new directory is the project.
+        project_is(root)
         _active, _awaiting_root = Undo(root), False
 
 
