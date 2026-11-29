@@ -489,6 +489,14 @@ def sync(root: Path, cfg: dict) -> "tuple[list[str], list[str]]":
             continue
         s, e = c.span
         new = c.text[:s] + version + c.text[e:]
+        # gh-2906: a copy in a file `status_allow` names is the author's.
+        # Asked first (gh-1922): `status` does not count one, so it is not
+        # named as a copy `status --check` reports either.
+        if not C.may_write_module_file(cfg, None, root, c.path):
+            from ._object import kept
+
+            kept(c.path)
+            continue
         back = c.slot.locate(new)
         if back is None or new[back[0] : back[1]] != version:
             unwritable.append(
@@ -496,12 +504,6 @@ def sync(root: Path, cfg: dict) -> "tuple[list[str], list[str]]":
                 f"{version!r}, so it still says {c.value!r} and "
                 "`jm status --check` reports the difference"
             )
-            continue
-        # gh-2906: a copy in a file `status_allow` names is the author's.
-        if not C.may_write_module_file(cfg, None, root, c.path):
-            from ._object import kept
-
-            kept(c.path)
             continue
         _textio.write_text(c.path, new)
         written.append(c.slot.rel)

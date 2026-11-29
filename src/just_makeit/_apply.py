@@ -3456,7 +3456,8 @@ def _refresh_family_invocation(path: Path, family: "C.CoreFamily") -> bool:
             _report.warn(
                 f"{path.name}: the {family.macro}( invocation never closes;"
                 " jm leaves the header alone until it does.",
-                gates=True,
+                # gh-1922: no `status` row, so not marked as one.
+                gates=False,
             )
             return False
         end = i + 1
@@ -3468,7 +3469,7 @@ def _refresh_family_invocation(path: Path, family: "C.CoreFamily") -> bool:
             f"{path.name} invokes {family.macro} {len(spans)} times; jm keeps"
             " exactly one in sync with the manifest's core_args and cannot"
             " tell which is meant. Remove the others.",
-            gates=True,
+            gates=False,
         )
         return False
     if spans:
@@ -4462,7 +4463,8 @@ def _splice_missing_core_definitions(
                 "cannot enumerate and appending it could define the symbol "
                 "twice -- write it yourself, or say where by putting it in "
                 f"{INC.src_dir(comp, cfg)}/.",
-                gates=True,
+                # gh-1922: the build fails on it; no `status` row does.
+                gates=False,
             )
             continue
         # With its `/* <<IMPLEMENT: … >> */` marker, which is load-bearing
@@ -5170,7 +5172,7 @@ def _apply_manifest(
                     " the declaration and its _core.c definition (or"
                     " change the manifest key); see `jm status` (WHY).",
                     # `jm status --check` counts it (WHY).
-                    gates=True,
+                    gates=_report.gates_on("WHY"),
                 )
 
     # gh-2906: each component CMakeLists the bench target is appended to.
@@ -5260,14 +5262,21 @@ def _apply_manifest(
     # cannot take is putting the anchor back itself, since its position in a
     # file the author owns is a guess, and guessing wrong wires a component in
     # ahead of the targets it needs.
+    # gh-1922: `status_allow` exempts several of the findings below from
+    # `status --check`, and an exempted one is not marked `!`.
+    from ._status import _is_allowed
+
+    _allow = C.status_allow(cfg)
     for rel, anchor in unanchored:
         _report.warn(
             f"{rel} has no `{anchor}` line, so jm did not write "
             f"{CMAKE_SPLICE_ANCHORS[anchor]} into it. "
             "Restore the line (jm's scaffold puts it after "
-            "`enable_testing()`), or keep that wiring yourself and silence "
-            "this with [project] status_allow.",
-            gates=True,
+            "`enable_testing()`), or keep that wiring yourself and name "
+            "the file in [project] status_allow.",
+            gates=_report.gates_on(
+                "UNANCHORED", allowed=_is_allowed(rel, _allow)
+            ),
             stream=sys.stdout,
             indent="  ",
         )
@@ -5292,7 +5301,9 @@ def _apply_manifest(
         _report.warn(
             f"{_v.rel} says version {_v.found!r}, manifest says "
             f"{_v.expected!r} — one of these is stale",
-            gates=True,
+            gates=_report.gates_on(
+                "VERSION", allowed=_is_allowed(_v.rel, _allow)
+            ),
             stream=sys.stdout,
             indent="  ",
         )
@@ -5308,7 +5319,9 @@ def _apply_manifest(
             f"{_orphan.split('/')[2].removesuffix('_procglobal.h')} does not "
             "declare `process_global`. jm does not delete files — remove it, "
             "or re-declare the key",
-            gates=True,
+            gates=_report.gates_on(
+                "ORPHAN", allowed=_is_allowed(_orphan, _allow)
+            ),
             stream=sys.stdout,
             indent="  ",
         )
@@ -5322,7 +5335,9 @@ def _apply_manifest(
             f"{_declined} is a Python benchmark for an object that declares "
             "`no_python_bench`, so jm no longer renders or reconciles it. "
             "jm does not delete files — remove it, or drop the key",
-            gates=True,
+            gates=_report.gates_on(
+                "DECLINED", allowed=_is_allowed(_declined, _allow)
+            ),
             stream=sys.stdout,
             indent="  ",
         )
@@ -5336,7 +5351,9 @@ def _apply_manifest(
     for _md in _doc_mod.manifest_docs_with_sections(cfg, root):
         _report.warn(
             _doc_mod.manifest_doc_advice(_md),
-            gates=True,
+            gates=_report.gates_on(
+                "DOC", allowed=_is_allowed(_md.where, _allow)
+            ),
             stream=sys.stdout,
             indent="  ",
         )
@@ -5351,7 +5368,7 @@ def _apply_manifest(
                 f"{obj}.{name} default mismatch: "
                 f"manifest={m_dflt!r} header={h_dflt!r} "
                 f"({INC.core_rel(obj, cfg)}) — one of these is stale",
-                gates=True,
+                gates=_report.gates_on("DRIFT"),
                 stream=sys.stdout,
                 indent="  ",
             )

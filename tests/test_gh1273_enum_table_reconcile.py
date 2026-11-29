@@ -281,12 +281,15 @@ class TestTheSacredRuleStillHolds:
         assert '"sigmf",' in text
 
 
-class TestANonAppendChangeIsGated:
-    def test_reordering_warns_and_gates(self, project: Path):
+class TestANonAppendChangeIsLoud:
+    def test_reordering_warns_and_claims_no_gate(self, project: Path):
         """Order IS the C int, so a reorder re-numbers data already written.
 
         jm cannot repair that by rewriting a table, so it is the one enum
         change that has to be loud rather than silently fixed.
+
+        gh-1922: the warning said `status --check` fails on it, and it does
+        not -- the apply that prints it also rewrites the table.
         """
         assert _cli("apply", cwd=project).returncode == 0
         man = project / "just-makeit.toml"
@@ -300,7 +303,9 @@ class TestANonAppendChangeIsGated:
         r = _cli("apply", cwd=project)
         blob = r.stdout + r.stderr
         assert "changed by more than an append" in blob
-        assert "fail `jm status --check`" in blob
+        assert "`jm status` does not report this" in blob
+        assert "fail `jm status --check`" not in blob
+        assert _cli("status", "--check", cwd=project).returncode == 0
 
 
 class TestTheReconcilerIsFormattingInsensitive:

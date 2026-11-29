@@ -1,0 +1,13 @@
+- **What `jm status` says gates is now read from the table its exit code is
+    summed from** (gh-1922). The KWARGS footer said "Not counted as drift"
+    over a finding that was counted and exited 1. The same class:
+    `--strict-examples` printed "OK — up to date" and exited 1;
+    UNRECONCILED said only a missing guard counted, over a fragment KWARGS
+    had counted; `apply` marked `warning !` ("fails `jm status --check`")
+    for findings `status_allow` exempts and for ones no `status` row carries
+    (an enum reorder, an unclosed or doubled family invocation, a definition
+    missing beside extra core sources); and the docs table called
+    `SUPERSEDED` advisory, left `ORDER`'s cell blank and lacked several
+    headings. Each footer now says `Counted as drift:` or `Not drift:`, the
+    docs table marks what `status_allow` cannot exempt, and which findings
+    gate is unchanged.
