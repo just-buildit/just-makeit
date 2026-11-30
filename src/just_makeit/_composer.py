@@ -6497,12 +6497,27 @@ static int
         return -1;
     }}
 {settings_pop}
+    /* gh-3006: `segments` is the one positional; any other, or `segments`
+       given twice, was dropped without a word. */
+    if (PyTuple_GET_SIZE(args) > 1) {{
+        PyErr_Format(PyExc_TypeError,
+            "{cname}() takes at most 1 positional argument (%zd given)",
+            PyTuple_GET_SIZE(args));
+        Py_DECREF(kw);
+        return -1;
+    }}
     PyObject *segments = NULL; /* borrowed */
     if (PyTuple_GET_SIZE(args) >= 1)
         segments = PyTuple_GET_ITEM(args, 0);
     {{
         PyObject *o = PyDict_GetItemString(kw, "segments");
         if (o) {{
+            if (segments) {{
+                PyErr_SetString(PyExc_TypeError,
+                    "{cname}() got segments by position and keyword");
+                Py_DECREF(kw);
+                return -1;
+            }}
             segments = o;
             if (PyDict_DelItemString(kw, "segments") < 0) {{
                 Py_DECREF(kw);
