@@ -2510,14 +2510,20 @@ def run(
             # gh-2552: the constructor compared -- a `create_fn`, a view's.
             print(f"      header:   {d.fn}({d.declared})")
             print(f"      manifest: {d.fn}({d.rendered})")
-        print(
-            "  jm injects that declaration, so this is jm checking what it"
-            " wrote. It cannot\n"
-            "  tell which side is stale — fix one to match: while they"
-            " disagree,\n"
-            "  `jm regenerate` emits a create() that does not compile."
-            " See gh-1076."
-        )
+            # gh-3005: a view's side is known, and what to paste.
+            if d.view:
+                print(textwrap.indent(d.view_remedy(), "      "))
+        if any(not d.view for d in _ctor_drift):
+            print(
+                "  jm injects that declaration, so this is jm checking what it"
+                " wrote. It cannot\n"
+                "  tell which side is stale — fix one to match: while they"
+                " disagree,\n"
+                "  `jm regenerate` emits a create() that does not compile."
+                " See gh-1076."
+            )
+        else:
+            print("  See gh-1076.")
         print(f"  {_report.verdict('CTOR')}")
         print()
 

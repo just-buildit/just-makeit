@@ -9170,6 +9170,42 @@ def view_init_params(cfg: dict, component: str, view: dict) -> list[tuple]:
     return init_params(cfg, component)
 
 
+def view_ctor_inputs(cfg: dict, component: str, view: dict) -> dict:
+    """What shapes the constructor a view calls, beside the state fields.
+
+    The one list both halves of that constructor read: the binding's call
+    (``_object._make_view_ctx``) and the prototype jm declares and stubs
+    for it (``_view.ctors_of``). Each is keyed as
+    ``_context.make_state_ctx`` names it, so the result is splatted into
+    either. Two hand-written argument lists disagreed (gh-3005): the
+    prototype dropped the parent's ``--array-arg``s and kept its
+    ``no_ctor`` fields, which the call passes and leaves out, and the
+    extension did not compile.
+
+    A view takes its parent's ``array_args``, ``no_ctor`` fields and
+    ``no_state``; its ``init_params`` are its own or the parent's
+    (:func:`view_init_params`); its ``create_fn`` and ``create_why`` are
+    its own.
+
+    >>> got = view_ctor_inputs(
+    ...     {"o": {"array_args": [{"name": "h", "type": "float32"}],
+    ...            "state": [{"name": "k", "type": "int", "no_ctor": True}]}},
+    ...     "o", {"class_name": "V", "create_fn": "o_v"})
+    >>> got["array_args"], sorted(got["no_ctor_names"]), got["create_fn"]
+    ([('h', 'float32')], ['k'], 'o_v')
+    """
+    return {
+        "array_args": array_args(cfg, component),
+        "no_state": is_no_state(cfg, component),
+        "init_params": view_init_params(cfg, component, view),
+        "no_ctor_names": no_ctor_names(cfg, component),
+        "create_fn": view["create_fn"],
+        # gh-2552: the view's OWN switch -- its create_fn is its own C
+        # function, so the parent's create_why says nothing about it.
+        "create_why": view_create_why(view),
+    }
+
+
 def view_init_post_parse(cfg: dict, component: str, view: dict) -> str:
     """The ``init_post_parse`` snippet a view's ``tp_init`` runs (gh-2401).
 
