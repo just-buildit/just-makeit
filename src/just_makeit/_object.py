@@ -640,12 +640,11 @@ def _indent_body(body: str, indent: str = "    ") -> str:
 
     Strips leading/trailing whitespace from the full body first so that TOML
     triple-quoted strings with a leading newline don't produce a blank first
-    line.
+    line. A continued line is left as written (`_impl._indent_lines`).
     """
-    return "\n".join(
-        indent + line if line.strip() else line
-        for line in body.strip().splitlines()
-    )
+    from ._impl import _indent_lines
+
+    return _indent_lines(body.strip().split("\n"), indent)
 
 
 def _make_object_ctx(

@@ -99,9 +99,10 @@ def extract_body(filepath: Path, func_name: str) -> str:
 
     Both the definition and its closing brace are found on the code alone
     (`_docsync._structure`), so a name or a brace in a comment, a string, a
-    char literal or a preprocessor line does not count (gh-3004). A body
-    the preprocessor splits so that no one closing brace is right is refused
-    (`_docsync._body_end`) rather than lifted short.
+    char literal or a preprocessor line does not count (gh-3004). A function
+    defined more than once, and a body the preprocessor splits so that no
+    one closing brace is right, are refused (:func:`_function_braces`)
+    rather than picked from or lifted short.
 
     Example::
 
@@ -122,7 +123,12 @@ def extract_body(filepath: Path, func_name: str) -> str:
         )
         sys.exit(1)
 
-    span = _function_braces(text, func_name, str(filepath))
+    span = _function_braces(
+        text,
+        func_name,
+        str(filepath),
+        "Lift it by line range instead: --impl file::N:M.",
+    )
     if span is None:
         print(
             f"error: function '{func_name}' not found as a definition "
@@ -143,26 +149,51 @@ def extract_body(filepath: Path, func_name: str) -> str:
 
 
 def _function_braces(
-    text: str, func_name: str, where: str = ""
+    text: str, func_name: str, where: str, hint: str
 ) -> "tuple[int, int] | None":
-    """The braces of *func_name*'s definition in *text*, as offsets.
+    """The braces of *func_name*'s one definition in *text*, as offsets.
 
     None when *text* does not define it; the second offset is -1 when
     nothing closes the first. The one lookup :func:`extract_body` and
     :func:`patch_function_body` share.
+
+    Raises
+    ------
+    _report.Refusal
+        When *text* defines it more than once, naming each definition's
+        line and preprocessor branch: which one is compiled is the
+        preprocessor's answer, so jm picks none (gh-3004). Also when the
+        preprocessor splits the body (`_docsync._body_end`). Either way
+        the message names *where* the text came from and ends in *hint*.
     """
-    from . import _docsync
+    from . import _docsync, _report
 
     s = _docsync._structure(text)
-    found = _docsync._definition(s.mask, re.escape(func_name))
-    if found is None:
+    # ``(where it starts, its brace)`` per definition. A match starting
+    # before the last one's body closes is not another: it is nested in that
+    # body, or is a second signature over it.
+    found: "list[tuple[int, int]]" = []
+    past = -1
+    for _, start, brace in _docsync._definitions(s.mask, re.escape(func_name)):
+        if start >= past:
+            found.append((start, brace))
+            past = _docsync._match_brace(s.mask, brace)
+    if not found:
         return None
-    return found[1], _docsync._body_end(
-        s,
-        found[1],
-        func_name,
-        where=where,
-        hint="Lift it by line range instead: --impl file::N:M.",
+    if len(found) > 1:
+        each = ", ".join(
+            f"line {text.count(chr(10), 0, start) + 1}"
+            f" ({_docsync._branch_at(s, start)})"
+            for start, _ in found
+        )
+        at = f" in {where}" if where else ""
+        raise _report.Refusal(
+            f"{func_name} is defined {len(found)} times{at}: {each}."
+            f" jm does not pick one. {hint}"
+        )
+    open_idx = found[0][1]
+    return open_idx, _docsync._body_end(
+        s, open_idx, func_name, where=where, hint=hint
     )
 
 
@@ -226,14 +257,36 @@ def _normalise_indent(inner: str) -> str:
         lines.pop()
     if not lines:
         return ""
-    # Minimum indent of non-empty lines
-    non_empty = [ln for ln in lines if ln.strip()]
-    if not non_empty:
-        return ""
-    min_indent = min(len(ln) - len(ln.lstrip()) for ln in non_empty)
-    return "\n".join(
-        ln[min_indent:] if len(ln) >= min_indent else ln for ln in lines
+    # Minimum indent of the non-empty lines that start a line of their own;
+    # a continued one is part of the line above and is left as written.
+    continued = _continued(lines)
+    min_indent = min(
+        len(ln) - len(ln.lstrip())
+        for ln, c in zip(lines, continued)
+        if ln.strip() and not c
     )
+    return "\n".join(
+        ln[min_indent:] if not c and len(ln) >= min_indent else ln
+        for ln, c in zip(lines, continued)
+    )
+
+
+def _continued(lines: "list[str]") -> "list[bool]":
+    r"""Whether each of *lines* continues the one above it (gh-3004).
+
+    A backslash ending a line splices the next one onto it, so leading
+    space there is not indentation: inside a string literal it is part of
+    the string. A literal cannot cross a line any other way
+    (`_docsync._code_mask` reads it so), so this one test covers a literal,
+    a macro and a ``//`` comment alike.
+
+    >>> _continued(['puts("a\\', 'b");', "x();"])
+    [False, True, False]
+    """
+    return [
+        i > 0 and lines[i - 1].rstrip(" \t").endswith("\\")
+        for i in range(len(lines))
+    ]
 
 
 # ── transformation ────────────────────────────────────────────────────────────
@@ -317,13 +370,22 @@ def patch_function_body(
     text: str,
     func_name: str,
     impl_body: str,
+    where: str = "",
 ) -> str:
     """Replace the body of func_name in arbitrary C text with impl_body.
 
     Used to patch the step() body in an already-written _core.h.
-    Returns text unchanged if func_name is not found as a definition.
+    Returns text unchanged if func_name is not found as a definition, and
+    refuses one it cannot patch whole (:func:`_function_braces`), naming
+    *where* the text came from.
     """
-    span = _function_braces(text, func_name)
+    span = _function_braces(
+        text,
+        func_name,
+        where,
+        "Give it one definition, or remove `impl` and write the bodies"
+        " there yourself.",
+    )
     if span is None or span[1] < 0:
         return text
     open_idx, close_idx = span
@@ -333,6 +395,24 @@ def patch_function_body(
 
 def _indent4(body: str) -> str:
     """Indent each line of body by 4 spaces; blank lines become empty."""
+    lines = body.split("\n")
+    if lines and not lines[-1]:
+        lines.pop()
+    return _indent_lines([line if line.strip() else "" for line in lines])
+
+
+def _indent_lines(lines: "list[str]", indent: str = "    ") -> str:
+    r"""*lines* of a C body joined, each non-blank one indented by *indent*.
+
+    The one way an author's body is indented into jm's C. A line continuing
+    the one above (:func:`_continued`) is written as it is: indenting it
+    would change a string literal.
+
+    >>> print(_indent_lines(['puts("a\\', 'b");']))
+        puts("a\
+    b");
+    """
     return "\n".join(
-        "    " + line if line.strip() else "" for line in body.splitlines()
+        indent + line if line.strip() and not c else line
+        for line, c in zip(lines, _continued(lines))
     )

@@ -38,7 +38,7 @@ from . import _incpath as INC
 import functools
 import re
 from pathlib import Path
-from typing import NamedTuple
+from typing import Iterator, NamedTuple
 
 from . import _coerce
 from . import _config as C
@@ -185,7 +185,8 @@ class _Structure(NamedTuple):
 
     mask: str  #: code only, safe to count braces on
     alternates: "list[int]"  #: braces blanked as a branch's repeat
-    conds: "list[tuple[int, str]]"  #: ``(offset, word)`` per conditional
+    #: ``(offset, word, line)`` per conditional directive
+    conds: "list[tuple[int, str, str]]"
     forks: "list[_Fork]"
     macros: "frozenset[str]"  #: macros whose braces do not pair
 
@@ -233,7 +234,7 @@ def _structure(text: str) -> _Structure:
     logical = _MASK_RE.sub(_mask_one_line, text)
     live = _live(code)
     out = list(live)
-    conds: "list[tuple[int, str]]" = []
+    conds: "list[tuple[int, str, str]]" = []
     forks: "list[_Fork]" = []
     alternates: "list[int]" = []
     macros = set()
@@ -256,7 +257,7 @@ def _structure(text: str) -> _Structure:
             macros.add(w.group(2))
         if word not in _CONDITIONALS:
             continue
-        conds.append((a, word))
+        conds.append((a, word, line))
         if word.startswith("if"):
             stack.append((a, [line], [[]]))
         elif not stack:
@@ -292,7 +293,7 @@ def _structure(text: str) -> _Structure:
 def _splits_conditional(s: _Structure, open_idx: int, close_idx: int) -> bool:
     """Whether a conditional starts or ends outside the braces it is in."""
     depth = 0
-    for at, word in s.conds:
+    for at, word, _ in s.conds:
         if open_idx < at < close_idx:
             if word.startswith("if"):
                 depth += 1
@@ -301,6 +302,33 @@ def _splits_conditional(s: _Structure, open_idx: int, close_idx: int) -> bool:
             elif word == "endif":
                 depth -= 1
     return depth != 0
+
+
+def _branch_at(s: _Structure, at: int) -> str:
+    r"""The preprocessor branch the text at *at* sits in, for a message.
+
+    >>> t = "#ifdef A\nx\n#else\ny\n#endif\nz\n"
+    >>> s = _structure(t)
+    >>> [_branch_at(s, t.index(c)) for c in "xz"]
+    ['under `#ifdef A`', 'outside any conditional']
+    >>> _branch_at(s, t.index("y"))
+    'under `#else` of `#ifdef A`'
+    """
+    opened: "list[list[str]]" = []
+    for offset, word, line in s.conds:
+        if offset >= at:
+            break
+        if word.startswith("if"):
+            opened.append([line])
+        elif opened and word == "endif":
+            opened.pop()
+        elif opened:
+            opened[-1].append(line)
+    if not opened:
+        return "outside any conditional"
+    return "under " + ", ".join(
+        f"`{x[-1]}` of `{x[0]}`" if len(x) > 1 else f"`{x[0]}`" for x in opened
+    )
 
 
 def _unpaired(s: _Structure, open_idx: int, close_idx: int) -> str:
@@ -380,11 +408,8 @@ def _after_parens(mask: str, at: int) -> int:
 
 def _definition(mask: str, name_re: str) -> "tuple[str, int] | None":
     r"""``(name, index of its body's brace)`` for the first definition in
-    *mask* of a function whose name matches *name_re*, or None.
-
-    A definition is the name, its parameter list and then a brace, with
-    nothing between but attributes. So a prototype, a call (``if (f(x))
-    {``) and, on a code mask, a mention in a comment or string are not one.
+    *mask* of a function whose name matches *name_re*, or None
+    (:func:`_definitions`).
 
     >>> m = "void g(void) { if (f(1)) { } }\nint f(int a) __a((x)) {}"
     >>> _definition(m, "f")[1] == m.rindex("{")
@@ -392,13 +417,29 @@ def _definition(mask: str, name_re: str) -> "tuple[str, int] | None":
     >>> _definition("int f(int);", "f") is None
     True
     """
+    for name, _, brace in _definitions(mask, name_re):
+        return name, brace
+    return None
+
+
+def _definitions(mask: str, name_re: str) -> "Iterator[tuple[str, int, int]]":
+    """``(name, where it starts, index of its body's brace)`` for each
+    definition in *mask* of a function whose name matches *name_re*.
+
+    A definition is the name, its parameter list and then a brace, with
+    nothing between but attributes. So a prototype, a call (``if (f(x))
+    {``) and, on a code mask, a mention in a comment or string are not one.
+    Two may share a brace: a signature chosen by the preprocessor over one
+    body.
+    """
     for m in re.finditer(rf"\b(?:{name_re})(?=\s*\()", mask):
         at = _after_parens(mask, mask.index("(", m.end()) + 1)
         # `int (*f(void))(int) {`: a function returning a function pointer.
         if _RETURNS_FN_RE.search(mask[max(0, m.start() - 80) : m.start()]):
             tail = _TO_BODY_RE.match(mask, at)
             if tail:
-                return m.group(0), tail.end()
+                yield m.group(0), m.start(), tail.end()
+                continue
         while word := _ATTR_WORD_RE.match(mask, at):
             at = word.end()
             paren = _OPENS_PAREN_RE.match(mask, at)
@@ -406,8 +447,7 @@ def _definition(mask: str, name_re: str) -> "tuple[str, int] | None":
                 at = _after_parens(mask, paren.end())
         brace = _OPENS_BODY_RE.match(mask, at)
         if brace:
-            return m.group(0), brace.end() - 1
-    return None
+            yield m.group(0), m.start(), brace.end() - 1
 
 
 def _entry_spans(mask: str, body_start: int, body_end: int) -> list[tuple]:

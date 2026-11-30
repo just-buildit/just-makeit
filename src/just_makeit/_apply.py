@@ -1860,7 +1860,12 @@ def _patch_step_impls(root: Path, cfg: dict) -> list[Path]:
         original = h_path.read_text(encoding="utf-8")
         marker = _impl_marker(comp, root)
         marked_body = f"{marker}\n{impl_body}"
-        updated = I.patch_function_body(original, f"{csym}_step", marked_body)
+        updated = I.patch_function_body(
+            original,
+            f"{csym}_step",
+            marked_body,
+            where=h_path.relative_to(root).as_posix(),
+        )
         if updated != original:
             # Strip any existing marker line (whatever it said, however
             # stale) before comparing, so the warning tracks real code drift

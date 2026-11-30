@@ -200,6 +200,130 @@ def test_a_body_no_one_brace_ends_is_refused(tmp_path, source, why) -> None:
     assert _tree(root) == before
 
 
+_TWICE = (
+    "#ifdef FAST\nfloat\nkernel(float x)\n{\n    return x + 1.0f;\n}\n"
+    "#else\nfloat\nkernel(float x)\n{\n    return x;\n}\n#endif\n"
+)
+
+
+def test_a_function_defined_twice_is_refused_not_picked(tmp_path) -> None:
+    root = _new(tmp_path)
+    ref = tmp_path / "ref.c"
+    _textio.write_text(ref, _TWICE)
+    before = _tree(root)
+    r = run_cli("object", "o", "--impl", f"{ref}::kernel", cwd=root)
+    assert r.returncode != 0, r.stdout + r.stderr
+    assert "kernel is defined 2 times" in r.stderr, r.stderr
+    assert "line 3 (under `#ifdef FAST`)" in r.stderr, r.stderr
+    assert "line 9 (under `#else` of `#ifdef FAST`)" in r.stderr, r.stderr
+    assert "--impl file::N:M" in r.stderr, r.stderr
+    assert _tree(root) == before
+
+
+def test_apply_does_not_pick_one_of_two_steps(tmp_path) -> None:
+    """`apply` writes the manifest's `impl` into the header's step: with two
+    of them it names the header and writes neither."""
+    root = _new(tmp_path)
+    _ok(root, "object", "o", "--arg-type", "float", "--return-type", "float")
+    header = root / "native/inc/p/o/o_core.h"
+    text = _read(header)
+    steps = _extract_c_function_bodies(text, require_static=False)
+    step = steps["p_o_step"]
+    start = text.rindex("static", 0, text.index(step) + len(step))
+    one = text[start : text.index(step) + len(step)]
+    two = f"#ifdef FAST\n{one}\n#else\n{one}\n#endif"
+    _textio.write_text(header, text.replace(one, two))
+    toml = root / "objects/o.toml"
+    _textio.write_text(
+        toml, _read(toml).replace("[o]\n", "[o]\nimpl = 'return x;'\n")
+    )
+    before = _tree(root)
+    r = run_cli("apply", cwd=root)
+    assert r.returncode != 0, r.stdout + r.stderr
+    assert "p_o_step is defined 2 times in native/inc/p/o" in r.stderr, (
+        r.stderr
+    )
+    assert _tree(root) == before
+
+
+#: Compiles only if the two continued strings keep their bytes: "ab", and
+#: "a" + four spaces + "b".
+_STRINGS = (
+    '    typedef char kept_short[sizeof("a\\\nb") == 3 ? 1 : -1];\n'
+    '    typedef char kept_wide[sizeof("a\\\n    b") == 7 ? 1 : -1];\n'
+)
+
+
+@_BUILD
+def test_reindenting_leaves_a_continued_string_as_written(tmp_path) -> None:
+    """Every slot ``--impl`` lifts into: the header's step, the three
+    lifecycle bodies and a method."""
+    root = _new(tmp_path)
+    ref = tmp_path / "ref.c"
+    _textio.write_text(
+        ref,
+        f"float\nkernel(float x)\n{{\n{_STRINGS}    return x;\n}}\n"
+        f"void\nlife(void)\n{{\n{_STRINGS}}}\n",
+    )
+    _ok(
+        root,
+        "object",
+        "o",
+        "--arg-type",
+        "float",
+        "--return-type",
+        "float",
+        "--impl",
+        f"{ref}::kernel",
+        "--impl",
+        f"create::{ref}::life",
+        "--impl",
+        f"reset::{ref}::life",
+        "--impl",
+        f"destroy::{ref}::life",
+    )
+    _ok(
+        root,
+        "method",
+        "o",
+        "twice",
+        "--arg-type",
+        "float",
+        "--return-type",
+        "float",
+        "--impl",
+        f"{ref}::kernel",
+    )
+    header = _read(root / "native/inc/p/o/o_core.h")
+    core = _read(root / "native/src/o/o_core.c")
+    for line in _STRINGS.split("\n")[1:4:2]:  # the continued lines
+        assert f"\n{line}\n" in header, header
+        assert core.count(f"\n{line}\n") == 4, core
+    # And the lines that do start their own are still reindented to jm's 4.
+    assert "\n    typedef char kept_short" in header, header
+    assert core.count("\n    typedef char kept_short") == 4, core
+    _build(root)
+
+
+def test_a_definition_inside_the_body_is_not_a_second_one() -> None:
+    """An `impl` that spells the whole function leaves one inside the other;
+    the next `apply` still patches the outer."""
+    nested = "int\nf(void)\n{\n    int f(void) { return 1; }\n}\nint z;\n"
+    assert _impl.patch_function_body(nested, "f", "g();") == (
+        "int\nf(void)\n{\n    g();\n}\nint z;\n"
+    )
+
+
+def test_two_signatures_over_one_body_are_one_definition() -> None:
+    shared = (
+        "#ifdef A\nint f(int a)\n#else\nint f(long a)\n#endif\n"
+        "{\n    old();\n}\n"
+    )
+    assert _impl.patch_function_body(shared, "f", "new();") == (
+        shared.replace("old", "new")
+    )
+
+
 #: An author's body whose every brace outside code would mislead a counter.
 _AUTHORED = """\
     /* } */
