@@ -2724,6 +2724,8 @@ def _regenerate_module(
     pkg: str,
     drop_members: "frozenset[str]" = frozenset(),
     released_conditions: "frozenset[str]" = frozenset(),
+    *,
+    report: bool = True,
 ) -> None:
     """Regenerate a module's generated files, or defer under a replay.
 
@@ -2735,6 +2737,12 @@ def _regenerate_module(
     *released_conditions* are the warning conditions `jm remove warning` has
     just dropped (gh-2827): the constructor's warning block under one is jm's
     to drop, where under any other condition it may be the author's.
+
+    *report* False keeps what a kept fragment still lacks unsaid
+    (`_docsync.warn_fragment_drift`): for a caller that applies the
+    manifest next (`_regenerate.run`), whose apply asks the same of the
+    same file and says it once, with the trailer that counts it (gh-3011).
+    A deferred regenerate reports when it is flushed.
     """
     if _DEFERRED_REGEN is not None:
         # Keyed by (root, module) so repeated calls collapse; the value is
@@ -2755,7 +2763,13 @@ def _regenerate_module(
         )
     else:
         _regenerate_module_now(
-            root, cfg, module, pkg, drop_members, released_conditions
+            root,
+            cfg,
+            module,
+            pkg,
+            drop_members,
+            released_conditions,
+            report=report,
         )
     # gh-2516: a view in another module shares this module's object's
     # surface, so its module's binding, stub and link line change with it.
@@ -2777,7 +2791,9 @@ def _regenerate_module(
                 _prev[4] if _prev else frozenset(),
             )
         else:
-            _regenerate_module_now(root, cfg, host, pkg, drop_members)
+            _regenerate_module_now(
+                root, cfg, host, pkg, drop_members, report=report
+            )
 
 
 def _write_module_test_and_bench(
@@ -3630,8 +3646,13 @@ def _regenerate_module_now(
     pkg: str,
     drop_members: "frozenset[str]" = frozenset(),
     released_conditions: "frozenset[str]" = frozenset(),
+    *,
+    report: bool = True,
 ) -> None:
-    """Regenerate module_ext.c, module CMakeLists, and subpackage __init__."""
+    """Regenerate module_ext.c, module CMakeLists, and subpackage __init__.
+
+    *report* as in `_regenerate_module`.
+    """
 
     def _put(path: Path, content: str, verb: str = "create") -> None:
         # gh-2116: every file this writes asks the one predicate, "may jm
@@ -3795,18 +3816,29 @@ def _regenerate_module_now(
                         root, cfg, module, pkg, force_fallback=True
                     )
                 }
+            _reference = frag
             frag = _fragment_in_place(
                 cfg,
                 ctx,
                 frag_path.relative_to(root).as_posix(),
                 existing_frag,
-                frag,
+                _reference,
                 R.render_module_ext_fragment(_fallback[comp]),
                 drop_members,
                 released_conditions,
                 held=not C.may_write_module_file(cfg, module, root, frag_path),
             )
             _put(frag_path, frag, "update")
+            # gh-3011: of the file as it is now -- the author's still,
+            # where `_put` may not write it.
+            if report:
+                from . import _docsync
+
+                _docsync.warn_fragment_drift(
+                    frag_path.relative_to(root).as_posix(),
+                    frag_path.read_text(encoding="utf-8"),
+                    _reference,
+                )
             continue
         if preserved:
             # gh-541 / gh-2055 / gh-2187: functions that are jm's glue for

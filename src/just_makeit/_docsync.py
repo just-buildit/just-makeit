@@ -1991,6 +1991,49 @@ def missing_guards(existing: str, reference: str) -> "dict[str, dict]":
     return out
 
 
+def warn_fragment_drift(rel, on_disk: str, reference: str) -> None:
+    """Report what a fragment still lacks, once a command is done with it.
+
+    gh-3011. `reconcile_fragment` rewrites some bindings outright (a
+    teardown jm wrote before the object lent its state, a record's
+    descriptor and wrapper), and used to ask both drift questions before
+    doing so. `jm property` then warned that `status --check` fails on a
+    missing guard it had itself just written. Asked of the text the tree
+    ends up holding, the warning and `status` read the same file through
+    the same predicates (`missing_guards`, `record_drift`).
+
+    A command that regenerates a module and then applies the manifest
+    (`_regenerate.run`, so `jm add --state`) asks it only from the apply:
+    the regenerate's `report=False` (`_object._regenerate_module`) keeps it
+    from saying the same thing twice.
+
+    Parameters
+    ----------
+    rel : Path or str
+        The fragment as the messages name it.
+    on_disk : str
+        The fragment as the command leaves it: the reconciled text, or the
+        author's where jm may not write the file
+        (`_config.may_write_module_file`).
+    reference : str
+        jm's current render of the fragment.
+
+    Examples
+    --------
+    >>> warn_fragment_drift("m_ext_o.c", "", "")
+    """
+    # gh-622: a member whose *signature* changed keeps its old binding
+    # while the .pyi takes the new one. Nothing can re-render it (the body
+    # is the user's), so it is reported.
+    warn_signature_drift(rel, on_disk, reference)
+    # gh-1290: and a record whose `result_fields` changed. Invisible to a
+    # member-level audit -- no member is lost, the shape of one changed --
+    # and doubly so since gh-1267 refreshes the descriptor's DOC, so a
+    # stale record announces itself as "DevRec(a, b)" while its arity
+    # still says 1.
+    warn_record_drift(rel, on_disk, reference)
+
+
 def warn_signature_drift(rel, existing: str, reference: str) -> list:
     """Warn when a fragment's binding no longer matches the manifest (gh-622).
 
@@ -4581,6 +4624,16 @@ def refresh_module_fragment_docs(
                 if not dry_run:
                     _textio.write_text(frag, updated)
                 changed.append(frag)
+            # gh-3011: asked of what the tree holds when this command is
+            # done, which for a `status_allow`ed fragment is what it held
+            # before: `apply` puts that back (`_apply.held_writes`).
+            warn_fragment_drift(
+                _rel,
+                updated
+                if C.may_write_module_file(cfg, None, root, frag)
+                else existing,
+                reference,
+            )
     return changed
 
 
@@ -4613,6 +4666,9 @@ def reconcile_fragment(
     fragment (`refresh_module_fragment_docs`), and every member verb over
     the fragments it touches (`_object._regenerate_module_now`, gh-2918),
     so the two cannot diverge on what they keep.
+
+    It does not say what is left different: each caller does, of the file
+    it leaves behind (`warn_fragment_drift`, gh-3011).
 
     Parameters
     ----------
@@ -4764,21 +4820,10 @@ def reconcile_fragment(
             f"  update  {_rel}: docstring(s) rewritten from the "
             f"header for {', '.join(sorted(set(_reclaimed)))}"
         )
-    # gh-622: the splice above is additive by name, so a member whose
-    # *signature* changed keeps its old binding while the .pyi takes
-    # the new one. Nothing can re-render it here (the body is the
-    # user's), so report it — after the splice, so a member that was
-    # just added correctly is not also flagged.
-    warn_signature_drift(_rel, updated, reference)
-    # doppler#616: a refresh that loses no member can still rewrite
-    # the constructor's kwlist. Invisible to a member-level audit, so
-    # it gets its own report.
-    # gh-1290: and a record whose `result_fields` changed. Invisible
-    # to the same audit for the same reason -- no member is lost, the
-    # shape of one changed -- and doubly so since gh-1267 refreshes
-    # the descriptor's DOC, so a stale record announces itself as
-    # "DevRec(a, b)" while its arity still says 1.
-    warn_record_drift(_rel, updated, reference)
+    # gh-3011: what is still different is reported by the caller, once the
+    # file is written (`warn_fragment_drift`). Reported from here, mid-way,
+    # it named a teardown and a record that the steps below then rewrite,
+    # as a `--check` failure `status` did not have.
     # gh-541: the teardown wrappers are manifest-derived, not
     # hand-owned, once [<obj>.destroy] exists. transplant_missing_
     # bindings above is additive by name, so it adds the alias ROW but

@@ -522,6 +522,8 @@ def run(
         # still declare what the edit took out (a removed field's
         # accessors), and the render reads it. The `apply` below then
         # finds the fragments current, and fills the docs from the new one.
+        # gh-3011: and says what a kept fragment still lacks, once, so the
+        # regenerate does not say it first (`report=False`).
         if keep_bindings and module:
             from . import _object
 
@@ -534,6 +536,7 @@ def run(
                     bound_before or {},
                     _object.bound_members(root, cfg, module, pkg),
                 ),
+                report=False,
             )
         print()
     else:

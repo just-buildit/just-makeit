@@ -514,21 +514,50 @@ class TestAModuleObjectThatStartsLending:
         assert r.returncode != 0, r.stdout + r.stderr
         assert "GUARD (" in r.stdout and "deferred-free" in r.stdout, r.stdout
 
-    def test_apply_never_parks_into_a_field_the_struct_lacks(self, tmp_path):
-        """A manifest edited by hand to lend reaches `jm apply`, which never
-        rewrites the struct, so a parking teardown would name a field the
-        struct does not declare. The teardown stays; the marker names it."""
+    def test_apply_adds_the_field_and_then_parks(self, tmp_path):
+        """A manifest edited by hand to lend reaches `jm apply`, which adds
+        the park field to the kept struct (gh-2227) and re-renders the
+        teardown jm wrote. Nothing is left to warn of: it warned of a freed
+        view it had just prevented (gh-3011)."""
         root = _module_ring(tmp_path)
         toml = root / "objects" / "ring.toml"
         toml.write_text(
             toml.read_text(encoding="utf-8") + _BORROW_TOML, encoding="utf-8"
         )
         said = _jm(root, "apply")
+        assert _parks(root) == _BOTH, _teardown(root)
         text = _fragment(root).read_text(encoding="utf-8")
-        assert _PARK not in text or (f"ring_state_t *{PARK_FIELD};" in text), (
-            text
+        assert f"ring_state_t *{PARK_FIELD};" in text, text
+        assert _FREED_UNDER not in said, said
+        r = run_cli("status", "--check", cwd=root)
+        assert r.returncode == 0, r.stdout + r.stderr
+
+    def test_apply_never_parks_into_a_field_the_struct_lacks(self, tmp_path):
+        """A struct apply cannot find gains no park field, so a parking
+        teardown would name a field it does not declare. The teardown
+        stays, and the marker names it."""
+        root = _module_ring(tmp_path)
+        frag = _fragment(root)
+        text = frag.read_text(encoding="utf-8")
+        assert text.count("} RingObject;") == 1, text
+        # The same type, spelled so the struct is not `RingObject`'s own.
+        frag.write_text(
+            text.replace(
+                "} RingObject;",
+                "} RingObject_t;\ntypedef RingObject_t RingObject;",
+            ),
+            encoding="utf-8",
         )
+        toml = root / "objects" / "ring.toml"
+        toml.write_text(
+            toml.read_text(encoding="utf-8") + _BORROW_TOML, encoding="utf-8"
+        )
+        said = _jm(root, "apply")
+        text = frag.read_text(encoding="utf-8")
+        assert _parks(root) == [], _teardown(root)
+        assert f"ring_state_t *{PARK_FIELD};" not in text, text
         assert _FREED_UNDER in said, said
+        assert _FREED_UNDER in _guarded(root)
 
 
 class TestAModuleObjectThatStopsLending:
