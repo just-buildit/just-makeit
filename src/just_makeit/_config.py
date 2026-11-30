@@ -2071,41 +2071,60 @@ def scratch_writes() -> "Iterator[None]":
         _SCRATCH_WRITES = prev
 
 
-# gh-1549: the complete manifest whose `depends_on` graph a replay walks.
-# None means "the cfg you were handed", which is every path except a replay.
-_REPLAY_GRAPH: "dict | None" = None
+# gh-1549, gh-3003: the complete manifest a replay reads OTHER components
+# from. None means "the cfg you were handed", which is every path except a
+# replay.
+_REPLAY_MANIFEST: "dict | None" = None
 
 
 @contextmanager
-def replay_dependency_graph(cfg: dict) -> "Iterator[None]":
-    """Walk link closures over *cfg*'s complete ``depends_on`` graph (gh-1549).
+def replay_manifest(cfg: dict) -> "Iterator[None]":
+    """Read other components' declarations from *cfg*, the whole manifest.
 
     The fourth member of the replay-scope family (`scratch_writes`,
     `deferred_save`, ``_object.deferred_module_regen``), and scoped the same
-    way for the same reason: `transitive_dep_cores` is reached from deep
-    inside four render paths, and the honest scope is "we are replaying".
+    way for the same reason: the readers are reached from deep inside the
+    render paths, and the honest scope is "we are replaying".
 
     ``apply`` replays components one at a time into a scratch tree, and each
     render reads the scratch manifest, which holds only what has been
-    replayed so far. `transitive_dep_cores` follows each dependency's OWN
-    ``depends_on`` from that manifest, so a dependency declared later (in a
-    later module, or later in the same one) had no edges yet, and the walk
-    stopped at it. ``B -> A -> C`` with ``A`` replayed after ``B`` rendered
-    ``B``'s link lines without ``c_core``, and ``status --check`` saw the same
-    replay and passed. The output depended on declaration order.
+    replayed so far -- and never holds a ``kind`` module or a
+    ``no_generate`` module's object. So anything one component reads of
+    ANOTHER must come from the complete source manifest, or the answer
+    depends on declaration order:
 
-    Inside this scope the walk reads edges from the complete source manifest,
-    so the closure is the same whatever order the replay visits components
-    in. Only the edges are read from here; the consuming object's own entries
-    are still passed in by each caller.
+    - gh-1549, `transitive_dep_cores`: a dependency declared later had no
+      ``depends_on`` edges yet, so the link closure stopped at it;
+    - gh-3003, `resolve_object_ref` and `object_ref_import`: a producer
+      replayed later "published no capsule", so ``apply`` and ``status``
+      refused a view that ``jm view`` had accepted.
+
+    A reader asks :func:`declared_manifest`. The consuming component's own
+    entries are still passed in by each caller.
     """
-    global _REPLAY_GRAPH
-    prev = _REPLAY_GRAPH
-    _REPLAY_GRAPH = cfg
+    global _REPLAY_MANIFEST
+    prev = _REPLAY_MANIFEST
+    _REPLAY_MANIFEST = cfg
     try:
         yield
     finally:
-        _REPLAY_GRAPH = prev
+        _REPLAY_MANIFEST = prev
+
+
+def declared_manifest(cfg: dict) -> dict:
+    """The manifest to read another component's declarations from.
+
+    *cfg*, except inside :func:`replay_manifest`, where it is the complete
+    one the replay is rebuilding.
+
+    >>> part, whole = {"a": {}}, {"a": {}, "b": {}}
+    >>> declared_manifest(part) is part
+    True
+    >>> with replay_manifest(whole):
+    ...     declared_manifest(part) is whole
+    True
+    """
+    return cfg if _REPLAY_MANIFEST is None else _REPLAY_MANIFEST
 
 
 # gh-764: root -> the config `save()` would have written, when deferring.
@@ -6082,8 +6101,7 @@ def resolve_init_param_tuples(cfg: dict, params: "list[tuple]") -> list[tuple]:
     first render and every later one read the reference one way. Before
     gh-2215 the empty type reached the renderer as ``_CTYPE_META['']``. A
     tuple that already carries its type -- `apply`'s replay passes the
-    source manifest's resolved ones -- is left alone, since the scratch
-    manifest it is replayed into may not hold the producer's capsule yet.
+    source manifest's resolved ones -- is left alone.
 
     >>> cfg = {"enum": [{"name": "lvl", "values": ["a", "b"]}]}
     >>> resolve_init_param_tuples(cfg, [("x", "enum:lvl", "b"), ("n", "int")])
@@ -6172,6 +6190,8 @@ def object_ref_import(cfg: dict, ref: str) -> str:
     """
     from ._docstring import class_import_path
 
+    # gh-3003: the producer's declarations, wherever a replay has got to.
+    cfg = declared_manifest(cfg)
     comp, _, _cls = ref.partition(".")
     leaf = ""
     if comp in components(cfg):
@@ -6359,7 +6379,13 @@ def resolve_object_ref(cfg: dict, ref: str) -> tuple:
     Raises ``ValueError`` naming the fix for every way the reference can fail:
     an unknown component, an unknown class, or a producer publishing no
     capsule at all.
+
+    The one check of a reference, for the command that declares it (``jm
+    object``, ``jm view``) and for ``apply`` and ``status`` alike. gh-3003:
+    it reads :func:`declared_manifest`, so a producer declared after its
+    consumer answers the same as one declared before.
     """
+    cfg = declared_manifest(cfg)
     comp, _, cls = ref.partition(".")
     known = components(cfg)
     if comp not in known:
@@ -7170,7 +7196,7 @@ def transitive_dep_cores(
     seen: set[str] = set()
     # A dependency's OWN edges come from the complete graph during a replay
     # (gh-1549), where *cfg* holds only the components replayed so far.
-    graph = _REPLAY_GRAPH if _REPLAY_GRAPH is not None else cfg
+    graph = declared_manifest(cfg)
 
     def _visit(ents):
         for core in _cores(ents):

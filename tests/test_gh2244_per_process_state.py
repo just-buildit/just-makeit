@@ -93,7 +93,7 @@ _NOT_PER_PROCESS = {
     ("_object", "_DOC_ROOT_OVERRIDE"): SCOPED,
     ("_object", "_FRAGMENT_ROOT_OVERRIDE"): SCOPED,
     ("_config", "_SCRATCH_WRITES"): SCOPED,
-    ("_config", "_REPLAY_GRAPH"): SCOPED,
+    ("_config", "_REPLAY_MANIFEST"): SCOPED,
     ("_config", "_DEFERRED"): SCOPED,
     ("_object", "_DEFERRED_REGEN"): SCOPED,
     ("_undo", "_active"): SCOPED,
@@ -675,7 +675,7 @@ _SCOPED = sorted(k for k, why in _NOT_PER_PROCESS.items() if why == SCOPED)
 #: creating command refused before it writes, one that succeeds, and a
 #: mutating one that succeeds each leave it a different way. `apply`'s
 #: replay context managers reset the rest (`_config._DEFERRED`,
-#: `_REPLAY_GRAPH`, `_SCRATCH_WRITES`, `_object._DEFERRED_REGEN`). A
+#: `_REPLAY_MANIFEST`, `_SCRATCH_WRITES`, `_object._DEFERRED_REGEN`). A
 #: command that opens neither (`--version`) checks nothing (gh-2852).
 #: Each row: id, the commands in order, the last one's exit code, and a
 #: phrase its stderr must hold (so a refusal is the expected one).
