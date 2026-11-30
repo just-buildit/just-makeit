@@ -54,6 +54,7 @@ finding is right when the alternative is a project that cannot be regenerated.
 from __future__ import annotations
 
 import re
+import textwrap
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
@@ -77,9 +78,47 @@ class CtorDrift:
     #: which C spelling *declared* is: the header's declaration, or (gh-2588)
     #: the author's definition, in a ``.c`` or an inline one in the header
     side: str = "header"
+    view: str = ""  #: the view *fn* builds, ``""`` for the object's create()
+    #: POSIX path of the ``_core.c`` beside the header, where jm stubbed *fn*
+    stub_rel: str = ""
+
+    def view_remedy(self) -> str:
+        """What to edit when *fn* is a view's constructor (gh-3005).
+
+        The binding calls it with what the manifest derives -- the object's
+        ``--array-arg``s, its state or the init-params -- so the header and
+        the stub are what to change, and the prototype is printed to paste.
+
+        >>> d = CtorDrift("o", "inc/o_core.h", "double g",
+        ...               "int n, double g", "p_o", "p_v", view="V",
+        ...               stub_rel="src/o_core.c")
+        >>> print(d.view_remedy())
+        p_v() builds view V, whose parameters jm derives from the manifest.
+        Change its declaration in inc/o_core.h to
+            p_o_state_t *p_v(int n, double g);
+        and give its definition in src/o_core.c
+        the same parameters, dropping any `(void)name;` left
+        for one it no longer takes.
+        """
+        return (
+            f"{self.fn}() builds view {self.view}, whose parameters jm"
+            " derives from the manifest.\n"
+            f"Change its declaration in {self.rel} to\n"
+            f"    {self.csym}_state_t *{self.fn}({self.rendered});\n"
+            f"and give its definition in {self.stub_rel}\n"
+            "the same parameters, dropping any `(void)name;` left\n"
+            "for one it no longer takes."
+        )
 
     def describe(self) -> str:
         """One warning, naming both sides and what to do about it."""
+        if self.view:
+            return (
+                f"{self.rel}\n"
+                f"    header:   ({self.declared})\n"
+                f"    manifest: ({self.rendered})\n"
+                + textwrap.indent(self.view_remedy(), "  ")
+            )
         return (
             f"{self.rel}\n"
             f"  {self.fn}() takes different"
@@ -299,7 +338,7 @@ def drift(root: Path, cfg: dict) -> list[CtorDrift]:
             continue
         # `create_name`, not `create_fn`: the context publishes an object's
         # override under that key and never sets `create_fn` (gh-1494).
-        ctors = [(_csym.ctx_create_name(ctx), rendered, comp)]
+        ctors = [(_csym.ctx_create_name(ctx), rendered, comp, "")]
         for v in C.views(cfg, comp):
             try:
                 ctors.append(
@@ -308,11 +347,12 @@ def drift(root: Path, cfg: dict) -> list[CtorDrift]:
                         ctors_of(cfg, comp, v)[0][1],
                         # gh-2681: declared where its core is.
                         C.view_create_core(cfg, comp, v),
+                        v["class_name"],
                     )
                 )
             except Exception:
                 continue  # as above: not this check's finding
-        for create_fn, params, home in ctors:
+        for create_fn, params, home, view in ctors:
             declared = declared_params(root, comp, create_fn, home)
             if declared is None or declared == _norm(params):
                 continue
@@ -324,6 +364,10 @@ def drift(root: Path, cfg: dict) -> list[CtorDrift]:
                     rendered=_norm(params),
                     csym=_csym.stem(cfg, comp),
                     fn=create_fn,
+                    view=view,
+                    stub_rel=(INC.src_path(root, home, cfg) / f"{home}_core.c")
+                    .relative_to(root)
+                    .as_posix(),
                 )
             )
     return out
