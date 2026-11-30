@@ -362,6 +362,7 @@ def getter_shape_mismatch(root: Path, cfg: dict) -> "list[str]":
     list of str
         One message per getter, empty when every declaration fits.
     """
+    from ._docsync import _code_mask
     from ._init import existing_decl
 
     out = []
@@ -385,10 +386,10 @@ def getter_shape_mismatch(root: Path, cfg: dict) -> "list[str]":
         stem = CSYM.stem(cfg, comp)
         for p in props:
             fn = CSYM.property_getter(stem, p["name"])
-            pat = existing_decl(text, fn)
-            if pat is None:
+            span = existing_decl(text, fn)
+            if span is None:
                 continue
-            params = pat.search(text).group(0).split(fn, 1)[1]
+            params = _code_mask(text)[span[0] : span[1]].split(fn, 1)[1]
             if truthy(p.get("getter_status")):
                 # The status call passes two arguments; one is too few.
                 wrong = "," not in params

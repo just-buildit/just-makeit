@@ -635,7 +635,8 @@ def _tree_keeps_builtin(
     the built-in has the method's signature, so it does not answer.
     """
     from ._ctorsig import _norm, signatures
-    from ._init import _blank_comments, _decl_start
+    from ._docsync import _code_mask
+    from ._init import _decl_start
 
     def shapes(text: str, kind: str) -> "set[tuple[str, str]]":
         out = set()
@@ -643,7 +644,7 @@ def _tree_keeps_builtin(
             if s.name != c_fn or s.kind != kind:
                 continue
             head = text[: s.at]
-            ret = _blank_comments(head)[_decl_start(head)[1] :]
+            ret = _code_mask(head)[_decl_start(head)[1] :]
             out.add((" ".join(ret.split()), _norm(s.params)))
         return out
 

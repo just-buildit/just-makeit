@@ -47,6 +47,7 @@ from . import _render as R
 from . import _stubs as S
 from . import _types as T
 from . import _incpath as INC
+from ._docsync import _code_mask, _definition, _match_brace, _structure
 from ._context._parse import _build_ml_doc
 from ._init import _make_component_ctx
 
@@ -178,7 +179,9 @@ def parse_header(path: Path) -> dict:
     """
     import warnings
 
-    text = path.read_text(encoding="utf-8")
+    # gh-3004: every pattern below reads code, so a brace or a declaration
+    # in a comment is not one.
+    text = _code_mask(path.read_text(encoding="utf-8"))
 
     # ── Detect opaque (forward-decl only, no struct body) ─────────────────
     m_opaque = _OPAQUE_FWD_RE.search(text)
@@ -419,19 +422,20 @@ def parse_reset_defaults(core_c: Path) -> dict[str, str]:
     if not core_c.exists():
         return {}
     text = core_c.read_text(encoding="utf-8")
-    # Find the reset function body — look for ``_reset(...)`` followed by
-    # an opening brace and capture until the matching close brace.  For
-    # simple bodies (no nested braces) a non-greedy match suffices.
-    m = re.search(
-        r"\w+_reset\s*\([^)]*\)\s*\{([^}]*)\}",
-        text,
-    )
-    if not m:
+    # The reset function's body, its braces matched on code alone (gh-3004).
+    code = _structure(text).mask
+    found = _definition(code, r"\w+_reset")
+    close = _match_brace(code, found[1]) if found else -1
+    if found is None or close < 0:
         return {}
-    return {
-        name: value.strip()
-        for name, value in _RESET_ASSIGN_RE.findall(m.group(1))
-    }
+    out = {}
+    for m in _RESET_ASSIGN_RE.finditer(code, found[1], close):
+        # The value as written (a char literal is blank on the mask), less
+        # the comments around it.
+        value = m.group(2)
+        start = m.start(2) + len(value) - len(value.lstrip())
+        out[m.group(1)] = text[start : m.start(2) + len(value.rstrip())]
+    return out
 
 
 def _read_pkg(root: Path) -> str:

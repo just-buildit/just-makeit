@@ -361,19 +361,6 @@ def ensure_parent_packages(
 # already done for <module>_ext.c, generalised to plain C functions.
 
 
-def _matching_brace(source: str, open_idx: int) -> int:
-    """Return the index just past the '}' that matches the '{' at open_idx."""
-    depth = 0
-    for i in range(open_idx, len(source)):
-        if source[i] == "{":
-            depth += 1
-        elif source[i] == "}":
-            depth -= 1
-            if depth == 0:
-                return i + 1
-    return len(source)
-
-
 def _func_span_before_brace(
     source: str, brace_idx: int
 ) -> tuple[str, int] | None:
@@ -411,32 +398,6 @@ def _func_span_before_brace(
     return (name, i + 1) if name else None
 
 
-# A C comment, either kind. A block comment is only matched closed, so text
-# that opens one and never closes it is left as it is.
-_C_COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
-
-
-def _blank_comments(text: str) -> str:
-    r"""*text* with every complete comment blanked to spaces, newlines kept.
-
-    How :func:`_decl_start` reads a header (gh-2314). The result is as
-    long as *text*, so an offset found in it indexes *text*. A comment can
-    sit anywhere a space can -- ``void /* none */ f(void);`` -- so cutting
-    at a ``*/`` instead loses whatever code came before the comment.
-
-    *text* must start outside a comment, as a whole header does. String
-    literals are not recognised; a declaration has none.
-
-    Examples
-    --------
-    >>> _blank_comments("void /* x */ f(void);")
-    'void         f(void);'
-    >>> _blank_comments("int // a;\n/* b\n */ g;")
-    'int      \n    \n    g;'
-    """
-    return _C_COMMENT_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), text)
-
-
 # A preprocessor directive, with any backslash-continued lines.
 _PP_LINE_RE = re.compile(r"^[ \t]*#(?:[^\n]*\\\n)*[^\n]*", re.M)
 
@@ -446,10 +407,10 @@ def _decl_start(head: str) -> "tuple[int, int]":
 
     *head* is a header up to a declared name. The declaration starts past
     the previous statement, block, brace or preprocessor line, read with
-    comments blanked (:func:`_blank_comments`), so a ``;`` in a comment is
-    not an end and a comment between the return type and the name is not
-    a start (gh-2314). The one reading of "the text before a name that is
-    its declaration": :func:`step_def_start` inserts above it and
+    comments and literals blanked (`_docsync._code_mask`), so a ``;`` in a
+    comment is not an end and a comment between the return type and the name
+    is not a start (gh-2314). The one reading of "the text before a name
+    that is its declaration": :func:`step_def_start` inserts above it and
     :func:`declared_return` reads the type out of it.
 
     Returns
@@ -468,14 +429,16 @@ def _decl_start(head: str) -> "tuple[int, int]":
     >>> _decl_start("#include <x.h>\nint g")
     (15, 15)
     """
-    mask = _blank_comments(head)
+    from ._docsync import _MASK_RE, _code_mask
+
+    mask = _code_mask(head)
     at = max(mask.rfind(";"), mask.rfind("}"), mask.rfind("{")) + 1
     for m in _PP_LINE_RE.finditer(mask, at):
         at = m.end()
     code = at + len(mask[at:]) - len(mask[at:].lstrip())
     lead = len(head[:code].rstrip())
-    for m in _C_COMMENT_RE.finditer(head, at, code):
-        if m.end() == lead and m.group(0).startswith("/*"):
+    for m in _MASK_RE.finditer(head, at, code):
+        if m.end() == lead and m.group("block"):
             return m.start(), code
     return code, code
 
@@ -487,10 +450,10 @@ def step_def_start(source: str, stem: str) -> "int | None":
 
     gh-1679: the step is ``static inline`` in the header, so every function
     its body may call has to be declared ABOVE it. This is the point every
-    declaration is inserted before. Found by the same scan
-    :func:`_extract_core_c_funcs` uses (a ``{`` whose preceding parameter
-    list names the function), so a formatter's layout of the signature does
-    not matter.
+    declaration is inserted before. Found as a ``{`` whose preceding
+    parameter list names the function, so a formatter's layout of the
+    signature does not matter; read on code alone (`_docsync._structure`),
+    so a brace in a comment or a string does not move it (gh-3004).
 
     >>> h = "void a(void);\n\n/** doc */\nstatic inline float\nq_step(float x)\n{ return x; }\n"
     >>> h[step_def_start(h, "q"):].splitlines()[0]
@@ -507,10 +470,14 @@ def step_def_start(source: str, stem: str) -> "int | None":
     >>> c[step_def_start(c, "q"):].splitlines()[0]
     '/** doc */'
     """
+    from ._docsync import _match_brace, _structure
+
+    mask = _structure(source).mask
     i = 0
-    while (brace := source.find("{", i)) != -1:
-        end = _matching_brace(source, brace)
-        span = _func_span_before_brace(source, brace)
+    while (brace := mask.find("{", i)) != -1:
+        end = _match_brace(mask, brace)
+        end = end + 1 if end >= 0 else len(mask)
+        span = _func_span_before_brace(mask, brace)
         if span and span[0] == f"{stem}_step":
             # Back to the start of the declaration, with its doc comment:
             # the two stay together.
@@ -520,52 +487,6 @@ def step_def_start(source: str, stem: str) -> "int | None":
         # INTO, or the step inside it is never seen.
         i = end if span else brace + 1
     return None
-
-
-def _extract_core_c_funcs(source: str) -> dict[str, str]:
-    """Map ``{function_name: definition}`` for a generated <comp>_core.c.
-
-    The captured text runs from the function name through the closing brace
-    (parameter list + body) so a hand-edited signature — e.g. a dropped
-    ``const`` on a mutating step — is preserved too.  The leading return-type
-    line is left to the template.  File-scope initialisers are skipped.
-    """
-    funcs: dict[str, str] = {}
-    i = 0
-    while True:
-        brace = source.find("{", i)
-        if brace == -1:
-            break
-        end = _matching_brace(source, brace)
-        span = _func_span_before_brace(source, brace)
-        if span:
-            funcs[span[0]] = source[span[1] : end]
-        i = end
-    return funcs
-
-
-def _restore_core_c_funcs(new_source: str, preserved: dict[str, str]) -> str:
-    """Swap each function in *new_source* for its preserved definition.
-
-    Functions that exist only in *new_source* (freshly scaffolded stubs) keep
-    their generated body; functions only in *preserved* are dropped.
-    """
-    out: list[str] = []
-    i = 0
-    while True:
-        brace = new_source.find("{", i)
-        if brace == -1:
-            out.append(new_source[i:])
-            break
-        end = _matching_brace(new_source, brace)
-        span = _func_span_before_brace(new_source, brace)
-        if span and span[0] in preserved:
-            out.append(new_source[i : span[1]])
-            out.append(preserved[span[0]])
-        else:
-            out.append(new_source[i:end])
-        i = end
-    return "".join(out)
 
 
 _STRUCT_RE = re.compile(
@@ -663,8 +584,8 @@ def _reconcile_decl_doc(text: str, decl: str) -> str:
     return before[: m.start(1)] + fixed + m.group(2) + text[at:]
 
 
-def existing_decl(text: str, fn_name: str) -> "re.Pattern[str] | None":
-    """The pattern that finds *text*'s declaration of *fn_name*, or None.
+def existing_decl(text: str, fn_name: str) -> "tuple[int, int] | None":
+    """Where *text* declares *fn_name*, as ``(start, end)``, or None.
 
     The one by-name lookup of a prototype in a sacred header: the
     replace-or-keep decision in :func:`_inject_decls_into_core_h` and the
@@ -673,30 +594,37 @@ def existing_decl(text: str, fn_name: str) -> "re.Pattern[str] | None":
     wrapped across lines was missed, and the generated declaration appended
     as a conflicting duplicate). Both require the prototype to end in
     ``);``, so neither ever matches a definition, which ends in ``{``.
+    Both are matched on the code mask, so a prototype in a comment is not
+    one, and a ``;`` in a comment does not end one (gh-3004).
 
     Examples
     --------
-    >>> h = "int acc_set_alpha(acc_state_t *s,\\n    double v);\\n"
-    >>> existing_decl(h, "acc_set_alpha").search(h).group(0).split()[0]
-    'int'
+    >>> h = "int acc_set_alpha(acc_state_t *s,\\n    double v); // x\\n"
+    >>> a, b = existing_decl(h, "acc_set_alpha")
+    >>> h[a:b].split()[0], h[a:b][-2:]
+    ('int', ');')
     >>> existing_decl("void f(void) { }", "f") is None
     True
     """
-    pat = re.compile(
+    from ._docsync import _code_mask
+
+    mask = _code_mask(text)
+    m = re.compile(
         r"^[ \t]*[A-Za-z_][^\n{]*\b"
         + re.escape(fn_name)
         + r"\s*\([^\n{]*\);[ \t]*$",
         re.MULTILINE,
-    )
-    if pat.search(text):
-        return pat
-    pat_ml = re.compile(
+    ).search(mask) or re.compile(
         r"^[ \t]*[A-Za-z_][^{;]*?\b"
         + re.escape(fn_name)
         + r"\s*\([^{;]*?\)\s*;",
         re.MULTILINE,
-    )
-    return pat_ml if pat_ml.search(text) else None
+    ).search(mask)
+    if m is None:
+        return None
+    # The code's own extent: a comment beside the prototype is not part of it.
+    lead = len(m.group(0)) - len(m.group(0).lstrip())
+    return m.start() + lead, m.start() + len(m.group(0).rstrip())
 
 
 def declared_return(text: str, fn_name: str) -> "str | None":
@@ -726,17 +654,21 @@ def declared_return(text: str, fn_name: str) -> "str | None":
     'void'
 
     """
-    pat = existing_decl(text, fn_name)
-    if pat is None:
+    from ._docsync import _code_mask
+
+    span = existing_decl(text, fn_name)
+    if span is None:
         return None
-    m = pat.search(text)
-    name = re.search(r"\b" + re.escape(fn_name) + r"\s*\(", m.group(0))
+    start, end = span
+    name = re.search(
+        r"\b" + re.escape(fn_name) + r"\s*\(", _code_mask(text)[start:end]
+    )
     # Read back from the name through the whole header, not from where the
     # lookup's match starts: that can be prose INSIDE the doc comment above
     # a prototype ("Returns void when ..."), whose `*/` then closes a
     # comment the match never opened.
-    head = text[: m.start() + name.start()]
-    prefix = _blank_comments(head)[_decl_start(head)[1] :]
+    head = text[: start + name.start()]
+    prefix = _code_mask(head)[_decl_start(head)[1] :]
     return " ".join(prefix.split()) or None
 
 
@@ -791,18 +723,23 @@ def _inject_decls_into_core_h(
         from ._context._state import family_declarations
 
         decls = [family_declarations(d.strip() + "\n").strip() for d in decls]
+    from ._docsync import _code_mask
+
     text = original = path.read_text(encoding="utf-8")
-    norm_text = _normalize_decl(text)
+    # gh-3004: what the header declares and defines, read on code alone.
+    code = _code_mask(text)
+    norm_text = _normalize_decl(code)
     to_insert: list[str] = []
     for d in decls:
         d = d.strip()
-        if not d or d in text:  # genuinely-new decls only; exact = idempotent
+        if not d:
             continue
         # gh-169: a decl already present modulo decorative qualifiers
         # (JM_RESTRICT / a dropped const on a mutable buffer) is the same
         # declaration — leave the user's hand-tuned version untouched rather
         # than replacing or duplicating it.
-        if _normalize_decl(d) in norm_text:
+        # Only genuinely new decls go on, so this is idempotent.
+        if _normalize_decl(_code_mask(d)) in norm_text:
             continue
         m = re.search(r"(\w+)\s*\(", d)
         if m:
@@ -832,15 +769,15 @@ def _inject_decls_into_core_h(
             # `int16_t` to `int32_t` rewrote the invocation and left each
             # prototype disagreeing with the definition it declares.
             if any(
-                (nxt := re.search(r"[{;]", text[m_si.end() :])) is not None
+                (nxt := re.search(r"[{;]", code[m_si.end() :])) is not None
                 and nxt.group(0) == "{"
-                for m_si in static_inline_pat.finditer(text)
+                for m_si in static_inline_pat.finditer(code)
             ):
                 continue
             # Replace an existing prototype of the same name (a builtin
             # override or a refreshed signature).
-            use = existing_decl(text, fn_name)
-            if use is not None:
+            span = existing_decl(text, fn_name)
+            if span is not None:
                 if skip_names and fn_name in skip_names:
                     # Name is in skip_names — preserve the existing decl.
                     continue
@@ -853,25 +790,23 @@ def _inject_decls_into_core_h(
                 # either way, because the definition in `_core.c` and every
                 # call site still use the old prototype. Silent, the next
                 # build fails somewhere else entirely.
-                _old = use.search(text)
-                _prev = _old.group(0).strip() if _old else ""
-                new_text, n = use.subn(d, text, count=1)
-                if n:
-                    if _prev:
-                        _report.warn(
-                            f"{path}: replacing the declaration of"
-                            f" {fn_name}() to match the manifest\n"
-                            f"    was: {_prev}\n"
-                            f"    now: {d}\n"
-                            "  The definition in _core.c and any call sites"
-                            " still use the old prototype. If the header was"
-                            " right, update the manifest instead — this"
-                            " refresh runs on every apply.",
-                            # Advisory: apply performs the replacement.
-                            gates=False,
-                        )
-                    text = _reconcile_decl_doc(new_text, d)
-                    continue
+                _report.warn(
+                    f"{path}: replacing the declaration of"
+                    f" {fn_name}() to match the manifest\n"
+                    f"    was: {text[span[0] : span[1]]}\n"
+                    f"    now: {d}\n"
+                    "  The definition in _core.c and any call sites"
+                    " still use the old prototype. If the header was"
+                    " right, update the manifest instead — this"
+                    " refresh runs on every apply.",
+                    # Advisory: apply performs the replacement.
+                    gates=False,
+                )
+                text = _reconcile_decl_doc(
+                    text[: span[0]] + d + text[span[1] :], d
+                )
+                code = _code_mask(text)
+                continue
         to_insert.append(d)
     if to_insert:
         if doc_members:
@@ -1191,8 +1126,9 @@ def _function_bodies_blanked(text: str) -> str:
     r"""*text* with every function body's contents replaced by spaces.
 
     A body is a ``{`` whose last significant character before it is ``)``,
-    through its matching ``}`` -- found on `_docsync`'s comment/string mask, so
-    a brace in a comment or a string literal cannot open or close one.
+    through its matching ``}`` -- found on `_docsync._structure`, so a brace
+    in a comment, a string literal or a preprocessor line cannot open or
+    close one.
     Newlines survive, so line numbers and every line outside a body are
     unchanged. Nested bodies (a block inside a body) go with their parent.
 
@@ -1208,9 +1144,9 @@ def _function_bodies_blanked(text: str) -> str:
     int.h(void);
     <BLANKLINE>
     """
-    from ._docsync import _code_mask, _match_brace
+    from ._docsync import _match_brace, _structure
 
-    mask = _code_mask(text)
+    mask = _structure(text).mask
     out = list(text)
     i = 0
     while True:

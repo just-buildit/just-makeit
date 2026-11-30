@@ -1701,8 +1701,19 @@ def _scan_function_bodies(
     # into an unrelated construct.
     prefix = r"static " if require_static else r"(?:static )?"
     header_pat = re.compile(prefix + r"[^\n]+\n(\w+)[ \t]*\(")
+    # gh-3004: names, parentheses and braces are read on code alone, so none
+    # in a comment, a string or a preprocessor line counts; the text
+    # returned is *source*'s.
+    from ._docsync import _body_end, _structure
+
+    s = _structure(source)
+    mask = s.mask
     result: dict[str, str] = {}
-    for hm in header_pat.finditer(source):
+    # Which match each closing brace went to. A macro invocation at column 0
+    # (`DEFINE_X (a, b)`) matches too and runs on to the next function's
+    # body: that body is the later match's, whose name is next to it.
+    owners: dict[int, str] = {}
+    for hm in header_pat.finditer(mask):
         fn_name = hm.group(1)
         start = hm.start()
         # Scan forward from the match to find the opening '{' of the body.
@@ -1710,10 +1721,10 @@ def _scan_function_bodies(
         # Skip past the parameter list (balanced parens from the '(' we just
         # passed — but header_pat consumed the '(' so depth starts at 1).
         depth = 1
-        while i < len(source) and depth:
-            if source[i] == "(":
+        while i < len(mask) and depth:
+            if mask[i] == "(":
                 depth += 1
-            elif source[i] == ")":
+            elif mask[i] == ")":
                 depth -= 1
             i += 1
         # Now scan for the opening '{', bailing out on a bare ';' first —
@@ -1721,24 +1732,16 @@ def _scan_function_bodies(
         # is False; _core.h declares create/destroy/reset/getters/setters
         # ahead of their definitions) has no body, and without this guard
         # the scan would run past it into an unrelated function's braces.
-        while i < len(source) and source[i] not in "{;":
+        while i < len(mask) and mask[i] not in "{;":
             i += 1
-        if i >= len(source) or source[i] == ";":
+        if i >= len(mask) or mask[i] == ";":
             continue
-        brace_start = i
-        # Collect the full body using balanced brace counting.
-        depth = 0
-        end = brace_start
-        while end < len(source):
-            if source[end] == "{":
-                depth += 1
-            elif source[end] == "}":
-                depth -= 1
-                if depth == 0:
-                    end += 1
-                    break
-            end += 1
-        result[fn_name] = source[start:end]
+        close = _body_end(s, i, fn_name)
+        if close >= 0:
+            if close in owners:
+                result.pop(owners[close], None)
+            owners[close] = fn_name
+        result[fn_name] = source[start : close + 1 if close >= 0 else None]
     return tuple(result.items())
 
 
@@ -1782,7 +1785,10 @@ def _restore_c_function_bodies(
     object has no destroy table is preserved exactly as before.
     """
     _INFRA_SUFFIXES = ("_dealloc", "_init")
+    from ._docsync import _body_end, _code_mask, _structure
+
     _has_stream = any("StreamIter" in n for n in preserved)
+    s = None  # `new_source`'s structure, re-read after each splice
     for fn_name, old_body in preserved.items():
         if fn_name in force_regen:
             continue
@@ -1796,23 +1802,25 @@ def _restore_c_function_bodies(
         header_pat = re.compile(
             prefix + r"[^\n]+\n" + re.escape(fn_name) + r"[ \t]*\("
         )
-        hm = header_pat.search(new_source)
+        s = s or _structure(new_source)
+        mask = s.mask
+        hm = header_pat.search(mask)
         if not hm:
             continue
         start = hm.start()
         i = hm.end()
         depth = 1
-        while i < len(new_source) and depth:
-            if new_source[i] == "(":
+        while i < len(mask) and depth:
+            if mask[i] == "(":
                 depth += 1
-            elif new_source[i] == ")":
+            elif mask[i] == ")":
                 depth -= 1
             i += 1
         # Bail on a bare ';' (forward-declared prototype) before scanning
         # for '{' — see the matching guard in _extract_c_function_bodies.
-        while i < len(new_source) and new_source[i] not in "{;":
+        while i < len(mask) and mask[i] not in "{;":
             i += 1
-        if i >= len(new_source) or new_source[i] == ";":
+        if i >= len(mask) or mask[i] == ";":
             continue
         # gh-267: bail if the signature itself changed (e.g. `jm add`/
         # `jm remove --state` growing or shrinking a lifecycle function's
@@ -1830,22 +1838,16 @@ def _restore_c_function_bodies(
         # changed signature, so the restore was skipped and the hand-written
         # body dropped. Removing whitespace outright can only conflate
         # spellings that are not both valid C.
-        old_sig = _NORMALIZE_WS_RE.sub("", old_body[: old_body.index("{")])
-        new_sig = _NORMALIZE_WS_RE.sub("", new_source[start:i])
+        # A comment in the signature is not a change to it (gh-3004).
+        old_code = _code_mask(old_body)
+        old_sig = _NORMALIZE_WS_RE.sub("", old_code[: old_code.index("{")])
+        new_sig = _NORMALIZE_WS_RE.sub("", _code_mask(new_source[start:i]))
         if old_sig != new_sig:
             continue
-        depth = 0
-        end = i
-        while end < len(new_source):
-            if new_source[end] == "{":
-                depth += 1
-            elif new_source[end] == "}":
-                depth -= 1
-                if depth == 0:
-                    end += 1
-                    break
-            end += 1
+        close = _body_end(s, i, fn_name)
+        end = close + 1 if close >= 0 else len(new_source)
         new_source = new_source[:start] + old_body + new_source[end:]
+        s = None
     return new_source
 
 
@@ -4375,9 +4377,10 @@ def _top_level_items(text: str) -> "list[_Item]":
     >>> _top_level_items('/** doc */\nint f(int a);\n')[0].text
     '/** doc */\nint f(int a);'
     """
-    from ._docsync import _code_mask
+    from ._docsync import _code_mask, _structure
 
     mask = _code_mask(text)
+    braces = _structure(text).mask
     items: "list[_Item]" = []
     depth = start = i = extern = 0
 
@@ -4387,7 +4390,8 @@ def _top_level_items(text: str) -> "list[_Item]":
             items.append(_Item(kind, body, frozenset(CSYM.declared(body))))
 
     while i < len(mask):
-        c = mask[i]
+        # A brace the compiler does not see opens nothing (gh-3004).
+        c = braces[i] if mask[i] in "{}" else mask[i]
         line_start = mask.rfind("\n", 0, i) + 1
         if depth == 0 and c == "#" and not mask[line_start:i].strip():
             j = i
@@ -4421,7 +4425,7 @@ def _top_level_items(text: str) -> "list[_Item]":
         elif c == "}":
             depth -= 1
             if depth == 0:
-                head = mask[start : mask.index("{", start)].rstrip()
+                head = mask[start : braces.index("{", start)].rstrip()
                 if head.endswith(")"):
                     emit("def", i + 1)
                     start = i + 1

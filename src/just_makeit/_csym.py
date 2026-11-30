@@ -543,6 +543,12 @@ def _file_scope(mask: str) -> str:
     >>> _file_scope('extern " " {\\nint f(void);\\nint g(void) { h(); }\\n}')
     'extern " "  \\nint f(void);\\nint g(void)         \\n '
     """
+    from ._docsync import _structure
+
+    # Where every branch of a conditional has the same braces, one branch's
+    # are counted: the compiler sees one (gh-3004).
+    for i in _structure(mask).alternates:
+        mask = mask[:i] + " " + mask[i + 1 :]
     out = []
     # One entry per open brace: True for a body (its content is blanked),
     # False for an `extern "C"` linkage block (its content is file scope).

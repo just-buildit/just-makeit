@@ -1922,7 +1922,7 @@ def _patch_destroy_signatures(root: Path, cfg: dict) -> list[Path]:
     list of Path
         The files actually changed.
     """
-    from ._init import _matching_brace
+    from ._docsync import _body_end, _definition, _structure
 
     patched: list[Path] = []
     # gh-2116: the objects `apply` writes -- none of a `no_generate`
@@ -1948,24 +1948,16 @@ def _patch_destroy_signatures(root: Path, cfg: dict) -> list[Path]:
             continue
         text = c_path.read_text(encoding="utf-8")
         new = void_decl.sub(rf"int\g<1>{csym}_destroy", text)
-        # Give the stub a success path. Located by the definition's own
-        # opening brace so a `<comp>_destroy` mentioned in a comment or a
-        # sibling function cannot be mistaken for it.
-        idx = new.find(f"{csym}_destroy")
-        while idx != -1:
-            brace = new.find("{", idx)
-            paren = new.find("(", idx)
-            if brace != -1 and paren != -1 and paren < brace:
-                end = _matching_brace(new, brace)
-                body = new[brace + 1 : end - 1]
-                if "return" not in body:
-                    new = (
-                        new[: end - 1].rstrip("\n")
-                        + "\n    return 0;\n"
-                        + new[end - 1 :]
-                    )
-                break
-            idx = new.find(f"{csym}_destroy", idx + 1)
+        # Give the stub a success path. Located as the definition, read on
+        # code alone, so a `<comp>_destroy` mentioned in a comment or called
+        # by a sibling function cannot be mistaken for it.
+        s = _structure(new)
+        found = _definition(s.mask, re.escape(f"{csym}_destroy"))
+        if found is not None:
+            end = _body_end(s, found[1], found[0], where=str(c_path))
+            body = s.mask[found[1] : max(end, 0)]
+            if end >= 0 and not re.search(r"\breturn\b", body):
+                new = new[:end].rstrip("\n") + "\n    return 0;\n" + new[end:]
         if new != text:
             _textio.write_text(c_path, new)
             patched.append(c_path)
@@ -4447,25 +4439,11 @@ def _defines(source: str, name: str) -> bool:
     a mention in a comment or a string cannot answer it: the name, an argument
     list, and a body brace rather than a `;`.
     """
-    from ._docsync import _code_mask
+    from ._docsync import _code_mask, _definition
 
-    mask = _code_mask(source)
-    for m in re.finditer(rf"\b{re.escape(name)}\s*\(", mask):
-        # The brace must follow THIS argument list. gh-1951: a regex that
-        # let any `)` precede it read the call in `if (name(x)) {` as a
-        # definition.
-        depth = 1
-        at = m.end()
-        while depth and at < len(mask):
-            depth += {"(": 1, ")": -1}.get(mask[at], 0)
-            at += 1
-        if _BODY_OPENS.match(mask, at):
-            return True
-    return False
-
-
-#: What may stand between a definition's argument list and its body.
-_BODY_OPENS = re.compile(r"\s*(?:__\w+\s*\(\(.*?\)\)\s*)?\{", re.S)
+    # The brace must follow THIS argument list. gh-1951: a regex that let
+    # any `)` precede it read the call in `if (name(x)) {` as a definition.
+    return _definition(_code_mask(source), re.escape(name)) is not None
 
 
 def component_core_sources(root: Path, comp: str) -> "list[str]":

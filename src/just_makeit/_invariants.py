@@ -316,15 +316,15 @@ def kernel_is_stub(core_c: str, fn: str) -> bool:
     >>> kernel_is_stub("", "f")
     True
     """
-    m = re.search(
-        r"\b" + re.escape(fn) + r"\s*\([^)]*\)\s*\{(.*?)\n\}",
-        core_c,
-        re.S,
-    )
-    if m is None:
+    from ._docsync import _definition, _match_brace, _structure
+
+    code = _structure(core_c).mask
+    found = _definition(code, re.escape(fn))
+    close = _match_brace(code, found[1]) if found else -1
+    if found is None or close < 0:
         # No body to read is not evidence of an implementation.
         return True
-    return "(void)state;" in m.group(1)
+    return "(void)state;" in code[found[1] : close]
 
 
 def render(

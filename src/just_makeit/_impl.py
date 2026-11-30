@@ -97,9 +97,11 @@ def extract_body(filepath: Path, func_name: str) -> str:
     normalised to 4 spaces.  Errors and exits if the function is not found
     as a definition (braced body, not a declaration ending in ;).
 
-    The search looks for func_name followed by ( anywhere in the file,
-    then scans forward for a { that is not preceded by a ; on the same
-    brace-level — distinguishing a definition from a declaration.
+    Both the definition and its closing brace are found on the code alone
+    (`_docsync._structure`), so a name or a brace in a comment, a string, a
+    char literal or a preprocessor line does not count (gh-3004). A body
+    the preprocessor splits so that no one closing brace is right is refused
+    (`_docsync._body_end`) rather than lifted short.
 
     Example::
 
@@ -120,49 +122,48 @@ def extract_body(filepath: Path, func_name: str) -> str:
         )
         sys.exit(1)
 
-    func_re = re.compile(r"\b" + re.escape(func_name) + r"\s*\(")
+    span = _function_braces(text, func_name, str(filepath))
+    if span is None:
+        print(
+            f"error: function '{func_name}' not found as a definition "
+            f"in {filepath}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    open_idx, close_idx = span
+    if close_idx < 0:
+        print(
+            f"error: unmatched braces extracting '{func_name}' "
+            f"from {filepath}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
-    # Find all candidate matches; pick the first that is a definition.
-    for m in func_re.finditer(text):
-        pos = m.start()
-        # Scan forward up to ~2 KB for { or ;
-        window = text[pos : pos + 2048]
-        open_idx = window.find("{")
-        semi_idx = window.find(";")
-        if open_idx == -1:
-            continue
-        # If ; comes before {, this is a declaration; skip.
-        if semi_idx != -1 and semi_idx < open_idx:
-            continue
+    return _normalise_indent(text[open_idx + 1 : close_idx])
 
-        # Found opening brace at absolute position pos + open_idx
-        abs_open = pos + open_idx
-        depth = 0
-        abs_close = -1
-        for i in range(abs_open, len(text)):
-            if text[i] == "{":
-                depth += 1
-            elif text[i] == "}":
-                depth -= 1
-                if depth == 0:
-                    abs_close = i
-                    break
 
-        if abs_close == -1:
-            print(
-                f"error: unmatched braces extracting '{func_name}' from {filepath}",
-                file=sys.stderr,
-            )
-            sys.exit(1)
+def _function_braces(
+    text: str, func_name: str, where: str = ""
+) -> "tuple[int, int] | None":
+    """The braces of *func_name*'s definition in *text*, as offsets.
 
-        inner = text[abs_open + 1 : abs_close]
-        return _normalise_indent(inner)
+    None when *text* does not define it; the second offset is -1 when
+    nothing closes the first. The one lookup :func:`extract_body` and
+    :func:`patch_function_body` share.
+    """
+    from . import _docsync
 
-    print(
-        f"error: function '{func_name}' not found as a definition in {filepath}",
-        file=sys.stderr,
+    s = _docsync._structure(text)
+    found = _docsync._definition(s.mask, re.escape(func_name))
+    if found is None:
+        return None
+    return found[1], _docsync._body_end(
+        s,
+        found[1],
+        func_name,
+        where=where,
+        hint="Lift it by line range instead: --impl file::N:M.",
     )
-    sys.exit(1)
 
 
 def extract_lines(filepath: Path, start: int, end: int) -> str:
@@ -322,37 +323,12 @@ def patch_function_body(
     Used to patch the step() body in an already-written _core.h.
     Returns text unchanged if func_name is not found as a definition.
     """
-    func_re = re.compile(r"\b" + re.escape(func_name) + r"\s*\(")
-
-    for m in func_re.finditer(text):
-        pos = m.start()
-        window = text[pos : pos + 2048]
-        open_idx = window.find("{")
-        semi_idx = window.find(";")
-        if open_idx == -1:
-            continue
-        if semi_idx != -1 and semi_idx < open_idx:
-            continue
-
-        abs_open = pos + open_idx
-        depth = 0
-        abs_close = -1
-        for i in range(abs_open, len(text)):
-            if text[i] == "{":
-                depth += 1
-            elif text[i] == "}":
-                depth -= 1
-                if depth == 0:
-                    abs_close = i
-                    break
-
-        if abs_close == -1:
-            return text
-
-        indented = _indent4(impl_body)
-        return text[: abs_open + 1] + "\n" + indented + "\n" + text[abs_close:]
-
-    return text
+    span = _function_braces(text, func_name)
+    if span is None or span[1] < 0:
+        return text
+    open_idx, close_idx = span
+    indented = _indent4(impl_body)
+    return text[: open_idx + 1] + "\n" + indented + "\n" + text[close_idx:]
 
 
 def _indent4(body: str) -> str:

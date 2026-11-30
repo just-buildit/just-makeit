@@ -88,12 +88,15 @@ _ARRAY_SLOT = {"PyMethodDef": "tp_methods", "PyGetSetDef": "tp_getset"}
 # quotes kept apart from its body), a `//` comment, a `/* */` comment. The
 # text between matches is code and is copied untouched. An escape is a
 # backslash and the character after it, so an escaped quote never closes the
-# literal; a literal or comment left open runs to the end of the text.
+# literal. A literal ends at its line, as in C, so the apostrophe in
+# ``#error can't`` blanks the rest of that line and no more; a `//` comment
+# runs on past a backslash-newline, as in C (gh-3004). A block comment left
+# open runs to the end of the text.
 _MASK_RE = re.compile(
     r"""
-      (?P<sq>")(?P<sb>(?:\\[\s\S]?|[^"\\])*)(?P<se>"?)
-    | (?P<cq>')(?P<cb>(?:\\[\s\S]?|[^'\\])*)(?P<ce>'?)
-    | (?P<line>//[^\n]*)
+      (?P<sq>")(?P<sb>(?:\\[\s\S]?|[^"\\\n])*)(?P<se>"?)
+    | (?P<cq>')(?P<cb>(?:\\[\s\S]?|[^'\\\n])*)(?P<ce>'?)
+    | (?P<line>//[^\n\\]*(?:\\\n?[^\n\\]*)*)
     | (?P<block>/\*[\s\S]*?(?:\*/|\Z))
     """,
     re.X,
@@ -106,9 +109,16 @@ def _mask_token(m: "re.Match[str]") -> str:
         return '"' + " " * len(m.group("sb")) + m.group("se")
     if m.group("cq"):
         return "'" + " " * len(m.group("cb")) + m.group("ce")
-    if m.group("line"):
-        return " " * len(m.group("line"))
-    return _NOT_NEWLINE.sub(" ", m.group("block"))
+    return _NOT_NEWLINE.sub(" ", m.group(0))
+
+
+def _mask_one_line(m: "re.Match[str]") -> str:
+    """:func:`_mask_token`, with a comment's newlines blanked too: the
+    preprocessor reads a comment as one space, so a directive holding one
+    goes on past it."""
+    if m.group("line") or m.group("block"):
+        return " " * len(m.group(0))
+    return _mask_token(m)
 
 
 def _code_mask(text: str) -> str:
@@ -150,6 +160,254 @@ def _match_brace(mask: str, open_idx: int) -> int:
             if depth == 0:
                 return i
     return -1
+
+
+# A preprocessor directive with its backslash-continued lines, or a brace.
+# One pattern, so a brace on a directive line is part of the directive.
+_PP_OR_BRACE_RE = re.compile(r"^[ \t]*#(?:[^\n]*\\\n)*[^\n]*|[{}]", re.M)
+_PP_WORD_RE = re.compile(r"\s*# ?(\w+) ?(\w*)")
+_CONDITIONALS = frozenset(
+    "if ifdef ifndef elif elifdef elifndef else endif".split()
+)
+
+
+class _Fork(NamedTuple):
+    """A conditional whose branches do not open and close the same braces."""
+
+    start: int  #: where its ``#if`` starts
+    end: int  #: where its ``#endif`` ends
+    key: "tuple[str, ...]"  #: its directive lines, ``#endif`` aside
+    nets: "tuple[int, ...]"  #: braces each branch opens less those it closes
+
+
+class _Structure(NamedTuple):
+    """What :func:`_structure` reads in C text. Offsets are the text's."""
+
+    mask: str  #: code only, safe to count braces on
+    alternates: "list[int]"  #: braces blanked as a branch's repeat
+    conds: "list[tuple[int, str]]"  #: ``(offset, word)`` per conditional
+    forks: "list[_Fork]"
+    macros: "frozenset[str]"  #: macros whose braces do not pair
+
+
+def _profile(braces: "list[tuple[int, str]]") -> "tuple[int, int]":
+    """``(net, lowest)`` depth change of a run of braces."""
+    depth = low = 0
+    for _, ch in braces:
+        depth += 1 if ch == "{" else -1
+        low = min(low, depth)
+    return depth, low
+
+
+def _structure(text: str) -> _Structure:
+    r"""C *text* as its braces nest: the one reading every brace match over
+    author C is made on (gh-3004).
+
+    ``mask`` is :func:`_code_mask` with three more things blanked, the
+    length and the newlines kept:
+
+    * ``#if 0`` regions (:func:`_ctorsig._live`), which are not compiled;
+    * preprocessor lines, so ``#define BEGIN {`` opens nothing;
+    * the braces of every branch but the first, in a conditional whose
+      branches all open and close alike (``if (a) {`` / ``#else`` /
+      ``if (b) {``): the compiler sees one of them.
+
+    A conditional whose branches differ keeps all its braces and is listed
+    in ``forks``; :func:`_unpaired` says whether a given body can still be
+    matched across it.
+
+    >>> s = _structure("f() {\n#if A\n x {\n#else\n y {\n#endif\n }\n}\n")
+    >>> s.mask.count("{"), s.mask.count("}"), s.forks
+    (2, 2, [])
+    >>> _structure("#define B {\nint x; /* } */").mask.split()
+    ['int', 'x;']
+    """
+    from ._ctorsig import _live
+
+    code = _code_mask(text)
+    if "#" not in code:
+        return _Structure(code, [], [], [], frozenset())
+    # `logical` has one line per preprocessor line; `live` is the code with
+    # dead regions blanked. Every directive is read, dead ones too, so each
+    # `#endif` finds its `#if`.
+    logical = _MASK_RE.sub(_mask_one_line, text)
+    live = _live(code)
+    out = list(live)
+    conds: "list[tuple[int, str]]" = []
+    forks: "list[_Fork]" = []
+    alternates: "list[int]" = []
+    macros = set()
+    top: "list[tuple[int, str]]" = []
+    # (start, directive lines, braces of each branch) per open conditional
+    stack: "list[tuple[int, list[str], list[list]]]" = []
+    for m in _PP_OR_BRACE_RE.finditer(logical):
+        a, b = m.span()
+        if m.group(0) in "{}":
+            if live[a] == m.group(0):
+                (stack[-1][2][-1] if stack else top).append((a, live[a]))
+            continue
+        out[a:b] = ["\n" if c == "\n" else " " for c in code[a:b]]
+        line = " ".join(m.group(0).replace("\\\n", " ").split())
+        w = _PP_WORD_RE.match(line)
+        if w is None:
+            continue
+        word = w.group(1)
+        if word == "define" and line.count("{") != line.count("}"):
+            macros.add(w.group(2))
+        if word not in _CONDITIONALS:
+            continue
+        conds.append((a, word))
+        if word.startswith("if"):
+            stack.append((a, [line], [[]]))
+        elif not stack:
+            continue
+        elif word != "endif":
+            stack[-1][1].append(line)
+            stack[-1][2].append([])
+        else:
+            start, lines, branches = stack.pop()
+            # No `#else`: compiling none of it is a branch too.
+            if not any(_PP_WORD_RE.match(x).group(1) == "else" for x in lines):
+                branches = branches + [[]]
+            if lines[0].replace("# ", "#") == "#if 0":
+                branches = branches[1:]
+            profiles = [_profile(x) for x in branches]
+            parent = stack[-1][2][-1] if stack else top
+            if len(set(profiles)) == 1 and profiles[0] != (0, 0):
+                parent.extend(branches[0])
+                alternates.extend(i for x in branches[1:] for i, _ in x)
+                continue
+            for x in branches:
+                parent.extend(x)
+            if len(set(profiles)) > 1:
+                nets = tuple(net for net, _ in profiles)
+                forks.append(_Fork(start, b, tuple(lines), nets))
+    for i in alternates:
+        out[i] = " "
+    return _Structure(
+        "".join(out), alternates, conds, forks, frozenset(macros)
+    )
+
+
+def _splits_conditional(s: _Structure, open_idx: int, close_idx: int) -> bool:
+    """Whether a conditional starts or ends outside the braces it is in."""
+    depth = 0
+    for at, word in s.conds:
+        if open_idx < at < close_idx:
+            if word.startswith("if"):
+                depth += 1
+            elif not depth:
+                return True
+            elif word == "endif":
+                depth -= 1
+    return depth != 0
+
+
+def _unpaired(s: _Structure, open_idx: int, close_idx: int) -> str:
+    """Why the text from the ``{`` at *open_idx* to the ``}`` at *close_idx*
+    may not be a whole body once the preprocessor has run, or ``""``.
+
+    *close_idx* is -1 when none was found. A conditional may not be cut in
+    two by the braces, since the body is taken and put back on its own. One
+    whose branches differ is accepted only whole inside the body, and only
+    when the branches of every conditional on the same condition cancel out
+    (``#ifdef L`` opening a block and a later ``#ifdef L`` closing it).
+    """
+    end = len(s.mask) if close_idx < 0 else close_idx
+    used = set(_IDENT_RE.findall(s.mask[open_idx:end])) & s.macros
+    if used:
+        return f"the macro {sorted(used)[0]} opens or closes a brace"
+    sums: "dict[tuple, list[int]]" = {}
+    for f in s.forks:
+        if f.end <= open_idx or f.start >= end:
+            continue
+        if close_idx < 0 or f.start < open_idx or f.end > close_idx:
+            return (
+                f"the branches of `{f.key[0]}` open and close different braces"
+            )
+        have = sums.get(f.key, [0] * len(f.nets))
+        sums[f.key] = [x + y for x, y in zip(have, f.nets)]
+    for key, have in sums.items():
+        if any(have):
+            return f"the braces opened under `{key[0]}` are not all closed"
+    if close_idx >= 0 and _splits_conditional(s, open_idx, close_idx):
+        return "its braces are in different preprocessor branches"
+    return ""
+
+
+def _body_end(
+    s: _Structure,
+    open_idx: int,
+    name: str,
+    where: str = "",
+    hint: str = "Give every branch the same braces.",
+) -> int:
+    """:func:`_match_brace` on *s*, refusing a body the preprocessor makes
+    ambiguous (:func:`_unpaired`) rather than cutting it short.
+
+    Raises
+    ------
+    _report.Refusal
+        Naming *name*, *where* it was read from and why, then *hint*.
+    """
+    close_idx = _match_brace(s.mask, open_idx)
+    why = _unpaired(s, open_idx, close_idx)
+    if why:
+        at = f" in {where}" if where else ""
+        raise _report.Refusal(
+            f"cannot tell where the body of {name}{at} ends: {why}. {hint}"
+        )
+    return close_idx
+
+
+# One word between a parameter list and its body (`JM_NOEXCEPT`,
+# `__attribute__`), with or without a parenthesised group after it.
+_ATTR_WORD_RE = re.compile(r"\s*[A-Za-z_]\w*")
+_OPENS_PAREN_RE = re.compile(r"\s*\(")
+_OPENS_BODY_RE = re.compile(r"\s*\{")
+_RETURNS_FN_RE = re.compile(r"\(\s*\*\s*$")
+_TO_BODY_RE = re.compile(r"[^;={}]*(?=\{)")
+
+
+def _after_parens(mask: str, at: int) -> int:
+    """Index past the ``)`` closing a ``(`` just before *at* (or the end)."""
+    depth = 1
+    while depth and at < len(mask):
+        depth += {"(": 1, ")": -1}.get(mask[at], 0)
+        at += 1
+    return at
+
+
+def _definition(mask: str, name_re: str) -> "tuple[str, int] | None":
+    r"""``(name, index of its body's brace)`` for the first definition in
+    *mask* of a function whose name matches *name_re*, or None.
+
+    A definition is the name, its parameter list and then a brace, with
+    nothing between but attributes. So a prototype, a call (``if (f(x))
+    {``) and, on a code mask, a mention in a comment or string are not one.
+
+    >>> m = "void g(void) { if (f(1)) { } }\nint f(int a) __a((x)) {}"
+    >>> _definition(m, "f")[1] == m.rindex("{")
+    True
+    >>> _definition("int f(int);", "f") is None
+    True
+    """
+    for m in re.finditer(rf"\b(?:{name_re})(?=\s*\()", mask):
+        at = _after_parens(mask, mask.index("(", m.end()) + 1)
+        # `int (*f(void))(int) {`: a function returning a function pointer.
+        if _RETURNS_FN_RE.search(mask[max(0, m.start() - 80) : m.start()]):
+            tail = _TO_BODY_RE.match(mask, at)
+            if tail:
+                return m.group(0), tail.end()
+        while word := _ATTR_WORD_RE.match(mask, at):
+            at = word.end()
+            paren = _OPENS_PAREN_RE.match(mask, at)
+            if paren:
+                at = _after_parens(mask, paren.end())
+        brace = _OPENS_BODY_RE.match(mask, at)
+        if brace:
+            return m.group(0), brace.end() - 1
+    return None
 
 
 def _entry_spans(mask: str, body_start: int, body_end: int) -> list[tuple]:
