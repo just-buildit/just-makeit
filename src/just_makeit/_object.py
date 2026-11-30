@@ -2125,26 +2125,21 @@ def _make_view_ctx(
         arg_type_,
         return_type_,
         perf=C.is_perf(cfg),
-        array_args=C.array_args(cfg, obj),
-        no_state=C.is_no_state(cfg, obj),
         no_step=C.is_no_step(cfg, obj),
         no_reset=C.is_no_reset(cfg, obj),
         # gh-1882: a view shares its parent's reset().
         reset_impl=bool(Ctx.declared_reset_impl(cfg, obj)),
         mutable=C.is_mutable(cfg, obj),
         step_delegates=C.step_delegates(cfg, obj),
-        init_params=C.view_init_params(cfg, obj, view),
+        # gh-3005: what shapes the constructor, as `_view.ctors_of`, which
+        # declares it, reads it too.
+        **C.view_ctor_inputs(cfg, obj, view),
         # gh-2401: the parent's snippet while the view inherits its parse,
         # else the view's own.
         init_post_parse_impl=C.view_init_post_parse(cfg, obj, view),
         class_name=view["class_name"],
-        create_fn=view["create_fn"],
-        # gh-2552: the view's OWN switch -- its create_fn is its own C
-        # function, so the parent's create_why says nothing about it.
-        create_why=C.view_create_why(view),
         opaque_fields=C.opaque_fields(cfg, obj),
         opaque_state=C.is_opaque_state(cfg, obj),
-        no_ctor_names=C.no_ctor_names(cfg, obj),
         controllable=C.controllable_state_vars(cfg, obj),
         doc_blocks=doc_blocks,
         block_sizes=C.project_bench_block_sizes(cfg),
