@@ -1016,6 +1016,22 @@ class TestEachMacosLegsRunner:
     def test_an_idle_mac_goes_to_a_test_leg_first(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
     ) -> None:
+        """One idle Mac, nothing queued anywhere, a push's plan: the Mac's
+        legs are where the vendored picker's finish-time rule puts them
+        (just-buildit.github.io#265), not just the first one.
+
+        The plan's own legs fill the hosted queue as they are placed, in
+        hosted legs (a Mac leg costs ``leg_time`` 0.5; 5 hosted slots):
+
+        * the first macOS test leg: Mac 0.5, hosted 1 -- the Mac;
+        * the next five: Mac 1.0, hosted ``ceil((h + 1) / 5)`` = 1 for
+          h = 0..4 -- a tie, so hosted;
+        * the macOS examples leg: Mac 1.0, hosted ``ceil(6 / 5)`` = 2 --
+          the Mac, within ``max_backlog`` (3.2).
+
+        Idle-only, as the picker was before #265, gave it the first leg
+        alone.
+        """
         plan = _plan(
             _legs_step(),
             "push",
@@ -1027,18 +1043,16 @@ class TestEachMacosLegsRunner:
             JB_RUNNER_READ_TOKEN="t",
             GITHUB_TOKEN="g",
         )
-        got = [
-            (job, x["os"], x["runs_on"])
+        macs = [
+            (job, x["runs_on"] == MAC)
             for job in ("matrix", "examples")
             for x in plan[job]
-            if x["runs_on"] == MAC
-        ]
-        assert len(got) == 1 and got[0][:2] == ("matrix", "macos-latest")
-        assert all(
-            x["runs_on"] == "macos-latest"
-            for x in plan["examples"]
             if x["os"] == "macos-latest"
-        )
+        ]
+        # The derivation above is for this plan's shape: six macOS test
+        # legs, then one macOS examples leg. A matrix change re-derives it.
+        assert [job for job, _ in macs] == ["matrix"] * 6 + ["examples"]
+        assert [mac for _, mac in macs] == [True] + [False] * 5 + [True]
 
     @pytest.mark.parametrize("quick", [True, False])
     def test_the_smoke_plan_is_the_matrix_it_replaced(
