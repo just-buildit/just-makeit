@@ -1632,6 +1632,12 @@ required and must differ from the parent's own constructor
 (`<pkg>_<obj>_create`, or the `--create-fn` the object declared) — a view
 exists precisely to build from a different constructor.
 
+jm declares and stubs the view's constructor with the arguments its
+`__init__` passes (gh-3005): the object's `--array-arg`s first, as for the
+parent, then the view's init-params or the ones it inherits. With no
+init-params it takes the object's state fields, leaving out any
+`no_ctor` one.
+
 ### A view in another module
 
 `--module` names the module the view's **class** lives in. Usually that is the

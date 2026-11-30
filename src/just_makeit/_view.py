@@ -84,9 +84,8 @@ def ctors_of(
         object_name,
         view["class_name"],
         C.state_vars(cfg, object_name),
-        init_params=C.view_init_params(cfg, object_name, view),
-        create_fn=view["create_fn"],
-        create_why=C.view_create_why(view),
+        # gh-3005: the list the binding's call is rendered from.
+        **C.view_ctor_inputs(cfg, object_name, view),
         csym=CSYM.stem(cfg, object_name),
         # gh-1882: the parent's reset(); only `create_params` is read here.
         reset_impl=bool(Ctx.declared_reset_impl(cfg, object_name)),
