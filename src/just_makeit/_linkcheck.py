@@ -135,9 +135,6 @@ _NOT_FUNCTIONS = _C_KEYWORDS | frozenset(
 #: ``#define NAME(`` -- a function-like macro, which has no address either.
 _MACRO_RE = re.compile(r"^[ \t]*#[ \t]*define[ \t]+([A-Za-z_]\w*)\(", re.M)
 
-#: ``name(...) {`` -- a definition, however its return type is laid out.
-_DEFN_RE = re.compile(r"\b([A-Za-z_]\w*)\s*\([^;{}]*\)\s*\{")
-
 
 def _header_definitions(header: str) -> "set[str]":
     """Names *header* itself gives a body to.
@@ -150,9 +147,9 @@ def _header_definitions(header: str) -> "set[str]":
     ``step()`` linked the binding, where every call is inlined, and failed the
     table with `undefined reference to 'c_step'`).
     """
-    from ._docsync import _code_mask
+    from ._docsync import _functions, _structure
 
-    return set(_DEFN_RE.findall(_code_mask(header)))
+    return {fn.name for fn in _functions(_structure(header).mask)}
 
 
 def bound_symbols(binding: str, header: str) -> "list[str]":

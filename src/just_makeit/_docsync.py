@@ -38,7 +38,7 @@ from . import _incpath as INC
 import functools
 import re
 from pathlib import Path
-from typing import Iterator, NamedTuple
+from typing import NamedTuple
 
 from . import _coerce
 from . import _config as C
@@ -391,6 +391,11 @@ def _body_end(
 # One word between a parameter list and its body (`JM_NOEXCEPT`,
 # `__attribute__`), with or without a parenthesised group after it.
 _ATTR_WORD_RE = re.compile(r"\s*[A-Za-z_]\w*")
+# A word no function's trailer holds: after a macro invocation written with
+# no `;`, it starts the next declaration, whose `{` is not the macro's.
+_STARTS_ANOTHER = frozenset(
+    "typedef struct union enum extern static else do return".split()
+)
 _OPENS_PAREN_RE = re.compile(r"\s*\(")
 _OPENS_BODY_RE = re.compile(r"\s*\{")
 _RETURNS_FN_RE = re.compile(r"\(\s*\*\s*$")
@@ -406,48 +411,95 @@ def _after_parens(mask: str, at: int) -> int:
     return at
 
 
-def _definition(mask: str, name_re: str) -> "tuple[str, int] | None":
-    r"""``(name, index of its body's brace)`` for the first definition in
-    *mask* of a function whose name matches *name_re*, or None
-    (:func:`_definitions`).
+def _is_trailer(mask: str, m: "re.Match[str]") -> bool:
+    """Whether the word *m* is a specifier trailing a parameter list, such
+    as ``__attribute__((x))`` or ``JM_NOEXCEPT(y)``, not a function's name.
+
+    It follows a ``)`` directly and is reserved (``__``), a keyword
+    specifier or all capitals. A macro return type is the other way round:
+    ``CJSON_PUBLIC(int) cJSON_Parse(...)`` names the lower-case one.
+    """
+    word = m.group(0)
+    specifier = (
+        word.startswith("__")
+        or word in ("noexcept", "throw", "_Alignas", "alignas")
+        or word.isupper()
+    )
+    return specifier and mask[
+        max(0, m.start() - 80) : m.start()
+    ].rstrip().endswith(")")
+
+
+class _Function(NamedTuple):
+    """One definition :func:`_functions` found, as offsets into the mask."""
+
+    name: str
+    start: int  #: where the name starts
+    brace: int  #: the ``{`` opening the body
+    close: int  #: the ``}`` closing it, or -1
+
+
+def _functions(mask: str, name_re: str = r"\w+") -> "list[_Function]":
+    r"""The functions *mask* defines whose names match *name_re*: **the one
+    function-body finder** (gh-3004).
+
+    Everything in jm that asks where a function of some C text is, or what
+    its body is, asks here, so there is one answer to what a definition is.
+    ``tests/test_gh3004_one_body_finder.py`` refuses a second.
+
+    *mask* is `_code_mask`'s or :func:`_structure`'s reading of the text, so
+    nothing in a comment or a string is seen; read the latter wherever the
+    body is going to be used. A definition is the name, its parameter list
+    and then a brace, with nothing between but attributes: a prototype and a
+    call (``if (f(x)) {``) are not one.
+
+    Functions do not nest, so a match inside the body of one already found
+    is not another. Several headers may reach one brace (a signature the
+    preprocessor chooses, or a macro invocation above the function): the
+    name nearest the body is the function's.
 
     >>> m = "void g(void) { if (f(1)) { } }\nint f(int a) __a((x)) {}"
-    >>> _definition(m, "f")[1] == m.rindex("{")
-    True
-    >>> _definition("int f(int);", "f") is None
-    True
+    >>> [(f.name, m[f.brace : f.close + 1]) for f in _functions(m)]
+    [('g', '{ if (f(1)) { } }'), ('f', '{}')]
+    >>> _functions("int f(int);", "f")
+    []
+    >>> [f.name for f in _functions("DEFINE(a)\n\nint h(void) {}")]
+    ['h']
+    >>> _functions("DECLARE(a)\ntypedef struct { int n; } t;")
+    []
+    >>> [f.name for f in _functions("CJSON_PUBLIC(int) cj_x(void) {}")]
+    ['cj_x']
     """
-    for name, _, brace in _definitions(mask, name_re):
-        return name, brace
-    return None
-
-
-def _definitions(mask: str, name_re: str) -> "Iterator[tuple[str, int, int]]":
-    """``(name, where it starts, index of its body's brace)`` for each
-    definition in *mask* of a function whose name matches *name_re*.
-
-    A definition is the name, its parameter list and then a brace, with
-    nothing between but attributes. So a prototype, a call (``if (f(x))
-    {``) and, on a code mask, a mention in a comment or string are not one.
-    Two may share a brace: a signature chosen by the preprocessor over one
-    body.
-    """
+    heads: "dict[int, tuple[int, str]]" = {}  # by brace
     for m in re.finditer(rf"\b(?:{name_re})(?=\s*\()", mask):
+        if _is_trailer(mask, m):
+            continue
         at = _after_parens(mask, mask.index("(", m.end()) + 1)
         # `int (*f(void))(int) {`: a function returning a function pointer.
         if _RETURNS_FN_RE.search(mask[max(0, m.start() - 80) : m.start()]):
             tail = _TO_BODY_RE.match(mask, at)
             if tail:
-                yield m.group(0), m.start(), tail.end()
+                heads[tail.end()] = (m.start(), m.group(0))
                 continue
         while word := _ATTR_WORD_RE.match(mask, at):
+            if word.group().strip() in _STARTS_ANOTHER:
+                break
             at = word.end()
             paren = _OPENS_PAREN_RE.match(mask, at)
             if paren:
                 at = _after_parens(mask, paren.end())
         brace = _OPENS_BODY_RE.match(mask, at)
         if brace:
-            yield m.group(0), m.start(), brace.end() - 1
+            heads[brace.end() - 1] = (m.start(), m.group(0))
+    out: "list[_Function]" = []
+    past = -1
+    for brace_at in sorted(heads):
+        if brace_at > past:
+            start, name = heads[brace_at]
+            close = _match_brace(mask, brace_at)
+            out.append(_Function(name, start, brace_at, close))
+            past = close
+    return out
 
 
 def _entry_spans(mask: str, body_start: int, body_end: int) -> list[tuple]:
@@ -3992,27 +4044,6 @@ _IDENT_RE = re.compile(r"\b[A-Za-z_]\w*\b")
 _FILE_SCOPE_RE = re.compile(
     r"^static\s+[^\n;=]*?\b(\w+)\s*(?:\[[^\]]*\])?\s*=", re.M
 )
-# gh-1021 review: a file-scope static FUNCTION, e.g. the enum lookup helper
-#
-#     static int
-#     _enum_index_Frame(const char *const *tab, const char *s)
-#     {
-#
-# `_FILE_SCOPE_RE` matches only `=`-initialised statics — variables — so a
-# wrapper's dependency on a static *function* was never carried. gh-519's enum
-# support declared both a table (a variable, carried) and this helper (not),
-# and gh-1021 gave the pair a second, far more common trigger: adding an enum
-# method to an existing module object and re-applying spliced in a wrapper
-# calling `_enum_index_<Component>` with nothing defining it. Reproduced end
-# to end — the fragment does not compile.
-#
-# Anchored at column 0 (a static local inside a body is always indented) and
-# requiring `{` so a prototype is not claimed as a definition. `[^;={]`
-# excludes the initialised-variable form the regex above owns, so the two
-# cannot both claim one declaration.
-_FILE_SCOPE_FN_RE = re.compile(
-    r"^static\b[^;={]*?\b(\w+)\s*\([^;{]*\)\s*\{", re.M
-)
 
 
 def _file_scope_decls(text: str) -> "dict[str, str]":
@@ -4037,12 +4068,12 @@ def _file_scope_decls(text: str) -> "dict[str, str]":
             i += 1
         if i < len(mask):
             out.setdefault(m.group(1), text[m.start() : i + 1])
-    # A static function's declaration ends at the `}` closing its body, not at
-    # a `;`, so it needs its own brace walk rather than the loop above.
-    for m in _FILE_SCOPE_FN_RE.finditer(mask):
-        end = _match_brace(mask, m.end() - 1)
-        if end != -1:
-            out.setdefault(m.group(1), text[m.start() : end + 1])
+    # gh-1021 review: a static FUNCTION too, such as the enum lookup helper a
+    # spliced wrapper calls. Its declaration ends at the `}` closing its
+    # body, not at a `;`. `_FILE_SCOPE_RE` takes only initialised variables,
+    # so the two cannot both claim one declaration.
+    for name, body in _static_functions(text).items():
+        out.setdefault(name, body)
     return out
 
 
@@ -4058,14 +4089,23 @@ def _static_functions(text: str) -> "dict[str, str]":
     >>> list(_static_functions("static int f(void)\\n{\\n  return 0;\\n}\\n"
     ...                        "static int\\ng (int x) { return x; }\\n"))
     ['f', 'g']
+
+    A view of :func:`_functions`: those whose declaration starts with
+    ``static`` at the margin, from that word to the closing brace.
     """
-    mask = _code_mask(text)
+    mask = _structure(text).mask
     out: "dict[str, str]" = {}
-    for m in _FILE_SCOPE_FN_RE.finditer(mask):
-        end = _match_brace(mask, m.end() - 1)
-        if end != -1:
-            out.setdefault(m.group(1), text[m.start() : end + 1])
+    for fn in _functions(mask):
+        head = mask[: fn.start]
+        cut = max(head.rfind(c) for c in ";{}") + 1
+        first = _STATIC_AT_MARGIN_RE.search(head, cut)
+        if first and fn.close != -1:
+            out.setdefault(fn.name, text[first.start() : fn.close + 1])
     return out
+
+
+#: A static function's declaration starts here (a static local is indented).
+_STATIC_AT_MARGIN_RE = re.compile(r"^static\b", re.M)
 
 
 def _outside_functions(text: str, table: str) -> "list[int]":

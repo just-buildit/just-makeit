@@ -169,29 +169,21 @@ def _function_braces(
     from . import _docsync, _report
 
     s = _docsync._structure(text)
-    # ``(where it starts, its brace)`` per definition. A match starting
-    # before the last one's body closes is not another: it is nested in that
-    # body, or is a second signature over it.
-    found: "list[tuple[int, int]]" = []
-    past = -1
-    for _, start, brace in _docsync._definitions(s.mask, re.escape(func_name)):
-        if start >= past:
-            found.append((start, brace))
-            past = _docsync._match_brace(s.mask, brace)
+    found = _docsync._functions(s.mask, re.escape(func_name))
     if not found:
         return None
     if len(found) > 1:
         each = ", ".join(
-            f"line {text.count(chr(10), 0, start) + 1}"
-            f" ({_docsync._branch_at(s, start)})"
-            for start, _ in found
+            f"line {text.count(chr(10), 0, fn.start) + 1}"
+            f" ({_docsync._branch_at(s, fn.start)})"
+            for fn in found
         )
         at = f" in {where}" if where else ""
         raise _report.Refusal(
             f"{func_name} is defined {len(found)} times{at}: {each}."
             f" jm does not pick one. {hint}"
         )
-    open_idx = found[0][1]
+    open_idx = found[0].brace
     return open_idx, _docsync._body_end(
         s, open_idx, func_name, where=where, hint=hint
     )
@@ -343,10 +335,12 @@ def inject_body_into_stub(stub: str, impl_body: str) -> str:
 
     Returns stub unchanged if no function definition is found.
     """
-    open_pos = stub.rfind("\n{\n")
-    close_pos = stub.rfind("\n}")
-    if open_pos == -1 or close_pos <= open_pos:
+    from ._docsync import _code_mask, _functions
+
+    found = _functions(_code_mask(stub))
+    if not found:
         return stub
+    open_pos = found[-1].brace - 1  # the newline before its brace
 
     indented = _indent4(impl_body)
 
@@ -354,7 +348,7 @@ def inject_body_into_stub(stub: str, impl_body: str) -> str:
     # The comment is always a single line ending with ' >> */\n'.
     impl_re = re.compile(r"/\* <<IMPLEMENT[^>]*>> \*/\n")
     last_marker: re.Match | None = None
-    for m in impl_re.finditer(stub, 0, open_pos + 1):
+    for m in impl_re.finditer(stub, 0, max(open_pos + 1, 0)):
         last_marker = m
 
     if last_marker is not None:

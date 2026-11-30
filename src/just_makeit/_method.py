@@ -1388,16 +1388,22 @@ def _drop_definition(stub: str, sym: str) -> str:
     >>> _drop_definition("/* a */\\nint\\ng(void)\\n{\\n}\\n", "g")
     ''
     """
-    # One comment at most: a `.*?` between `/*` and `*/` would reach back
-    # over an earlier definition to that one's comment.
-    pat = re.compile(
-        rf"(?:^/\*(?:[^*]|\*(?!/))*\*/\n)?^[^\n]+\n{re.escape(sym)}\("
-        rf".*?^\}}\n?\n?",
-        re.M | re.S,
-    )
-    out, n = pat.subn("", stub, count=1)
-    assert n == 1, stub
-    return out
+    from ._docsync import _code_mask, _functions
+
+    fn = _functions(_code_mask(stub), re.escape(sym))[0]
+    # From the return type's line, and one comment butted above it: an
+    # earlier definition's own comment is never reached.
+    start = stub.rfind("\n", 0, stub.rfind("\n", 0, fn.start)) + 1
+    above = stub[:start]
+    if above.endswith("*/\n"):
+        opened = above.rfind("/*")
+        if opened == 0 or above[opened - 1] == "\n":
+            start = opened
+    end = fn.close + 1
+    for _ in range(2):
+        if stub[end : end + 1] == "\n":
+            end += 1
+    return stub[:start] + stub[end:]
 
 
 def _rerender_replay_bench(bench_c: Path, text: str) -> None:
@@ -1605,8 +1611,11 @@ def why_stub(
     ...          why=False, status_out=True).split("\\n")[1:4]
     ['f(s_t *s, int *status)', '{', '    (void)status;']
     """
+    from ._docsync import _code_mask, _functions
+
     stub = append_tail(stub, c_fn, status=status_out, why=why)
-    at = stub.index("{\n", stub.index(f"{c_fn}(")) + 2
+    body = _functions(_code_mask(stub), re.escape(c_fn))[0]
+    at = body.brace + 2  # past the brace and its newline
     unused = ("status",) * status_out + ("why",) * why
     voids = "".join(f"    (void){n};\n" for n in unused)
     return f"{stub[:at]}{voids}{stub[at:]}"

@@ -23,7 +23,7 @@ import re
 import sys
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Iterable, Iterator, NamedTuple
+from typing import TYPE_CHECKING, Callable, Iterable, Iterator, NamedTuple
 
 from . import _color as Color
 from . import _borrow
@@ -85,6 +85,9 @@ from ._context._destroy import PARK_FIELD
 from . import _inflight
 from ._perprocess import Bounded, per_process
 from ._keys import truthy
+
+if TYPE_CHECKING:
+    from ._docsync import _Function, _Structure
 
 # When `jm apply` regenerates glue, it replays the scaffold into a throwaway
 # temp tree whose headers carry only template Doxygen. Docstring derivation
@@ -1693,55 +1696,63 @@ def _scan_function_bodies(
 ) -> "tuple[tuple[str, str], ...]":
     """`_extract_c_function_bodies`'s answer, uncached, as ``(name, text)``
     pairs in source order."""
-    # Match "[static ]<return-type>\n<name>[ ](" for any return type.
-    # [^\n]+ stops at the newline so struct/array definitions (which have
-    # no "(" after the identifier) are not captured. Only spaces and tabs
-    # are allowed before the "(" — a newline there would let the scan walk
-    # into an unrelated construct.
-    prefix = r"static " if require_static else r"(?:static )?"
-    header_pat = re.compile(prefix + r"[^\n]+\n(\w+)[ \t]*\(")
-    # gh-3004: names, parentheses and braces are read on code alone, so none
-    # in a comment, a string or a preprocessor line counts; the text
-    # returned is *source*'s.
     from ._docsync import _body_end, _structure
 
     s = _structure(source)
-    mask = s.mask
     result: dict[str, str] = {}
-    # Which match each closing brace went to. A macro invocation at column 0
-    # (`DEFINE_X (a, b)`) matches too and runs on to the next function's
-    # body: that body is the later match's, whose name is next to it.
-    owners: dict[int, str] = {}
-    for hm in header_pat.finditer(mask):
-        fn_name = hm.group(1)
-        start = hm.start()
-        # Scan forward from the match to find the opening '{' of the body.
-        i = hm.end()
-        # Skip past the parameter list (balanced parens from the '(' we just
-        # passed — but header_pat consumed the '(' so depth starts at 1).
-        depth = 1
-        while i < len(mask) and depth:
-            if mask[i] == "(":
-                depth += 1
-            elif mask[i] == ")":
-                depth -= 1
-            i += 1
-        # Now scan for the opening '{', bailing out on a bare ';' first —
-        # a forward-declared prototype (only possible when require_static
-        # is False; _core.h declares create/destroy/reset/getters/setters
-        # ahead of their definitions) has no body, and without this guard
-        # the scan would run past it into an unrelated function's braces.
-        while i < len(mask) and mask[i] not in "{;":
-            i += 1
-        if i >= len(mask) or mask[i] == ";":
-            continue
-        close = _body_end(s, i, fn_name)
-        if close >= 0:
-            if close in owners:
-                result.pop(owners[close], None)
-            owners[close] = fn_name
-        result[fn_name] = source[start : close + 1 if close >= 0 else None]
+    for start, fn in _house_functions(s, require_static):
+        close = _body_end(s, fn.brace, fn.name)
+        result[fn.name] = source[start : close + 1 if close >= 0 else None]
     return tuple(result.items())
+
+
+#: A name's `(` on the name's own line.
+_PAREN_ON_LINE_RE = re.compile(r"\w+[ \t]*\(")
+
+
+def _house_functions(
+    s: "_Structure", require_static: bool, name_re: str = r"\w+"
+) -> "Iterator[tuple[int, _Function]]":
+    r"""``(where its text starts, function)`` for each function of *s* laid
+    out in the house style: the return type on one line, the name at the
+    start of the next. A view of `_docsync._functions`.
+
+    The text starts with the return type's line -- or, under
+    *require_static*, at the ``static`` on that line, without which the
+    function is not one of these. A one-line signature is not either, which
+    leaves out the generated dispatch loops and macro invocations with no
+    deny-list.
+
+    gh-770: whitespace may stand between the name and ``(``, as GNU style
+    writes it. An empty answer for such a file is not inert: there is then
+    nothing to restore, and the caller writes the fresh render over every
+    hand-patched body.
+
+    gh-3004: read on `_docsync._structure`, so nothing in a comment, a
+    string or a preprocessor line counts.
+
+    >>> from just_makeit._docsync import _structure
+    >>> s = _structure("static int\nf (void) {}\nstatic int g(void) {}\n")
+    >>> [(start, fn.name) for start, fn in _house_functions(s, True)]
+    [(0, 'f')]
+    """
+    from ._docsync import _functions
+
+    mask = s.mask
+    for fn in _functions(mask, rf"(?m:^){name_re}"):
+        # Only spaces and tabs between the name and its `(`.
+        if not _PAREN_ON_LINE_RE.match(mask, fn.start):
+            continue
+        above = mask.rfind("\n", 0, fn.start)  # the type line's newline
+        start = mask.rfind("\n", 0, max(above, 0)) + 1
+        line = mask[start:above] if above > 0 else ""
+        if require_static:
+            at = line.find("static ")
+            if at < 0:
+                continue
+            start += at
+        if line:
+            yield start, fn
 
 
 def _restore_c_function_bodies(
@@ -1784,7 +1795,7 @@ def _restore_c_function_bodies(
     object has no destroy table is preserved exactly as before.
     """
     _INFRA_SUFFIXES = ("_dealloc", "_init")
-    from ._docsync import _body_end, _code_mask, _structure
+    from ._docsync import _body_end, _code_mask, _functions, _structure
 
     _has_stream = any("StreamIter" in n for n in preserved)
     s = None  # `new_source`'s structure, re-read after each splice
@@ -1795,32 +1806,14 @@ def _restore_c_function_bodies(
             continue
         if fn_name.endswith(_INFRA_SUFFIXES):
             continue
-        # Locate the function in new_source using the same brace-counting
-        # approach (handles Py_UNUSED and other nested-paren params).
-        prefix = r"static " if require_static else r"(?:static )?"
-        header_pat = re.compile(
-            prefix + r"[^\n]+\n" + re.escape(fn_name) + r"[ \t]*\("
-        )
+        # Located in new_source the way it was extracted.
         s = s or _structure(new_source)
-        mask = s.mask
-        hm = header_pat.search(mask)
-        if not hm:
+        found = next(
+            _house_functions(s, require_static, re.escape(fn_name)), None
+        )
+        if found is None:
             continue
-        start = hm.start()
-        i = hm.end()
-        depth = 1
-        while i < len(mask) and depth:
-            if mask[i] == "(":
-                depth += 1
-            elif mask[i] == ")":
-                depth -= 1
-            i += 1
-        # Bail on a bare ';' (forward-declared prototype) before scanning
-        # for '{' — see the matching guard in _extract_c_function_bodies.
-        while i < len(mask) and mask[i] not in "{;":
-            i += 1
-        if i >= len(mask) or mask[i] == ";":
-            continue
+        start, fn = found
         # gh-267: bail if the signature itself changed (e.g. `jm add`/
         # `jm remove --state` growing or shrinking a lifecycle function's
         # parameter list). Splicing an old body under a new signature either
@@ -1839,11 +1832,12 @@ def _restore_c_function_bodies(
         # spellings that are not both valid C.
         # A comment in the signature is not a change to it (gh-3004).
         old_code = _code_mask(old_body)
-        old_sig = _NORMALIZE_WS_RE.sub("", old_code[: old_code.index("{")])
-        new_sig = _NORMALIZE_WS_RE.sub("", _code_mask(new_source[start:i]))
-        if old_sig != new_sig:
+        old_head = old_code[: _functions(old_code)[0].brace]
+        old_sig = _NORMALIZE_WS_RE.sub("", old_head)
+        new_head = _code_mask(new_source[start : fn.brace])
+        if old_sig != _NORMALIZE_WS_RE.sub("", new_head):
             continue
-        close = _body_end(s, i, fn_name)
+        close = _body_end(s, fn.brace, fn_name)
         end = close + 1 if close >= 0 else len(new_source)
         new_source = new_source[:start] + old_body + new_source[end:]
         s = None
@@ -4376,10 +4370,12 @@ def _top_level_items(text: str) -> "list[_Item]":
     >>> _top_level_items('/** doc */\nint f(int a);\n')[0].text
     '/** doc */\nint f(int a);'
     """
-    from ._docsync import _code_mask, _structure
+    from ._docsync import _code_mask, _functions, _structure
 
     mask = _code_mask(text)
     braces = _structure(text).mask
+    # Which `}` ends a function is the one finder's answer (gh-3004).
+    bodies = {fn.close for fn in _functions(braces)}
     items: "list[_Item]" = []
     depth = start = i = extern = 0
 
@@ -4423,11 +4419,9 @@ def _top_level_items(text: str) -> "list[_Item]":
             depth += 1
         elif c == "}":
             depth -= 1
-            if depth == 0:
-                head = mask[start : braces.index("{", start)].rstrip()
-                if head.endswith(")"):
-                    emit("def", i + 1)
-                    start = i + 1
+            if depth == 0 and i in bodies:
+                emit("def", i + 1)
+                start = i + 1
         elif c == ";" and depth == 0:
             emit("decl", i + 1)
             start = i + 1
@@ -4464,10 +4458,10 @@ def _signature(definition: str) -> "tuple[tuple[str, ...], ...]":
     >>> _signature("void f(const float *x, size_t n) {}")
     (('void',), ('const', 'float', '*'), ('size_t',))
     """
-    from ._docsync import _code_mask
+    from ._docsync import _code_mask, _functions
 
     head = _code_mask(definition)
-    toks = re.findall(r"\w+|[^\s\w]", head[: head.index("{")])
+    toks = re.findall(r"\w+|[^\s\w]", head[: _functions(head)[0].brace])
     close = len(toks) - 1 - toks[::-1].index(")")
     depth, open_ = 0, close
     while open_ >= 0:

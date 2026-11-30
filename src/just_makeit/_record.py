@@ -1002,15 +1002,18 @@ def find_dtype(text: str, sid: str) -> str:
     >>> find_dtype("nothing here", "W_read")
     ''
     """
-    m = re.search(
-        rf"static PyArray_Descr \*{re.escape(sid)}_dtype = NULL;"
-        # ...through the builder's closing brace, which clang-format keeps
-        # at column 0 exactly as it does for every other function.
-        rf".*?\n{re.escape(sid)}_get_dtype\(void\).*?\n\}}\n",
-        text,
-        re.DOTALL,
-    )
-    return m.group(0) if m else ""
+    from ._docsync import _functions, _structure
+
+    cache = f"static PyArray_Descr *{sid}_dtype = NULL;"
+    start = text.find(cache)
+    if start < 0:
+        return ""
+    # ...through the builder's closing brace (the one body finder's answer).
+    builder = re.escape(f"{sid}_get_dtype")
+    for fn in _functions(_structure(text).mask, builder):
+        if fn.start > start and fn.close >= 0:
+            return text[start : fn.close + 1] + "\n"
+    return ""
 
 
 def dtype_builders(text: str) -> "tuple[str, ...]":

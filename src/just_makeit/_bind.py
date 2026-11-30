@@ -47,7 +47,7 @@ from . import _render as R
 from . import _stubs as S
 from . import _types as T
 from . import _incpath as INC
-from ._docsync import _code_mask, _definition, _match_brace, _structure
+from ._docsync import _code_mask, _functions, _structure
 from ._context._parse import _build_ml_doc
 from ._init import _make_component_ctx
 
@@ -424,12 +424,11 @@ def parse_reset_defaults(core_c: Path) -> dict[str, str]:
     text = core_c.read_text(encoding="utf-8")
     # The reset function's body, its braces matched on code alone (gh-3004).
     code = _structure(text).mask
-    found = _definition(code, r"\w+_reset")
-    close = _match_brace(code, found[1]) if found else -1
-    if found is None or close < 0:
+    found = _functions(code, r"\w+_reset")
+    if not found or found[0].close < 0:
         return {}
     out = {}
-    for m in _RESET_ASSIGN_RE.finditer(code, found[1], close):
+    for m in _RESET_ASSIGN_RE.finditer(code, found[0].brace, found[0].close):
         # The value as written (a char literal is blank on the mask), less
         # the comments around it.
         value = m.group(2)

@@ -1927,7 +1927,7 @@ def _patch_destroy_signatures(root: Path, cfg: dict) -> list[Path]:
     list of Path
         The files actually changed.
     """
-    from ._docsync import _body_end, _definition, _structure
+    from ._docsync import _body_end, _functions, _structure
 
     patched: list[Path] = []
     # gh-2116: the objects `apply` writes -- none of a `no_generate`
@@ -1957,10 +1957,9 @@ def _patch_destroy_signatures(root: Path, cfg: dict) -> list[Path]:
         # code alone, so a `<comp>_destroy` mentioned in a comment or called
         # by a sibling function cannot be mistaken for it.
         s = _structure(new)
-        found = _definition(s.mask, re.escape(f"{csym}_destroy"))
-        if found is not None:
-            end = _body_end(s, found[1], found[0], where=str(c_path))
-            body = s.mask[found[1] : max(end, 0)]
+        for fn in _functions(s.mask, re.escape(f"{csym}_destroy"))[:1]:
+            end = _body_end(s, fn.brace, fn.name, where=str(c_path))
+            body = s.mask[fn.brace : max(end, 0)]
             if end >= 0 and not re.search(r"\breturn\b", body):
                 new = new[:end].rstrip("\n") + "\n    return 0;\n" + new[end:]
         if new != text:
@@ -4444,11 +4443,11 @@ def _defines(source: str, name: str) -> bool:
     a mention in a comment or a string cannot answer it: the name, an argument
     list, and a body brace rather than a `;`.
     """
-    from ._docsync import _code_mask, _definition
+    from ._docsync import _code_mask, _functions
 
     # The brace must follow THIS argument list. gh-1951: a regex that let
     # any `)` precede it read the call in `if (name(x)) {` as a definition.
-    return _definition(_code_mask(source), re.escape(name)) is not None
+    return bool(_functions(_code_mask(source), re.escape(name)))
 
 
 def component_core_sources(root: Path, comp: str) -> "list[str]":

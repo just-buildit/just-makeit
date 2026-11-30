@@ -353,51 +353,6 @@ def ensure_parent_packages(
     return created
 
 
-# ── Core-file body preservation ──────────────────────────────────────────────
-# Regenerating commands re-render <comp>_core.h / <comp>_core.c from templates,
-# which would otherwise wipe any hand-written algorithm code.  The helpers
-# below splice the bodies of an existing core file into freshly rendered
-# template text — the same idea as the `static PyObject *` body preservation
-# already done for <module>_ext.c, generalised to plain C functions.
-
-
-def _func_span_before_brace(
-    source: str, brace_idx: int
-) -> tuple[str, int] | None:
-    """``(function_name, name_start)`` for the function whose body opens at
-    brace_idx.
-
-    Scans back over whitespace, the balanced ``(...)`` parameter list and more
-    whitespace, then reads the identifier.  Returns None when the '{' opens
-    something that is not a function definition (e.g. an array initialiser,
-    whose '{' is preceded by '=').
-    """
-    i = brace_idx - 1
-    while i >= 0 and source[i] in " \t\r\n":
-        i -= 1
-    if i < 0 or source[i] != ")":
-        return None
-    depth = 0
-    while i >= 0:
-        if source[i] == ")":
-            depth += 1
-        elif source[i] == "(":
-            depth -= 1
-            if depth == 0:
-                break
-        i -= 1
-    if i < 0:
-        return None
-    i -= 1
-    while i >= 0 and source[i] in " \t\r\n":
-        i -= 1
-    end = i + 1
-    while i >= 0 and (source[i].isalnum() or source[i] == "_"):
-        i -= 1
-    name = source[i + 1 : end]
-    return (name, i + 1) if name else None
-
-
 # A preprocessor directive, with any backslash-continued lines.
 _PP_LINE_RE = re.compile(r"^[ \t]*#(?:[^\n]*\\\n)*[^\n]*", re.M)
 
@@ -450,10 +405,10 @@ def step_def_start(source: str, stem: str) -> "int | None":
 
     gh-1679: the step is ``static inline`` in the header, so every function
     its body may call has to be declared ABOVE it. This is the point every
-    declaration is inserted before. Found as a ``{`` whose preceding
-    parameter list names the function, so a formatter's layout of the
-    signature does not matter; read on code alone (`_docsync._structure`),
-    so a brace in a comment or a string does not move it (gh-3004).
+    declaration is inserted before. Asked of the one function-body finder
+    (`_docsync._functions`) on code alone (`_docsync._structure`), so
+    neither a formatter's layout of the signature nor a brace in a comment
+    or a string moves it (gh-3004).
 
     >>> h = "void a(void);\n\n/** doc */\nstatic inline float\nq_step(float x)\n{ return x; }\n"
     >>> h[step_def_start(h, "q"):].splitlines()[0]
@@ -470,22 +425,13 @@ def step_def_start(source: str, stem: str) -> "int | None":
     >>> c[step_def_start(c, "q"):].splitlines()[0]
     '/** doc */'
     """
-    from ._docsync import _match_brace, _structure
+    from ._docsync import _functions, _structure
 
-    mask = _structure(source).mask
-    i = 0
-    while (brace := mask.find("{", i)) != -1:
-        end = _match_brace(mask, brace)
-        end = end + 1 if end >= 0 else len(mask)
-        span = _func_span_before_brace(mask, brace)
-        if span and span[0] == f"{stem}_step":
-            # Back to the start of the declaration, with its doc comment:
-            # the two stay together.
-            return _decl_start(source[: span[1]])[0]
-        # A function body is skipped whole; any other block -- the
-        # `extern "C" {` wrapping the whole header, a struct -- is stepped
-        # INTO, or the step inside it is never seen.
-        i = end if span else brace + 1
+    name = re.escape(f"{stem}_step")
+    for fn in _functions(_structure(source).mask, name):
+        # Back to the start of the declaration, with its doc comment: the
+        # two stay together.
+        return _decl_start(source[: fn.start])[0]
     return None
 
 
@@ -723,7 +669,7 @@ def _inject_decls_into_core_h(
         from ._context._state import family_declarations
 
         decls = [family_declarations(d.strip() + "\n").strip() for d in decls]
-    from ._docsync import _code_mask
+    from ._docsync import _code_mask, _functions
 
     text = original = path.read_text(encoding="utf-8")
     # gh-3004: what the header declares and defines, read on code alone.
@@ -755,23 +701,22 @@ def _inject_decls_into_core_h(
             # already satisfies the manifest just the same, so injecting a
             # redundant declaration would only ever be a malformed duplicate.
             # `static` is therefore optional here, not required.
-            static_inline_pat = re.compile(
-                r"(?:\bstatic\b[^;{]*)?\b(?:inline|JM_FORCEINLINE)\b[^;{]*\b"
-                + re.escape(fn_name)
-                + r"\s*\(",
-                re.MULTILINE,
-            )
-            # gh-1310: a DEFINITION, which is what the rule is about -- the
-            # first of `{` and `;` after the name decides. A macro-family
-            # member's header holds `static inline` *declarations* only (the
-            # macro defines them), and taking those for definitions froze
-            # every one of them at its first render: a template moving from
-            # `int16_t` to `int32_t` rewrote the invocation and left each
-            # prototype disagreeing with the definition it declares.
+            # gh-1310: a DEFINITION, which is what the rule is about (the
+            # one finder's answer). A macro-family member's header holds
+            # `static inline` *declarations* only (the macro defines them),
+            # and taking those for definitions froze every one of them at
+            # its first render: a template moving from `int16_t` to
+            # `int32_t` rewrote the invocation and left each prototype
+            # disagreeing with the definition it declares.
             if any(
-                (nxt := re.search(r"[{;]", code[m_si.end() :])) is not None
-                and nxt.group(0) == "{"
-                for m_si in static_inline_pat.finditer(code)
+                re.search(
+                    r"\b(?:inline|JM_FORCEINLINE)\b",
+                    code[
+                        max(code.rfind(c, 0, fn.start) for c in ";{}")
+                        + 1 : fn.start
+                    ],
+                )
+                for fn in _functions(code, re.escape(fn_name))
             ):
                 continue
             # Replace an existing prototype of the same name (a builtin
@@ -1125,12 +1070,11 @@ _DECL_RE = re.compile(r"^[A-Za-z_][^{}]*\([^{}]*\);$")
 def _function_bodies_blanked(text: str) -> str:
     r"""*text* with every function body's contents replaced by spaces.
 
-    A body is a ``{`` whose last significant character before it is ``)``,
-    through its matching ``}`` -- found on `_docsync._structure`, so a brace
-    in a comment, a string literal or a preprocessor line cannot open or
-    close one.
+    The bodies are the one finder's (`_docsync._functions`), read on
+    `_docsync._structure`, so a brace in a comment, a string literal or a
+    preprocessor line cannot open or close one.
     Newlines survive, so line numbers and every line outside a body are
-    unchanged. Nested bodies (a block inside a body) go with their parent.
+    unchanged.
 
     Examples
     --------
@@ -1144,23 +1088,13 @@ def _function_bodies_blanked(text: str) -> str:
     int.h(void);
     <BLANKLINE>
     """
-    from ._docsync import _match_brace, _structure
+    from ._docsync import _functions, _structure
 
-    mask = _structure(text).mask
     out = list(text)
-    i = 0
-    while True:
-        m = re.compile(r"\)\s*\{").search(mask, i)
-        if not m:
-            break
-        open_idx = m.end() - 1
-        close_idx = _match_brace(mask, open_idx)
-        if close_idx < 0:
-            break
-        for k in range(open_idx + 1, close_idx):
+    for fn in _functions(_structure(text).mask):
+        for k in range(fn.brace + 1, fn.close):
             if out[k] != "\n":
                 out[k] = " "
-        i = close_idx + 1
     return "".join(out)
 
 

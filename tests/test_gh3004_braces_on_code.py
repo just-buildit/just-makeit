@@ -510,12 +510,15 @@ def test_patch_and_scans_read_code(tmp_path) -> None:
     assert _impl.patch_function_body(text, "f", "g();") == (
         "void\nf(void)\n{\n    g();\n}\nint z;\n"
     )
-    # An unclosed brace in a body above would hide the step inside it.
-    head = 'static void\ng(void)\n{\n    puts("{");\n}\nstatic inline float\n'
-    step = head + "q_step(float x)\n{ return x; }\n"
+    # A step kept in a comment is not the step.
+    live = "static inline float\nq_step(float x)\n{ return x; }\n"
+    step = "int a;\n/*\nfloat\nq_step(float x)\n{\n}\n*/\nint b;\n" + live
     at = step_def_start(step, "q")
     assert at is not None
-    assert step[at:].startswith("static inline")
+    assert step[at:] == live
+    # Statements after a "}" in a string are still inside the body.
+    body = 'static void\ng(void)\n{\n    puts("}");\n    free(p);\n}\n'
+    assert "free(p)" not in _function_bodies_blanked(body)
     kernel = "int f(s *state)\n{\n/*\n}\n*/\n    (void)state;\n}\n"
     assert kernel_is_stub(kernel, "f")
     done = "int f(s *state)\n{\n    /* (void)state; */\n    return 1;\n}\n"
