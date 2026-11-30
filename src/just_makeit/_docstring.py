@@ -1179,7 +1179,8 @@ def _struct_bodies(
 ) -> "Iterator[tuple[list[str], int, str]]":
     """``(names, start, body)`` for every struct body *header_text* defines.
 
-    The one structural walk both struct readers share: *names* is the tag and,
+    The one structural walk jm's struct readers share (the two doc readers
+    here, and `_bind`'s state struct): *names* is the tag and,
     when typedef'd, the type name; *start* is where the ``struct`` (or its
     ``typedef``) keyword begins; *body* is the text between the braces.
     Scanned on a comment/string mask, so a brace in a comment cannot end a

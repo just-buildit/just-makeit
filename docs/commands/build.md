@@ -609,8 +609,9 @@ header's `_state_t` declares: `<prefix>_<comp>_state_t` binds as
 `c_prefix = "<prefix>"`, a bare `<comp>_state_t` as none. When neither layout
 holds the header, or both do, it exits 1 naming both paths and writes nothing.
 
-**Current scope:** a state struct with scalar and opaque-pointer fields, or
-a forward-declared (opaque) one; a `<pkg>_<comp>_create()` taking the state
+**Current scope:** a state struct with scalar and opaque-pointer fields (a
+struct, union or enum nested in it is not bound, and is named in a warning),
+or a forward-declared (opaque) one; a `<pkg>_<comp>_create()` taking the state
 fields in order, where a parameter that matches no field becomes an init
 param; a scalar-in / scalar-out inline `step()`; getters and setters
 (`<pkg>_<comp>_get_<name>` / `<pkg>_<comp>_set_<name>`); any other

@@ -10,7 +10,9 @@ is ``jm apply``'s, rendered from the manifest.
 
 Supported shapes (Phase 3b)
 ---------------------------
-- State struct with scalar fields and/or opaque pointer fields.
+- State struct with scalar fields and/or opaque pointer fields. A struct,
+  union or enum nested in it is not bound, and is named in a warning
+  (gh-3007).
 - Constructor taking state fields in order; ctor params not matching
   a state field become init_params.
 - Inline ``<comp>_step()`` with one scalar arg and scalar return.
@@ -47,15 +49,22 @@ from . import _render as R
 from . import _stubs as S
 from . import _types as T
 from . import _incpath as INC
-from ._docsync import _code_mask, _functions, _structure
+from ._docsync import _body_end, _code_mask, _functions, _structure
+from ._docstring import _STRUCT_OPEN_RE, _struct_bodies
 from ._context._parse import _build_ml_doc
 from ._init import _make_component_ctx
+from ._object import _top_level_items
 
 
-_STATE_STRUCT_RE = re.compile(
-    r"typedef\s+struct\s*\{([^}]*)\}\s*(\w+)_state_t\s*;",
-    re.DOTALL,
+# The state struct's type name, and the component it is the state of.
+_STATE_NAME_RE = re.compile(r"(\w+)_state_t\Z")
+# A member declared with its own braces: its keyword, what is inside them,
+# and the declarators after.
+_NESTED_RE = re.compile(
+    r"\b(struct|union|enum)\b[^{};]*\{(.*)\}([^{}]*);\Z", re.S
 )
+# A member's name: the identifier its declaration ends at.
+_MEMBER_NAME_RE = re.compile(r"([A-Za-z_]\w*)\s*(?:\[[^\]]*\]\s*)*[;,]")
 
 # One field per line: "<type> <name>;"  (allows multi-word types like
 # "float _Complex", "unsigned long", and "long long").
@@ -158,6 +167,95 @@ def _normalize_ctype(s: str) -> str:
     return s
 
 
+def _state_struct(source: str, where: str) -> "tuple[str, str] | None":
+    r"""``(body, comp)`` of the ``typedef struct {...} <comp>_state_t;``.
+
+    The struct is found by jm's one struct walk (`_docstring._struct_bodies`)
+    on `_docsync._structure`'s reading of the header (gh-3004), so a struct
+    or union nested in it does not end it. A regex that stopped at the first
+    ``}`` refused such a header as having no state struct (gh-3007). *body*
+    is read on the same mask: comments, preprocessor lines and ``#if 0``
+    regions are blank. A body the preprocessor splits is refused, naming
+    *where* it was read from.
+
+    >>> _state_struct("typedef struct { union { int i; } u; } a_state_t;",
+    ...               "a.h")
+    (' union { int i; } u; ', 'a')
+    >>> _state_struct("typedef struct { int i; } other_t;", "a.h") is None
+    True
+    """
+    s = _structure(source)
+    for names, start, body in _struct_bodies(s.mask):
+        named = _STATE_NAME_RE.match(names[-1]) if names else None
+        if named and s.mask.startswith("typedef", start):
+            comp = named.group(1)
+            opening = _STRUCT_OPEN_RE.match(s.mask, start)
+            _body_end(
+                s, opening.end() - 1, f"the state struct of {comp}", where
+            )
+            return body, comp
+    return None
+
+
+def _split_nested(body: str) -> "tuple[str, list[str]]":
+    """*body* with every nested aggregate member blanked, and what each is.
+
+    A member declared with its own braces -- a ``struct``, ``union`` or
+    ``enum`` written inside the state struct -- has no scalar type for jm to
+    bind. It is described for the refusal that names it, and blanked so the
+    fields beside it are read as before and none of its own members is taken
+    for one of the state's.
+
+    Parameters
+    ----------
+    body : str
+        The state struct's body, on a code mask.
+
+    Returns
+    -------
+    flat : str
+        *body* with those members blank, newlines kept.
+    nested : list of str
+        One description per member: its declared names, or, for an
+        anonymous one, the names it puts into the state struct.
+
+    Examples
+    --------
+    >>> flat, nested = _split_nested(
+    ...     "int a; union { int i; float f; } u; struct { int x; }; int b;")
+    >>> flat.split()
+    ['int', 'a;', 'int', 'b;']
+    >>> nested
+    ["nested union 'u'", "anonymous struct holding 'x'"]
+    """
+    flat = body
+    nested: "list[str]" = []
+    # The members one at a time, by the item cutter jm reads C with.
+    for item in _top_level_items(body):
+        member = _NESTED_RE.search(item.text)
+        if not member:
+            continue
+        kind, inside, declarators = member.groups()
+        # `} a[2], *b;`: each declarator's name, less what follows it.
+        names = [
+            ids[-1]
+            for part in declarators.split(",")
+            if (
+                ids := re.findall(r"[A-Za-z_]\w*", re.split(r"[\[:]", part)[0])
+            )
+        ]
+        if names:
+            nested.append(f"nested {kind} " + ", ".join(map(repr, names)))
+        else:
+            held = _MEMBER_NAME_RE.findall(inside)
+            nested.append(
+                f"anonymous {kind} holding " + ", ".join(map(repr, held))
+            )
+        blank = "".join("\n" if c == "\n" else " " for c in item.text)
+        flat = flat.replace(item.text, blank, 1)
+    return flat, nested
+
+
 def parse_header(path: Path) -> dict:
     """Extract component shape from a header following the jm template contract.
 
@@ -181,27 +279,36 @@ def parse_header(path: Path) -> dict:
 
     # gh-3004: every pattern below reads code, so a brace or a declaration
     # in a comment is not one.
-    text = _code_mask(path.read_text(encoding="utf-8"))
+    source = path.read_text(encoding="utf-8")
+    text = _code_mask(source)
 
     # ── Detect opaque (forward-decl only, no struct body) ─────────────────
     m_opaque = _OPAQUE_FWD_RE.search(text)
-    m_state = _STATE_STRUCT_RE.search(text)
-    is_opaque = bool(m_opaque) and not bool(m_state)
+    state = _state_struct(source, str(path))
+    is_opaque = bool(m_opaque) and state is None
 
     if is_opaque:
         comp = m_opaque.group(1)
         fields: list[tuple[str, str]] = []
     else:
-        if not m_state:
+        if state is None:
             raise ValueError(
                 f"{path}: no `typedef struct {{ ... }} <comp>_state_t;` block"
             )
-        struct_body, comp = m_state.group(1), m_state.group(2)
+        struct_body, comp = state
+        struct_body, nested = _split_nested(struct_body)
+        for member in nested:
+            warnings.warn(
+                f"jm bind: not binding {member} of the state struct of"
+                f" '{comp}': jm binds scalar fields only",
+                stacklevel=2,
+            )
 
         field_pairs = _FIELD_RE.findall(struct_body)
         if not field_pairs:
             raise ValueError(
                 f"{path}: state struct has no parseable scalar fields"
+                + (f"; not bound: {', '.join(nested)}" if nested else "")
             )
         fields = []
         for raw_ct, name in field_pairs:
