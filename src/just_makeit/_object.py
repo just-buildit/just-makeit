@@ -3792,18 +3792,28 @@ def _regenerate_module_now(
                         root, cfg, module, pkg, force_fallback=True
                     )
                 }
+            _reference = frag
             frag = _fragment_in_place(
                 cfg,
                 ctx,
                 frag_path.relative_to(root).as_posix(),
                 existing_frag,
-                frag,
+                _reference,
                 R.render_module_ext_fragment(_fallback[comp]),
                 drop_members,
                 released_conditions,
                 held=not C.may_write_module_file(cfg, module, root, frag_path),
             )
             _put(frag_path, frag, "update")
+            # gh-3011: of the file as it is now -- the author's still,
+            # where `_put` may not write it.
+            from . import _docsync
+
+            _docsync.warn_fragment_drift(
+                frag_path.relative_to(root).as_posix(),
+                frag_path.read_text(encoding="utf-8"),
+                _reference,
+            )
             continue
         if preserved:
             # gh-541 / gh-2055 / gh-2187: functions that are jm's glue for
