@@ -350,7 +350,8 @@ jobs:
     with:
       wheel-artifact: dist
       version: ${{ needs.resolve.outputs.tag }}
-    # Read-only: lets `make ci-runner` count the org's idle runners.
+    # Read-only: lets `make ci-runner` read the org's runners and their
+    # backlog (just-buildit.github.io#265).
     secrets:
       JB_RUNNER_READ_TOKEN: ${{ secrets.JB_RUNNER_READ_TOKEN }}
 
