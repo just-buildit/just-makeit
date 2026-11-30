@@ -26,7 +26,8 @@ import ast
 import re as _re
 import sys as _sys
 import textwrap
-from typing import Sequence
+from functools import partial
+from typing import Callable, Sequence
 
 from . import _borrow
 from . import _codec as _codec
@@ -1599,7 +1600,13 @@ def _obj_stream_pyi(cfg: dict, obj: str) -> str:
     )["pyi_stream_methods"]
 
 
-def _obj_stub(cfg: dict, obj: str, pkg: str = "", module: str = "") -> str:
+def _obj_stub(
+    cfg: dict,
+    obj: str,
+    pkg: str = "",
+    module: str = "",
+    ref_class: "Callable[[tuple], str] | None" = None,
+) -> str:
     # gh-1591: every C name this stub reads a doc block by derives here --
     # the parent's stem for a view (gh-2406), which is what its binding calls.
     csym = stub_stem(cfg, obj)
@@ -1853,6 +1860,9 @@ def _obj_stub(cfg: dict, obj: str, pkg: str = "", module: str = "") -> str:
                 # something, and doing it again here would have been the
                 # third time.
                 _ocls = param[19] if len(param) > 19 else ""
+                # gh-3010: the name this module's stub binds that class to.
+                if _ocls and ref_class:
+                    _ocls = ref_class(param)
                 _base = _ocls or "object"
                 req_parts.append(
                     f"{n}: {_base} | None" if not required else f"{n}: {_base}"
@@ -3754,8 +3764,30 @@ def make_module_pyi(cfg: dict, module: str, root=None) -> str:
     if _enum_pub:
         parts.append(_enumc.publish_pyi(_enum_pub).rstrip("\n"))
         parts.append("")
+    # gh-3010: an `object` init-param names a class, and one another module
+    # holds is undefined here until imported. Collected as each class is
+    # rendered, so what is imported is what a signature names.
+    _taken = dict.fromkeys(
+        [C.resolved_class_name(cfg, o) for o in objects]
+        + [v["class_name"] for _p, v in C.module_views(cfg, module)]
+        + _re.findall(r"^class (\w+)", _rec_block, _re.M),
+        "",
+    )
+    _ref_lines: "list[str]" = []
+
+    def _ref_class(param: tuple) -> str:
+        ref, cls, imp = param[15], param[19], param[20]
+        if C.object_ref_home(cfg, ref) == module:
+            return cls
+        name, line = C.bind_class_import(C.package_import(cfg, imp), _taken)
+        _ref_lines.append(line)
+        return name
+
+    _render_class = partial(
+        _obj_stub, pkg=pkg, module=module, ref_class=_ref_class
+    )
     for obj in objects:
-        parts.append(_obj_stub(cfg, obj, pkg=pkg, module=module))
+        parts.append(_render_class(cfg, obj))
         parts.append("")
         # gh-504: each view is a second class over the same core. Render it via
         # the same _obj_stub, driven by an overlay cfg key that swaps in the
@@ -3770,12 +3802,12 @@ def make_module_pyi(cfg: dict, module: str, root=None) -> str:
             # gh-504: one definition of a view's surface, in
             # `view_overlay`; this renders what it returns.
             synth, cfg_v = view_overlay(cfg, obj, view)
-            parts.append(_obj_stub(cfg_v, synth, pkg=pkg, module=module))
+            parts.append(_render_class(cfg_v, synth))
             parts.append("")
     # gh-2516: then the views other modules' objects register here, after
     # every own class, in the order the aggregator registers them.
     for synth, cfg_v in _foreign:
-        parts.append(_obj_stub(cfg_v, synth, pkg=pkg, module=module))
+        parts.append(_render_class(cfg_v, synth))
         parts.append("")
 
     for fn in functions:
@@ -3799,6 +3831,7 @@ def make_module_pyi(cfg: dict, module: str, root=None) -> str:
     # third surface and had no arm.
     body = "\n".join(parts[_head_slot:])
     needs_any = _uses_any(body)
+    _refs = party_of(_ref_lines, pkg)
     typing_names = [
         name
         for name, needed in (
@@ -3819,7 +3852,9 @@ def make_module_pyi(cfg: dict, module: str, root=None) -> str:
             "from collections.abc import Sequence" if needs_sequence else "",
             "import os" if _uses_os(body) else "",
         ],
-        third=numpy_imports(body),
+        third=[*numpy_imports(body), *_refs["third"]],
+        first=_refs["first"],
+        local=_refs["local"],
     )
     # gh-2513: a module with objects gets its import/body separator above;
     # a functions-only module did not, so its imports ran straight into the

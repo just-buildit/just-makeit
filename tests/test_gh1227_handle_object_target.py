@@ -155,7 +155,7 @@ class TestItResolves:
         )
         assert (
             C.object_ref_import(cfg, "wfm_writer")
-            == "from .wfm_writer import Writer"
+            == "from .wfm_writer.wfm_writer import Writer"
         )
 
 
@@ -256,13 +256,16 @@ class TestTheGeneratedCIsTheCapsulePath:
 
 
 class TestTheStubNamesAndImportsTheClass:
-    def test_the_import_targets_the_handle_package(self, tmp_path: Path):
+    def test_the_import_targets_the_file_in_the_handle_package(
+        self, tmp_path: Path
+    ):
         """A handle frequently lands INSIDE a sibling package (`package =
         "wfm"`), which is not its module id -- so a stub that assumed the id
-        would import from a module that does not exist."""
+        would import from a module that does not exist. It names the
+        stub in that package, which nothing re-exports (gh-3010)."""
         cfg = C.load(_project(tmp_path))
         assert C.object_ref_import(cfg, "wfm_writer") == (
-            "from .wfm import Writer"
+            "from .wfm.wfm_writer import Writer"
         )
 
     def test_the_annotation_is_the_class_not_object(self, tmp_path: Path):
@@ -271,7 +274,7 @@ class TestTheStubNamesAndImportsTheClass:
         with contextlib.redirect_stdout(io.StringIO()):
             apply_run(root)
         pyi = (root / "src" / "proj" / "seg.pyi").read_text(encoding="utf-8")
-        assert "from .wfm import Writer" in pyi
+        assert "from .wfm.wfm_writer import Writer" in pyi
         assert "w: Writer" in pyi
 
 

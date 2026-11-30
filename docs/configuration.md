@@ -1230,10 +1230,14 @@ object = "playlist"                 # -> playlist_state_t *, the composer's stat
 
 The consumer needs no `retain`: a constructor's borrowed pointer already holds
 a strong reference to the Python owner (gh-790), so a closed composer's state
-outlives the call. The generated `.pyi` imports the class from the file that
-holds it (`from .playlist.playlist import Mix`), since a composer's package has
-no `__init__.py` re-exporting it. Passing anything else is a `TypeError` naming
-the capsule it wants.
+outlives the call. Passing anything else is a `TypeError` naming the capsule it
+wants.
+
+Every generated `.pyi` that names a referenced class imports it, unless the stub
+declares it itself. For a handle or composer the import names the stub file that
+holds the class (`from .playlist.playlist import Mix`), since nothing re-exports
+it from the package. A class named like one the stub already declares is
+imported under its module's name (`... import Src as demo_gen_Src`).
 
 The `type` is **read when the producer states it and inferred otherwise**.
 Undeclared, it is `<pkg>_<comp>_state_t *`, which is right for a producer

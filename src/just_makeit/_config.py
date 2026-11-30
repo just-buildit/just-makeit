@@ -6169,6 +6169,66 @@ def object_ref_classes(cfg: dict, component: str) -> list[str]:
     return out
 
 
+def object_ref_home(cfg: dict, ref: str) -> str:
+    """The module that holds the class *ref* names, ``""`` for a standalone
+    object's.
+
+    Asked by the import line and by a module's own ``.pyi``, which imports
+    nothing it declares itself. A view's class is in the module the VIEW
+    names (:func:`view_module`), which need not be its parent's: read off
+    the parent, the import named a module that does not hold the class
+    (gh-3010). A ``handle`` or ``composer`` reference is its own module.
+
+    >>> cfg = {"module": {"a": {"objects": ["o"]}, "b": {"objects": []}},
+    ...        "o": {"views": [{"class_name": "V", "module": "b"}]}}
+    >>> object_ref_home(cfg, "o"), object_ref_home(cfg, "o.V")
+    ('a', 'b')
+    """
+    # gh-3003: the producer's declarations, wherever a replay has got to.
+    cfg = declared_manifest(cfg)
+    comp, _, cls = ref.partition(".")
+    if comp not in components(cfg):
+        return comp
+    for view in views(cfg, comp):
+        if cls and view.get("class_name") == cls:
+            return view_module(cfg, comp, view) or ""
+    return module_of(cfg, comp) or ""
+
+
+def package_import(cfg: dict, imp: str) -> str:
+    """*imp*, a ``from .x import C`` relative to the package root, spelled
+    from the package: for a stub that does not sit there.
+
+    >>> package_import({"project": {"name": "p"}}, "from .gen import Src")
+    'from p.gen import Src'
+    """
+    if not imp.startswith("from ."):
+        return imp
+    return f"from {project_name(cfg)}." + imp[len("from .") :]
+
+
+def bind_class_import(imp: str, taken: "dict[str, str]") -> "tuple[str, str]":
+    """``(name, line)`` binding the class *imp* imports in one stub.
+
+    *taken* maps each name the stub already binds to where it came from
+    (``""`` for a class the stub declares), and is updated. A class whose
+    name is already bound to another one is imported under its module's
+    name, so the annotation cannot silently mean the other class (gh-3010).
+
+    >>> taken = {"Src": ""}
+    >>> bind_class_import("from p.gen import Src", taken)
+    ('p_gen_Src', 'from p.gen import Src as p_gen_Src')
+    >>> bind_class_import("from p.gen import Fir", taken)
+    ('Fir', 'from p.gen import Fir')
+    """
+    module, _, cls = imp[len("from ") :].partition(" import ")
+    if taken.setdefault(cls, module) == module:
+        return cls, imp
+    name = f"{module.strip('.').replace('.', '_')}_{cls}"
+    taken[name] = module
+    return name, f"{imp} as {name}"
+
+
 def object_ref_import(cfg: dict, ref: str) -> str:
     """The ``.pyi`` import line for an ``object`` reference, or ``""``.
 
@@ -6196,21 +6256,18 @@ def object_ref_import(cfg: dict, ref: str) -> str:
     leaf = ""
     if comp in components(cfg):
         cls = resolve_object_ref(cfg, ref)[3]
-        home = module_of(cfg, comp)
+        home = object_ref_home(cfg, ref)
         if not home:
             return f"from .{comp} import {cls}"
     elif module_kind(cfg, comp) in _MODULE_REF_KINDS:
-        # gh-1227: a handle module's class lives in the module's own
-        # package, the one its own `.pyi` lands in.
-        kind = module_kind(cfg, comp)
-        cls = _MODULE_REF_KINDS[kind](cfg, ref)[3]
+        cls = _MODULE_REF_KINDS[module_kind(cfg, comp)](cfg, ref)[3]
+        # A handle's or composer's class is in `<package>/<leaf>.pyi`, and
+        # nothing jm writes re-exports it from the package, so the import
+        # names the file that holds it: `from .playlist.playlist import
+        # Mix`, not `.playlist` (gh-2354 for a composer; gh-3010 for a
+        # handle, which still named the package alone).
         home = comp
-        if kind == "composer":
-            # gh-2354: a composer's class is in `<package>/<leaf>.pyi`, and
-            # nothing re-exports it from the package (its directory has no
-            # `__init__.py`), so the import names the file that holds it:
-            # `from .playlist.playlist import Mix`, not `.playlist`.
-            leaf = module_paths(comp).leaf
+        leaf = module_paths(comp).leaf
     else:
         return ""
     where = class_import_path("", module_package_resolved(cfg, home))

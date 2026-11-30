@@ -1485,11 +1485,9 @@ def owned_ptr(cfg: dict, field: dict) -> OwnedPtr:
     cls = imp = ""
     if ref:
         ctype, capsule, header, cls = C.resolve_object_ref(cfg, ref)
-        imp = C.object_ref_import(cfg, ref)
         # The stub is not at the package root, so the resolver's relative
         # import is spelled from the package instead.
-        if imp.startswith("from ."):
-            imp = f"from {C.project_name(cfg)}." + imp[len("from .") :]
+        imp = C.package_import(cfg, C.object_ref_import(cfg, ref))
         ctype = field.get("type") or ctype
         header = field.get("header") or header
     else:
@@ -7789,6 +7787,15 @@ def render_pyi(cfg: dict, module: str) -> str:
     cname = oo.get("composer_type_name", "Composer")
     # Annotated so ranged fields render `float | tuple[float, float]`.
     src_fields = _source_fields(cfg, module)
+    # gh-3010: a bound class named like one of this module's own types is
+    # imported under another name.
+    _taken = dict.fromkeys(filter(None, (src_t, seg_t, tl_t, cname)), "")
+    for f in src_fields:
+        if f.get("_py_import"):
+            _name, f["_py_import"] = C.bind_class_import(
+                f["_py_import"], _taken
+            )
+            f["_py_accepts"] = f"{_name} | str | None"
     _owned = party_of(
         [f["_py_import"] for f in src_fields if f.get("_py_import")],
         C.project_name(cfg),

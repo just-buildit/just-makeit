@@ -425,6 +425,8 @@ def _build_no_state_init_ctx(
     # gh-1224: `.pyi` import lines for `object`-referenced classes, in
     # declaration order and de-duplicated at render.
     object_imports: list[str] = []
+    # The names this component's stub binds: its own class first (gh-3010).
+    _taken = {Component: f".{component}"}
     dispatch_meta: dict[str, tuple[str, str, str]] = {}
     opt_arr_ip: list[tuple[str, str, int, str, str]] = []
     # gh-611: a plain array with a declared default is genuinely optional —
@@ -503,8 +505,11 @@ def _build_no_state_init_ctx(
             # second dict keyed the same way is the peer that drifts.
             _obj_cls = param[19] if len(param) > 19 else ""
             _obj_imp = param[20] if len(param) > 20 else ""
-            if _obj_imp and _obj_imp not in object_imports:
-                object_imports.append(_obj_imp)
+            if _obj_imp:
+                _obj_cls, _obj_imp = C.bind_class_import(_obj_imp, _taken)
+                _own = f"from .{component} import {Component}"
+                if _obj_imp != _own and _obj_imp not in object_imports:
+                    object_imports.append(_obj_imp)
             capsule_ip.append(
                 (name, ct, capsule_flag, not required_flag, _obj_cls)
             )
@@ -2023,7 +2028,7 @@ def _build_no_state_init_ctx(
         "pyi_object_imports": "".join(
             f"\n{imp}"
             for imp in object_imports
-            if imp.rsplit(" import ", 1)[-1] in init_params_pyi
+            if imp.split()[-1] in init_params_pyi
         ),
         "pyi_param_docs": pyi_param_docs,
         "py_create_args": py_create_args,
