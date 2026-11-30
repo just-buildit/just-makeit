@@ -276,10 +276,12 @@ jobs:
         run: make -s ci-test-legs >> "$GITHUB_OUTPUT"
 
       # just-buildit.github.io#203: `make ci-runner` gives every leg a
-      # `runs_on`, the org's self-hosted macOS runner while one is idle and
-      # this repo opted in (the variable JB_SELF_HOSTED_MACOS), the hosted
-      # label otherwise -- always for a fork-driven run, and whenever a
-      # token below is absent. A step of its own, so the read-only token
+      # `runs_on`: the org's self-hosted macOS runner when this repo opted
+      # in (the variable JB_SELF_HOSTED_MACOS) and the runner's backlog
+      # would finish the leg sooner than the hosted macOS queue, up to a
+      # per-plan cap (just-buildit.github.io#265); the hosted label
+      # otherwise -- always for a fork-driven run, and whenever a token
+      # below is absent. A step of its own, so the read-only token
       # reaches ci-runner and nothing else; printf cannot fail, so the pipe
       # needs no pipefail.
       - name: Which runner each leg gets

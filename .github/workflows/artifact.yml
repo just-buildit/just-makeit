@@ -109,8 +109,9 @@ jobs:
 
   # just-buildit.github.io#203: which runner each smoke leg gets. `make
   # ci-runner` gives each leg of `legs` a `runs_on`: the org's self-hosted
-  # macOS runner while one is idle and this repo opted in
-  # (JB_SELF_HOSTED_MACOS), its hosted label otherwise.
+  # macOS runner when this repo opted in (JB_SELF_HOSTED_MACOS) and it
+  # would finish the leg sooner than the hosted queue, up to a per-plan
+  # cap (just-buildit.github.io#265); its hosted label otherwise.
   plan:
     name: Plan smoke legs
     needs: legs
