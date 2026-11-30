@@ -10,6 +10,11 @@ them too.
 All of them now read the list the ``kwlist`` is built from. The oracle is
 the generated ``kwlist`` and the built type, over every shape of the gh-2959
 fixture and the shapes below, where the lists differed.
+
+A constructor with no keyword parsed nothing, so it accepted and dropped any
+argument (gh-3006); the module stub of some said ``*args, **kwargs``. Each
+now refuses a positional and a keyword argument, and its stub names ``self``
+alone.
 """
 
 from __future__ import annotations
@@ -107,6 +112,19 @@ name = "taps"
 type = "float[]"
 """
 
+_ARRAY_STATE = """
+[[{name}.state]]
+name = "taps"
+type = "float[4]"
+"""
+
+_OPAQUE = """
+[[{name}.state]]
+name = "buf"
+type = "float *"
+opaque = true
+"""
+
 #: {object: (extra table keys, its tables)}. Each is made in module ``m``
 #: and, with an ``s`` in front, standalone.
 _SHAPES = {
@@ -117,7 +135,23 @@ _SHAPES = {
     "ni": ("no_state = true", _ARRAY_ARG + _INIT),
     "mx": ("", _MIXED),
     "hd": ("", _HIDDEN),
+    # gh-3006: no constructor keyword, each by another route.
+    "nf": ("", ""),
+    "ns": ("no_state = true", ""),
+    "ar": ("", _ARRAY_STATE),
+    "op": ('create_impl = "obj->buf = NULL;"', _OPAQUE),
+    "nw": (
+        'no_state = true\ncreate_why = true\ncreate_error = "ValueError"\n'
+        'create_error_message = "refused"',
+        "",
+    ),
 }
+#: gh-3006: the classes whose constructor takes nothing, the view included.
+NO_ARGS = {
+    f"{p}{key}".capitalize()
+    for key in ("hd", "nf", "ns", "ar", "op", "nw")
+    for p in ("", "s")
+} | {"Vhd"}
 NAMES = [
     f"{p}{key}".capitalize() for key in _SHAPES for p in ("", "s")
 ]  # fmt: skip
@@ -132,6 +166,8 @@ def _manifest() -> str:
                 'arg_type = "float"\nreturn_type = "float"\n'
                 f'doc = "{name}."\n' + tables.format(name=name)
             )
+    # gh-3006: and through a view, which gh-3005 lets build.
+    out.append('[[hd.views]]\nclass_name = "Vhd"\ncreate_fn = "pp_vhd"\n')
     return "\n".join(out)
 
 
@@ -173,8 +209,10 @@ def _stubs(root: Path) -> "dict[str, tuple[list[str], list[str]]]":
                 continue
             for item in node.body:
                 if getattr(item, "name", "") == "__init__":
+                    extra = [item.args.vararg, item.args.kwarg]
                     out[node.name] = (
-                        [a.arg for a in item.args.args[1:]],
+                        [a.arg for a in item.args.args[1:]]
+                        + [a.arg for a in extra if a],
                         _parameters(ast.get_docstring(node)),
                     )
     return out
@@ -231,6 +269,8 @@ for stub in Path("src/pp").rglob("*.pyi"):
                 "tp": doc,
                 "count": int(count[1]) if count else None,
                 "refusal": refusal(lambda: cls(**named)),
+                "positional": refusal(lambda: cls(1)),
+                "keyword": refusal(lambda: cls(jm_bogus=1)),
             }
 print(json.dumps(out))
 """
@@ -274,15 +314,29 @@ def test_the_built_types_take_what_is_listed(
     assert set(NAMES) <= set(built), sorted(built)
     for cls, got in built.items():
         listed = kwlists[cls]
-        # A constructor with no parameter parses nothing at all.
-        if listed:
-            assert got["count"] == len(listed), (cls, listed, got)
+        assert got["count"] == len(listed), (cls, listed, got)
         said = got["refusal"]
         assert not re.search("invalid keyword|missing|takes", said), (cls, got)
         if "Parameters" in got["tp"]:
             assert _parameters(got["tp"]) == listed, (cls, got["tp"])
         else:
             assert cls not in NAMES or not listed, (cls, got["tp"])
+
+
+def test_a_constructor_of_nothing_refuses_everything(
+    shapes: Path, built: dict
+) -> None:
+    """gh-3006: it accepted and dropped any argument."""
+    kwlists = _kwlists(shapes)
+    empty = {cls for cls in built if not kwlists[cls]}
+    assert NO_ARGS <= empty, sorted(NO_ARGS - empty)
+    accepted = {
+        cls: how
+        for cls in empty
+        for how in ("positional", "keyword")
+        if not built[cls][how]
+    }
+    assert not accepted, accepted
 
 
 def test_every_class_example_runs(shapes: Path, built: dict) -> None:

@@ -280,6 +280,16 @@ def _stub_body(
     )
 
 
+#: The ``tp_init`` parse of a constructor with no keyword: an empty
+#: ``kwlist``, so any argument is a ``TypeError``. This was
+#: ``(void)args; (void)kwds;``, which accepted and dropped them (gh-3006).
+_PARSE_NO_ARGS = (
+    "    static char *kwlist[] = {NULL};\n"
+    "\n"
+    '    if (!PyArg_ParseTupleAndKeywords(args, kwds, "", kwlist))\n'
+    "        return -1;\n"
+)
+
 #: The ``@param`` line every scaffolded constructor documents its trailing
 #: ``const char **why`` with (gh-2552) -- the text `reconcile_param_docs`
 #: gives the same parameter of an authored docblock (gh-1722).
@@ -1474,7 +1484,7 @@ def _build_no_state_init_ctx(
             f"{init_post_parse}"
         )
     else:
-        init_parse_block = "    (void)args;\n    (void)kwds;\n"
+        init_parse_block = _PARSE_NO_ARGS
 
     # ── array_args_parse_block (FROM_OTF) ─────────────────────────────────
 
@@ -3213,7 +3223,7 @@ def make_state_ctx(
             "init_post_parse": "",
             "init_parse_fmt": "|",
             "init_parse_args": "",
-            "init_parse_block": "    (void)args;\n    (void)kwds;\n",
+            "init_parse_block": _PARSE_NO_ARGS,
             "create_call_args": "",
             # gh-1021: emitted by make_enum_tables_ctx when any method
             # parameter or property references an [[enum]]; empty here
@@ -3612,7 +3622,7 @@ def make_state_ctx(
             f"{post_str}"
         )
     else:
-        init_parse_block = "    (void)args;\n    (void)kwds;\n"
+        init_parse_block = _PARSE_NO_ARGS
 
     # ── EXT_C: array-arg post-parse ─────────────────────────────────────
 

@@ -1919,17 +1919,17 @@ def _obj_stub(cfg: dict, obj: str, pkg: str = "", module: str = "") -> str:
                 )
         init_params_str = ", ".join(req_parts + parts_init)
         lines.append(f"    def __init__(self, {init_params_str}) -> None: ...")
-    elif ctor["ctor_names"] or (state_vars and not no_state):
+    else:
         # No init_params: the `--array-arg`s, then the scalar state vars the
         # constructor takes. gh-2992: spelled by `make_state_ctx`, the
         # standalone stub's own producer. This peer listed `no_ctor` fields,
-        # and dropped either the array args or the state.
+        # and dropped either the array args or the state. gh-3006: and with
+        # neither, `self` alone: the binding refuses any argument, where this
+        # said `*args, **kwargs`.
         init_params_str = ", ".join(
             filter(None, ["self", ctor["init_params_pyi"]])
         )
         lines.append(f"    def __init__({init_params_str}) -> None: ...")
-    else:
-        lines.append("    def __init__(self, /, *args, **kwargs) -> None: ...")
 
     # gh-131: skip the built-in reset() stub when the user declared a
     # [[methods]] entry named "reset"; that entry's stub appears below in

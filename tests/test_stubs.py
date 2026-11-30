@@ -382,13 +382,12 @@ class TestNoStateStub:
         )
         return root
 
-    def test_init_accepts_args(self, no_state_project):
+    def test_init_takes_nothing(self, no_state_project):
+        """gh-3006: the binding refuses any argument, so the stub names
+        none. It said ``*args, **kwargs`` while they were dropped."""
         pyi = _pyi(no_state_project, "dsp", "myproj")
-        assert "def __init__(self, /, *args, **kwargs) -> None: ..." in pyi
-
-    def test_init_not_no_arg(self, no_state_project):
-        pyi = _pyi(no_state_project, "dsp", "myproj")
-        assert "def __init__(self) -> None: ..." not in pyi
+        assert "def __init__(self) -> None: ..." in pyi
+        assert "def __init__(self, /, *args, **kwargs)" not in pyi
 
 
 class TestBoolPropertyStub:

@@ -476,10 +476,11 @@ class TestMakeStateCtxArrays:
         assert "fir_reset(obj)" in c
         assert "buf[0] == 0.0f" in c
 
-    def test_array_only_init_parse_block_suppresses_parse(self):
-        ctx = self._ctx([("coeffs", "float[16]", None)])
-        assert "PyArg_ParseTupleAndKeywords" not in ctx["init_parse_block"]
-        assert "(void)args" in ctx["init_parse_block"]
+    def test_array_only_init_parse_block_takes_no_argument(self):
+        """gh-3006: an empty kwlist, so any argument is a ``TypeError``."""
+        block = self._ctx([("coeffs", "float[16]", None)])["init_parse_block"]
+        assert "static char *kwlist[] = {NULL};" in block
+        assert 'PyArg_ParseTupleAndKeywords(args, kwds, "", kwlist)' in block
 
     def test_complex_array_npy_enum(self):
         ctx = self._ctx([("buf", "double _Complex[8]", None)])

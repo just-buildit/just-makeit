@@ -156,11 +156,17 @@ def test_a_no_arg_handle_compiles_and_constructs(tmp_path):
             "from p.clk import Clock\n"
             "c = Clock()\n"
             "c.close()\n"
-            "print('constructed')",
+            "print('constructed')\n"
+            # gh-3006: and it refuses arguments, as an object's now does.
+            "for a, k in (((1,), {}), ((), {'bogus': 1})):\n"
+            "    try:\n"
+            "        Clock(*a, **k)\n"
+            "    except TypeError:\n"
+            "        print('refused')\n",
         ],
         cwd=tmp_path,
         capture_output=True,
         text=True,
     )
     assert r.returncode == 0, r.stderr
-    assert "constructed" in r.stdout
+    assert r.stdout.split() == ["constructed", "refused", "refused"]
