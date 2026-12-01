@@ -4449,11 +4449,17 @@ def _defines(source: str, name: str) -> bool:
 
     So the question is asked the way the compiler asks it, on masked source so
     a mention in a comment or a string cannot answer it: the name, an argument
-    list, and a body brace rather than a `;`.
+    list, and a body brace rather than a `;`. Or a macro of that name.
     """
     from ._docsync import _code_mask
 
     mask = _code_mask(source)
+    # gh-3001: a macro of that name provides it, and a definition written
+    # beside it would be expanded.
+    from ._init import _macro_defined
+
+    if _macro_defined(source, name):
+        return True
     for m in re.finditer(rf"\b{re.escape(name)}\s*\(", mask):
         # The brace must follow THIS argument list. gh-1951: a regex that
         # let any `)` precede it read the call in `if (name(x)) {` as a
@@ -4477,7 +4483,8 @@ def component_core_sources(root: Path, comp: str) -> "list[str]":
 
     Every ``.c`` the component owns except its own ``_core.c`` (gh-275: an
     OBJECT lib may compile sources besides it, so a definition can legitimately
-    live next door) -- **and the sacred ``_core.h``** (gh-1328).
+    live next door) -- **and the sacred ``_core.h``** (gh-1328) -- and, gh-3001, the
+    project headers that includes.
 
     The header is not an afterthought here, it is the case that bit. A
     function may be defined ``static inline`` in the header and never appear
@@ -4506,6 +4513,12 @@ def component_core_sources(root: Path, comp: str) -> "list[str]":
     hdr = INC.core_h(root, comp)
     if hdr.is_file():
         out.append(hdr.read_text(encoding="utf-8"))
+        # gh-3001: and every project header it includes -- a function
+        # defined `static inline` there, or a macro, is as defined as one
+        # in the core header itself.
+        from ._init import reached_texts
+
+        out += reached_texts(hdr)
     return out
 
 
