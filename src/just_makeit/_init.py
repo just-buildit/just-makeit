@@ -11,7 +11,7 @@ from . import _textio
 import re
 import sys
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, NamedTuple
 
 from . import _borrow
 from . import _config as C
@@ -660,43 +660,292 @@ def _reconcile_decl_doc(text: str, decl: str) -> str:
     fixed = _docstring.reconcile_param_docs(block, decl)
     if fixed == block:
         return text
+    # gh-3018: lines go INSIDE the comment or nowhere. A one-line
+    # `/** doc */` came back with its `@param` lines in front of the `/**`,
+    # which is not a comment: C the author never wrote, in a sacred header.
+    if not (fixed.startswith("/**") and fixed.endswith("*/")):
+        return text
     return before[: m.start(1)] + fixed + m.group(2) + text[at:]
 
 
-def existing_decl(text: str, fn_name: str) -> "re.Pattern[str] | None":
-    """The pattern that finds *text*'s declaration of *fn_name*, or None.
+_TOKEN_RE = re.compile(r"\w+|[^\w\s]")
 
-    The one by-name lookup of a prototype in a sacred header: the
-    replace-or-keep decision in :func:`_inject_decls_into_core_h` and the
-    return-type read of :func:`declared_return` both ask it. A single-line
-    match is tried first, then a multi-line one (gh-137: a prototype
-    wrapped across lines was missed, and the generated declaration appended
-    as a conflicting duplicate). Both require the prototype to end in
-    ``);``, so neither ever matches a definition, which ends in ``{``.
+#: What a prototype's return type and specifiers are made of. A word outside
+#: this set, above a prototype whose return type is being rewritten, may be
+#: the author's own (a macro use, an export or attribute macro).
+_TYPE_WORDS = frozenset(
+    "static inline extern const volatile unsigned signed short long int char"
+    " float double void _Complex _Bool struct union enum restrict".split()
+)
+
+#: What may stand between a declaration's ``)`` and its ``;`` or ``{`` and is
+#: no part of the declaration: attributes, spelled the way C spells them.
+_ATTR_HEAD_RE = re.compile(
+    r"\s*(?:__attribute__|__declspec|__asm__|__asm|asm|_Alignas|alignas"
+    r"|noexcept|throw)\s*\("
+)
+_ATTR_BRACKETS_RE = re.compile(r"\s*\[\[")
+#: An all-capitals word, with or without arguments: an attribute macro
+#: (`JM_COLD`, `JM_NOEXCEPT(x)`). Taken as one only after the parameter list.
+_ATTR_MACRO_RE = re.compile(r"\s*([A-Z_][A-Z0-9_]*)\b")
+_EXTERN_C_RE = re.compile(r'extern\s*"[^"\n]*"\s*\{')
+
+
+def _after_parens(mask: str, at: int) -> int:
+    """Index past the ``)`` that closes the ``(`` just before *at*, or -1."""
+    depth = 1
+    while at < len(mask):
+        depth += {"(": 1, ")": -1}.get(mask[at], 0)
+        at += 1
+        if not depth:
+            return at
+    return -1
+
+
+def _skip_attributes(mask: str, at: int) -> int:
+    """Index past the attributes that start at *at*, or -1 if one is open."""
+    while True:
+        if m := _ATTR_HEAD_RE.match(mask, at):
+            at = _after_parens(mask, m.end())
+        elif m := _ATTR_BRACKETS_RE.match(mask, at):
+            at = mask.find("]]", m.end())
+            at = at if at < 0 else at + 2
+        elif m := _ATTR_MACRO_RE.match(mask, at):
+            at = m.end()
+            if paren := re.compile(r"\s*\(").match(mask, at):
+                at = _after_parens(mask, paren.end())
+        else:
+            return at
+        if at < 0:
+            return -1
+
+
+class _Use(NamedTuple):
+    """One use of a name at file scope, followed by ``(``."""
+
+    kind: str  #: "declaration", "definition" or "unknown"
+    first: int  #: first token of what stands before the name
+    name: int  #: where the name starts
+    close: int  #: past the ``)`` that ends the parameter list
+    end: int  #: past the ``;`` (a declaration); else past the attributes
+
+
+def _file_scope_mask(text: str) -> str:
+    """*text*'s code, for reading declarations: comments and literals
+    blanked, ``#if 0`` regions blanked, preprocessor lines blanked."""
+    from ._ctorsig import _live
+    from ._docsync import _code_mask
+
+    return _PP_LINE_RE.sub(
+        lambda m: re.sub(r"[^\n]", " ", m.group(0)), _live(_code_mask(text))
+    )
+
+
+def _uses(text: str, fn_name: str) -> "list[_Use]":
+    r"""Every use of *fn_name* at file scope that is followed by ``(``.
+
+    Outside every brace but the ``extern "C" {`` that wraps a header: what
+    is inside a body, a struct or an initializer is a call or a member, which
+    is never a declaration. Each use is sorted into exactly one kind:
+
+    * ``declaration``: after the parameter list and any attributes comes
+      ``;``;
+    * ``definition``: ``{`` comes;
+    * ``unknown``: anything else, which jm cannot tell the meaning of (a
+      macro wrapping the declarator, an unknown word after the ``)``).
+
+    A use in a comment, a string, a macro body or a ``#if 0`` region is no
+    use. A use with an ``=`` or ``return`` before it is a call in an
+    initializer, and is not one either.
+
+    >>> h = "int f(int a);\nint f(int a) __attribute__((x));\n"
+    >>> [(u.kind, h[u.first : u.close]) for u in _uses(h, "f")]
+    [('declaration', 'int f(int a)'), ('declaration', 'int f(int a)')]
+    >>> [u.kind for u in _uses("void g(void)\n{\n    f(1);\n}\n", "f")]
+    []
+    >>> [u.kind for u in _uses("EXPORT(int f(int a));\n", "f")]
+    ['unknown']
+    """
+    mask = _file_scope_mask(text)
+    wrappers = {m.end() - 1 for m in _EXTERN_C_RE.finditer(mask)}
+    # Each open brace is pushed with whether it is a wrapper's, so the `}`
+    # that closes a wrapper is skipped as its `{` was. The depth is what is
+    # left once the wrappers are not counted: a `}` that closes `extern "C"`
+    # must not take the depth below the file scope it returns to.
+    stack: "list[bool]" = []
+    depth = 0
+    out: "list[_Use]" = []
+    uses = re.compile(r"\b" + re.escape(fn_name) + r"\s*\(")
+    events = [(m.start(), m.group(0)) for m in re.finditer(r"[{}]", mask)]
+    ev = 0
+    for m in uses.finditer(mask):
+        while ev < len(events) and events[ev][0] < m.start():
+            at, ch = events[ev]
+            if ch == "{":
+                stack.append(at in wrappers)
+                depth += 0 if stack[-1] else 1
+            elif stack:
+                depth -= 0 if stack.pop() else 1
+            ev += 1
+        if depth > 0 or mask[max(0, m.start() - 2) : m.start()].endswith(
+            ("->", ".")
+        ):
+            continue
+        before_at = max(mask.rfind(c, 0, m.start()) for c in ";{}") + 1
+        before = mask[before_at : m.start()]
+        first = before_at + len(before) - len(before.lstrip())
+        if "=" in before or re.match(r"\s*(?:return|else)\b", before):
+            continue
+        close = _after_parens(mask, m.end())
+        tail = close if close < 0 else _skip_attributes(mask, close)
+        nxt = mask[tail : tail + 1] if tail >= 0 else ""
+        if tail < 0 or nxt not in (";", "{"):
+            out.append(_Use("unknown", first, m.start(), close, max(close, 0)))
+        elif nxt == "{":
+            out.append(_Use("definition", first, m.start(), close, tail))
+        else:
+            out.append(_Use("declaration", first, m.start(), close, tail + 1))
+    return out
+
+
+def existing_decl(text: str, fn_name: str) -> "tuple[int, int] | None":
+    """The ``(start, end)`` of *text*'s first declaration of *fn_name*.
+
+    None when it has none. The one by-name lookup of a prototype in a sacred
+    header: the return-type read of :func:`declared_return`, the getter
+    check of `_property` and the replace-or-keep decision in
+    :func:`_inject_decls_into_core_h` (through :func:`_decl_edits`) all ask
+    :func:`_uses`. A prototype wrapped across lines is found (gh-137), and
+    one with attributes before its ``;`` (gh-3018). A definition, which ends
+    in ``{``, is never one.
 
     Examples
     --------
     >>> h = "int acc_set_alpha(acc_state_t *s,\\n    double v);\\n"
-    >>> existing_decl(h, "acc_set_alpha").search(h).group(0).split()[0]
-    'int'
+    >>> a, b = existing_decl(h, "acc_set_alpha")
+    >>> h[a:b].split()[0], h[a:b][-2:]
+    ('int', ');')
     >>> existing_decl("void f(void) { }", "f") is None
     True
     """
-    pat = re.compile(
-        r"^[ \t]*[A-Za-z_][^\n{]*\b"
-        + re.escape(fn_name)
-        + r"\s*\([^\n{]*\);[ \t]*$",
-        re.MULTILINE,
-    )
-    if pat.search(text):
-        return pat
-    pat_ml = re.compile(
-        r"^[ \t]*[A-Za-z_][^{;]*?\b"
-        + re.escape(fn_name)
-        + r"\s*\([^{;]*?\)\s*;",
-        re.MULTILINE,
-    )
-    return pat_ml if pat_ml.search(text) else None
+    for use in _uses(text, fn_name):
+        if use.kind == "declaration":
+            return use.first, use.end
+    return None
+
+
+def _decl_edits(
+    text: str, fn_name: str, want: str, where: str
+) -> "list[tuple[int, int, int, str]] | None":
+    r"""Every edit that makes *text* declare *fn_name* as *want*, or None.
+
+    gh-3018. None when *text* declares it nowhere, so the caller may add it
+    -- unless a use jm cannot read makes that unsafe (`Refusal`, below).
+    Otherwise a list, one entry per declaration the compiler may read (the
+    ones under ``#ifdef`` and ``#else`` are each one; ``#if 0`` is the
+    author's and is left alone), of ``(first, start, end, new)``: replace
+    ``text[start:end]`` with *new*, where the prototype begins at *first*
+    (``start`` or later, its first token and no earlier) and *end* is past
+    the ``)`` of its parameter list. A declaration that already reads as
+    *want* is not in the list, and nothing past its ``)`` is ever touched, so
+    an attribute before the ``;`` stays.
+
+    Only the prototype changes; what stands above it stays:
+
+    * the tokens before the name end with *want*'s (return type and
+      specifiers unchanged): only the name and the parameter list are
+      replaced, and the author's layout of the return type stays;
+    * otherwise the return type is changing, and what stands above the name
+      is replaced as the prototype -- but only if it is made of type words.
+      A word of anything else (a macro use, an export or attribute macro)
+      may be the author's or the prototype's, and jm cannot tell which.
+
+    Raises
+    ------
+    _report.Refusal
+        Naming *where* and each line, before anything is written, when:
+
+        * a declaration's return type must change beneath something that may
+          be the author's;
+        * the declarations that must change differ from each other, which
+          one manifest cannot explain (an author's ``#ifdef`` between two
+          prototypes that are not alike);
+        * the name is used at file scope in a way jm cannot read (`_uses`)
+          and no declaration shows it already declared.
+
+    >>> h = "A(x)\n/** d */\nfloat _Complex f(int a,\n int b) JM_COLD;\n"
+    >>> [(h[:s] + new + h[e:]) for _, s, e, new in
+    ...  _decl_edits(h, "f", "float _Complex f(double a);", "h")]
+    ['A(x)\n/** d */\nfloat _Complex f(double a) JM_COLD;\n']
+    """
+    from ._docsync import _code_mask
+
+    uses = _uses(text, fn_name)
+    decls = [u for u in uses if u.kind == "declaration"]
+
+    def lines(us: "list[_Use]") -> str:
+        return ", ".join(
+            f"{where}:{text.count(chr(10), 0, u.name) + 1}" for u in us
+        )
+
+    if not decls:
+        unknown = [u for u in uses if u.kind == "unknown"]
+        if unknown:
+            raise _report.Refusal(
+                f"{lines(unknown)}: {fn_name}() is used at file scope in a"
+                " way jm cannot read (not a declaration, a definition or a"
+                " call in a body), so it cannot show that the header does not"
+                f" declare it already, and will not add `{want}`. Nothing"
+                " was changed. Declare it yourself, or write the use as a"
+                " plain prototype."
+            )
+        return None
+    at = re.search(r"\b" + re.escape(fn_name) + r"\s*\(", want)
+    if at is None:
+        return None
+    w_close = _after_parens(want, at.end())
+    mask = _code_mask(text)
+    asked = _TOKEN_RE.findall(want[: at.start()])
+    edits = []
+    for u in decls:
+        spans = [m.span() for m in _TOKEN_RE.finditer(mask, u.first, u.name)]
+        have = [mask[a:b] for a, b in spans]
+        if asked and have[len(have) - len(asked) :] == asked:
+            first = spans[len(have) - len(asked)][0]
+            start, new = u.name, want[at.start() : w_close]
+        else:
+            foreign = [
+                t
+                for t in have
+                if t not in _TYPE_WORDS
+                and t not in asked
+                and not t.endswith("_t")
+                and t != "*"
+            ]
+            if foreign:
+                raise _report.Refusal(
+                    f"{lines([u])}: cannot tell where the prototype of"
+                    f" {fn_name}() starts: `{' '.join(have)}` stands above"
+                    " its name and may be the author's own (a macro use, an"
+                    " export or attribute macro) or part of it, and the"
+                    " manifest changes its return type. Nothing was changed."
+                    f" Write the prototype as `{want}` yourself, with the"
+                    " line kept or removed as you mean."
+                )
+            first = start = u.first
+            new = want[:w_close]
+        if _normalize_decl(mask[start : u.close]) == _normalize_decl(new):
+            continue
+        edits.append((first, start, u.close, new, u))
+    if len({_normalize_decl(mask[e[1] : e[2]]) for e in edits}) > 1:
+        raise _report.Refusal(
+            f"{lines([e[4] for e in edits])}: {fn_name}() is declared"
+            " differently where the preprocessor chooses between them, and"
+            f" the manifest has one prototype, `{want}`. jm cannot tell how"
+            " each is meant to change. Nothing was changed. Make them alike,"
+            " or leave one in `#if 0`."
+        )
+    return [e[:4] for e in edits]
 
 
 def declared_return(text: str, fn_name: str) -> "str | None":
@@ -726,18 +975,18 @@ def declared_return(text: str, fn_name: str) -> "str | None":
     'void'
 
     """
-    pat = existing_decl(text, fn_name)
-    if pat is None:
-        return None
-    m = pat.search(text)
-    name = re.search(r"\b" + re.escape(fn_name) + r"\s*\(", m.group(0))
     # Read back from the name through the whole header, not from where the
-    # lookup's match starts: that can be prose INSIDE the doc comment above
-    # a prototype ("Returns void when ..."), whose `*/` then closes a
-    # comment the match never opened.
-    head = text[: m.start() + name.start()]
-    prefix = _blank_comments(head)[_decl_start(head)[1] :]
-    return " ".join(prefix.split()) or None
+    # lookup starts: what stands above can be prose or a macro use. One
+    # answer only when every declaration the compiler may read says it:
+    # two that differ (under `#ifdef` and `#else`) are "can't tell".
+    types = set()
+    for use in _uses(text, fn_name):
+        if use.kind != "declaration":
+            continue
+        head = text[: use.name]
+        prefix = _blank_comments(head)[_decl_start(head)[1] :]
+        types.add(" ".join(prefix.split()))
+    return types.pop() or None if len(types) == 1 else None
 
 
 def _inject_decls_into_core_h(
@@ -792,17 +1041,10 @@ def _inject_decls_into_core_h(
 
         decls = [family_declarations(d.strip() + "\n").strip() for d in decls]
     text = original = path.read_text(encoding="utf-8")
-    norm_text = _normalize_decl(text)
     to_insert: list[str] = []
     for d in decls:
         d = d.strip()
-        if not d or d in text:  # genuinely-new decls only; exact = idempotent
-            continue
-        # gh-169: a decl already present modulo decorative qualifiers
-        # (JM_RESTRICT / a dropped const on a mutable buffer) is the same
-        # declaration — leave the user's hand-tuned version untouched rather
-        # than replacing or duplicating it.
-        if _normalize_decl(d) in norm_text:
+        if not d:
             continue
         m = re.search(r"(\w+)\s*\(", d)
         if m:
@@ -838,40 +1080,47 @@ def _inject_decls_into_core_h(
             ):
                 continue
             # Replace an existing prototype of the same name (a builtin
-            # override or a refreshed signature).
-            use = existing_decl(text, fn_name)
-            if use is not None:
-                if skip_names and fn_name in skip_names:
+            # override or a refreshed signature) -- EVERY one the compiler
+            # may read, planned before anything is written (gh-3018) -- and
+            # add it only where the header shows it is missing. A decl
+            # already present modulo decorative qualifiers (JM_RESTRICT / a
+            # dropped const on a mutable buffer) is the same declaration
+            # (gh-169): the author's hand-tuned version is left untouched.
+            if skip_names and fn_name in skip_names:
+                if existing_decl(text, fn_name) is not None:
                     # Name is in skip_names — preserve the existing decl.
                     continue
-                # gh-632: say so. Reaching here means the header's prototype
-                # differs from the manifest's beyond the decorative
-                # qualifiers `_normalize_decl` already forgives, so this is a
-                # real rewrite of a declaration in a *sacred* file. jm cannot
-                # tell an intended manifest change from a hand edit it is
-                # about to discard — and the author wants to hear about it
-                # either way, because the definition in `_core.c` and every
-                # call site still use the old prototype. Silent, the next
-                # build fails somewhere else entirely.
-                _old = use.search(text)
-                _prev = _old.group(0).strip() if _old else ""
-                new_text, n = use.subn(d, text, count=1)
-                if n:
-                    if _prev:
-                        _report.warn(
-                            f"{path}: replacing the declaration of"
-                            f" {fn_name}() to match the manifest\n"
-                            f"    was: {_prev}\n"
-                            f"    now: {d}\n"
-                            "  The definition in _core.c and any call sites"
-                            " still use the old prototype. If the header was"
-                            " right, update the manifest instead — this"
-                            " refresh runs on every apply.",
-                            # Advisory: apply performs the replacement.
-                            gates=False,
-                        )
-                    text = _reconcile_decl_doc(new_text, d)
-                    continue
+            edits = _decl_edits(text, fn_name, d, str(path))
+            if edits is not None:
+                for first, start, end, new in reversed(edits):
+                    # gh-632: say so. Reaching here means the header's
+                    # prototype differs from the manifest's beyond the
+                    # decorative qualifiers `_normalize_decl` forgives, so
+                    # this is a real rewrite of a declaration in a *sacred*
+                    # file. jm cannot tell an intended manifest change from
+                    # a hand edit it is about to discard -- and the author
+                    # wants to hear about it either way, because the
+                    # definition in `_core.c` and every call site still use
+                    # the old prototype. Silent, the next build fails
+                    # somewhere else entirely.
+                    _report.warn(
+                        f"{path}: replacing the declaration of"
+                        f" {fn_name}() to match the manifest\n"
+                        "    was: "
+                        f"{text[first : max(end, text.find(';', end) + 1)].strip()}\n"
+                        f"    now: {d}\n"
+                        "  The definition in _core.c and any call sites"
+                        " still use the old prototype. If the header was"
+                        " right, update the manifest instead -- this"
+                        " refresh runs on every apply.",
+                        # Advisory: apply performs the replacement.
+                        gates=False,
+                    )
+                    text = _reconcile_decl_doc(
+                        text[:start] + new + text[end:],
+                        text[first:start] + new,
+                    )
+                continue
         to_insert.append(d)
     if to_insert:
         if doc_members:

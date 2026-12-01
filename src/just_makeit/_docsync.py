@@ -88,12 +88,18 @@ _ARRAY_SLOT = {"PyMethodDef": "tp_methods", "PyGetSetDef": "tp_getset"}
 # quotes kept apart from its body), a `//` comment, a `/* */` comment. The
 # text between matches is code and is copied untouched. An escape is a
 # backslash and the character after it, so an escaped quote never closes the
-# literal; a literal or comment left open runs to the end of the text.
+# literal. A literal ends at the first newline that is not part of a line
+# splice (a backslash, optional blanks, the newline), because C does not
+# allow one to run past its line: an unmatched quote -- `don't` inside an
+# `#if 0`, `#error can't` -- hides only the rest of its line, not everything
+# up to the next quote (gh-3018). A `//` comment runs on past a splice, as C
+# reads it. A `/* */` comment left open runs to the end of the text.
+_SPLICE = r"\\[ \t]*(?:\r\n|\n|\r)"
 _MASK_RE = re.compile(
-    r"""
-      (?P<sq>")(?P<sb>(?:\\[\s\S]?|[^"\\])*)(?P<se>"?)
-    | (?P<cq>')(?P<cb>(?:\\[\s\S]?|[^'\\])*)(?P<ce>'?)
-    | (?P<line>//[^\n]*)
+    rf"""
+      (?P<sq>")(?P<sb>(?:{_SPLICE}|\\[^\r\n]?|[^"\\\r\n])*)(?P<se>"?)
+    | (?P<cq>')(?P<cb>(?:{_SPLICE}|\\[^\r\n]?|[^'\\\r\n])*)(?P<ce>'?)
+    | (?P<line>//(?:{_SPLICE}|[^\n])*)
     | (?P<block>/\*[\s\S]*?(?:\*/|\Z))
     """,
     re.X,
@@ -103,11 +109,11 @@ _NOT_NEWLINE = re.compile(r"[^\n]")
 
 def _mask_token(m: "re.Match[str]") -> str:
     if m.group("sq"):
-        return '"' + " " * len(m.group("sb")) + m.group("se")
+        return '"' + _NOT_NEWLINE.sub(" ", m.group("sb")) + m.group("se")
     if m.group("cq"):
-        return "'" + " " * len(m.group("cb")) + m.group("ce")
+        return "'" + _NOT_NEWLINE.sub(" ", m.group("cb")) + m.group("ce")
     if m.group("line"):
-        return " " * len(m.group("line"))
+        return _NOT_NEWLINE.sub(" ", m.group("line"))
     return _NOT_NEWLINE.sub(" ", m.group("block"))
 
 
@@ -120,8 +126,19 @@ def _code_mask(text: str) -> str:
     on the mask so punctuation hidden inside strings or comments is invisible;
     content is sliced from the original at offsets the mask reveals.
 
-    Newlines inside a block comment are kept; inside a literal (which C does
-    not allow to span one) they are blanked like any other character.
+    Newlines are kept everywhere: in a block comment, and in a literal or a
+    ``//`` comment continued by a line splice. A literal ends at the first
+    newline that is not part of a splice (gh-3018), so a quote that never
+    closes -- ``don't`` in a skipped group, ``#error can't`` -- hides the rest
+    of its line and nothing more. The mask is the length of *text*, with the
+    same lines.
+
+    >>> _code_mask("#error can't\\nint f(void);")
+    "#error can' \\nint f(void);"
+    >>> _code_mask('s = "a\\\\\\nb";\\nint x;')
+    's = "  \\n ";\\nint x;'
+    >>> _code_mask("// a \\\\\\nstill a comment\\nint x;")
+    '      \\n               \\nint x;'
 
     One regex pass (gh-1374). It was a per-character state machine, the
     single largest cost in the test suite on every interpreter: ~20% of a
