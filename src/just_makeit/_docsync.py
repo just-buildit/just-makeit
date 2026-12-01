@@ -332,7 +332,7 @@ def _branch_at(s: _Structure, at: int) -> str:
 
 
 def _unpaired(s: _Structure, open_idx: int, close_idx: int) -> str:
-    """Why the text from the ``{`` at *open_idx* to the ``}`` at *close_idx*
+    r"""Why the text from the ``{`` at *open_idx* to the ``}`` at *close_idx*
     may not be a whole body once the preprocessor has run, or ``""``.
 
     *close_idx* is -1 when none was found. A conditional may not be cut in
@@ -340,6 +340,13 @@ def _unpaired(s: _Structure, open_idx: int, close_idx: int) -> str:
     whose branches differ is accepted only whole inside the body, and only
     when the branches of every conditional on the same condition cancel out
     (``#ifdef L`` opening a block and a later ``#ifdef L`` closing it).
+
+    Nor may a brace follow the closing one: C allows none there, so it is
+    another branch's body under the same signature.
+
+    >>> s = _structure("f()\n#if A\n{ a(); }\n#else\n{ }\n#endif\n")
+    >>> _unpaired(s, s.mask.index("{"), s.mask.index("}"))
+    'a second body follows it, in another preprocessor branch'
     """
     end = len(s.mask) if close_idx < 0 else close_idx
     used = set(_IDENT_RE.findall(s.mask[open_idx:end])) & s.macros
@@ -360,6 +367,8 @@ def _unpaired(s: _Structure, open_idx: int, close_idx: int) -> str:
             return f"the braces opened under `{key[0]}` are not all closed"
     if close_idx >= 0 and _splits_conditional(s, open_idx, close_idx):
         return "its braces are in different preprocessor branches"
+    if close_idx >= 0 and _OPENS_BODY_RE.match(s.mask, close_idx + 1):
+        return "a second body follows it, in another preprocessor branch"
     return ""
 
 

@@ -19,6 +19,7 @@ GATE: ``jm object --impl`` lifts each such body whole and the tree builds
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -28,6 +29,8 @@ from _compilers import default_cc
 from _jmrun import run_cli
 
 from just_makeit import _bind, _impl, _textio
+from just_makeit import _config as C
+from just_makeit._apply import _patch_destroy_signatures
 from just_makeit._csym import declared
 from just_makeit._ctorsig import signatures
 from just_makeit._init import _function_bodies_blanked, step_def_start
@@ -108,19 +111,19 @@ def _ok(root: Path, *args: str) -> str:
     return r.stdout + r.stderr
 
 
-def _build(root: Path) -> None:
+def _build(root: Path, into: str = "b", flags: str = "") -> None:
     for cmd in (
         [
             "cmake",
             "-S",
             ".",
             "-B",
-            "b",
+            into,
             "-DBUILD_PYTHON=OFF",
-            "-DCMAKE_C_FLAGS=-Werror=return-type",
+            f"-DCMAKE_C_FLAGS=-Werror=return-type {flags}",
         ],
-        ["cmake", "--build", "b"],
-        ["ctest", "--test-dir", "b", "--output-on-failure"],
+        ["cmake", "--build", into],
+        ["ctest", "--test-dir", into, "--output-on-failure"],
     ):
         r = subprocess.run(cmd, cwd=root, capture_output=True, text=True)
         assert r.returncode == 0, f"{cmd}\n{(r.stdout + r.stderr)[-4000:]}"
@@ -173,6 +176,11 @@ def test_impl_lifts_each_body_whole_and_it_builds(tmp_path) -> None:
         (
             "#ifdef A\n{\n#else\n{\n#endif\n    x();\n}\n",
             "different preprocessor branches",
+        ),
+        # A whole body per branch, under one signature.
+        (
+            "#ifdef A\n{\n    x();\n}\n#else\n{\n    y();\n}\n#endif\n",
+            "a second body follows it",
         ),
         # A macro that opens a brace, closed by a literal one.
         (
@@ -403,6 +411,117 @@ def test_destroy_gains_its_return_past_a_comment(tmp_path) -> None:
     done = next(v for k, v in bodies.items() if k.endswith("_destroy"))
     assert done.endswith("return 0;\n}"), done
     _build(root)
+
+
+def _fallible(tmp_path: Path, shape) -> "tuple[Path, Path]":
+    """A project whose `o_destroy` is *shape* of the scaffolded definition,
+    with ``returns = "int"`` declared and not yet applied."""
+    root = _new(tmp_path)
+    _ok(root, "object", "o", "--state", "gain:float:1.0")
+    core_c = root / "native/src/o/o_core.c"
+    text = _read(core_c)
+    one = re.search(r"void\np_o_destroy\(.*?\n\}\n", text, re.S).group(0)
+    _textio.write_text(core_c, text.replace(one, shape(one)))
+    toml = root / "objects/o.toml"
+    _textio.write_text(toml, _read(toml) + '\n[o.destroy]\nreturns = "int"\n')
+    return root, core_c
+
+
+def _returning(one: str) -> str:
+    """*one*, as an author who already gave it its return path."""
+    signature = one.replace("void\n", "int\n", 1)
+    return signature[: signature.rindex("}")] + "    return 0;\n}\n"
+
+
+@_BUILD
+@pytest.mark.parametrize(
+    "first, second",
+    [(str, str), (_returning, str), (str, _returning)],
+    ids=["neither_returns", "first_returns", "second_returns"],
+)
+def test_every_destroy_definition_gains_its_return(
+    tmp_path, first, second
+) -> None:
+    """Which definition is compiled is the preprocessor's answer, so each
+    one is repaired; the project builds and passes either way."""
+    root, core_c = _fallible(
+        tmp_path,
+        lambda one: f"#ifdef FAST\n{first(one)}#else\n{second(one)}#endif\n",
+    )
+    _ok(root, "apply")
+    text = _read(core_c)
+    both = text[text.index("#ifdef FAST") : text.index("#endif")]
+    for branch in both.split("#else"):
+        assert "int\np_o_destroy(" in branch, text
+        assert branch.count("return 0;") == 1, text
+        # The last statement: after the free it reports on, not before it.
+        assert re.search(r"free\(state\);\s*return 0;\s*\}", branch), text
+    header = root / "native/inc/p/o/o_core.h"
+    once = (text, _read(header))
+    _ok(root, "apply")
+    assert (_read(core_c), _read(header)) == once
+    _build(root)
+    _build(root, "fast", "-DFAST")
+
+
+def _cut(one: str) -> "tuple[str, str]":
+    """The definition's signature, and the statements of its body."""
+    head, body = one.split("{\n", 1)
+    return head, body[: body.rindex("}")]
+
+
+@pytest.mark.parametrize(
+    "shape, why",
+    [
+        pytest.param(
+            "{head}#ifdef FAST\n{{\n{body}}}\n#else\n{{\n{body}}}\n#endif\n",
+            "a second body follows it",
+            id="two_bodies_one_signature",
+        ),
+        pytest.param(
+            "{head}{{\n#ifdef FAST\n{body}}}\n#else\n{body}}}\n#endif\n",
+            "different preprocessor branches",
+            id="a_closer_per_branch",
+        ),
+        pytest.param(
+            "{head}{{\n{body}", "unmatched braces", id="never_closed"
+        ),
+        pytest.param(
+            "{head}[[x]]\n{{\n{body}}}\n",
+            "no body can be read",
+            id="a_signature_the_finder_does_not_read",
+        ),
+        pytest.param(
+            "#define HEAD {flat}\nHEAD\n{{\n{body}}}\n",
+            "a `#define` spells",
+            id="a_macro_signature",
+        ),
+        pytest.param(
+            "void /* c */\n{named}{{\n{body}}}\n",
+            "apart from its name",
+            id="a_comment_after_void",
+        ),
+    ],
+)
+def test_a_destroy_body_not_read_reliably_changes_nothing(
+    tmp_path, shape, why
+) -> None:
+    def written(one: str) -> str:
+        head, body = _cut(one)
+        flat = " ".join(head.split())
+        named = head[head.index("p_o_destroy") :]
+        return shape.format(head=head, body=body, flat=flat, named=named)
+
+    root, _ = _fallible(tmp_path, written)
+    before = _tree(root)
+    r = run_cli("apply", cwd=root)
+    assert r.returncode != 0, r.stdout + r.stderr
+    assert "p_o_destroy" in r.stderr and why in r.stderr, r.stderr
+    assert _tree(root) == before
+    # The repair itself writes nothing, not even the header it read first.
+    with pytest.raises(Refusal):
+        _patch_destroy_signatures(root, C.load(root))
+    assert _tree(root) == before
 
 
 def test_a_commented_out_prototype_is_not_the_declaration(tmp_path) -> None:

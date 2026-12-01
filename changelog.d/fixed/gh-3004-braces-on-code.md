@@ -19,3 +19,11 @@
     line continuing the one above with a backslash was indented like any
     other, which put spaces inside a continued string literal. Such a line is
     now written as it is.
+- **`[destroy] returns` repairs every definition of the destructor**
+    (gh-3004). `apply` made each `void` signature `int` but added `return 0;`
+    to the first definition only, so under `#ifdef` / `#else` the compiled
+    branch could be an `int` function returning nothing. Each body with no
+    `return` now gains one. A body `apply` cannot read reliably is refused
+    and nothing is changed: one split by the preprocessor, unmatched braces,
+    two bodies under one signature (which `--impl` now refuses too), or a
+    signature spelled by a `#define` or otherwise heading no readable body.

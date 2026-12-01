@@ -1895,6 +1895,91 @@ def _patch_step_impls(root: Path, cfg: dict) -> list[Path]:
     return patched
 
 
+def _int_destroy(text: str, name: str, where: str) -> str:
+    r"""*text* with the destructor *name* returning ``int`` (gh-541).
+
+    Every ``void`` signature of *name* becomes ``int``, and **every**
+    definition whose body holds no ``return`` gains ``return 0;``. Which of
+    two definitions under ``#ifdef`` / ``#else`` is compiled is the
+    preprocessor's answer, and both need the same change (gh-3004).
+
+    Parameters
+    ----------
+    text : str
+        The C of ``_core.h`` or ``_core.c``.
+    name : str
+        The destructor's C symbol.
+    where : str
+        The file, for a refusal.
+
+    Returns
+    -------
+    str
+        *text* repaired, or *text* itself when there is nothing to do.
+
+    Raises
+    ------
+    _report.Refusal
+        When a body cannot be read reliably, so that a signature is never
+        changed without it: the preprocessor splits it, nothing closes it, a
+        signature heads no body the finder reads or is spelled by a
+        ``#define``, or something stands between a definition's ``void`` and
+        its name, out of reach of the rewrite.
+
+    >>> t = "#if A\nvoid d(void) {}\n#else\nvoid d(void) {}\n#endif\n"
+    >>> _int_destroy(t, "d", "o.c").count("return 0;")
+    2
+    >>> _int_destroy("void d(int *s);\n", "d", "o.h")
+    'int d(int *s);\n'
+    """
+    from ._ctorsig import _live
+    from ._docsync import (
+        _TO_BODY_RE,
+        _body_end,
+        _code_mask,
+        _functions,
+        _structure,
+    )
+
+    hint = (
+        "Nothing was changed. Write each definition whole, with its own"
+        " signature and braces."
+    )
+
+    def refuse(why: str) -> _report.Refusal:
+        return _report.Refusal(
+            f"cannot make {name} in {where} return int: {why}. {hint}"
+        )
+
+    void_decl = re.compile(rf"\bvoid(\s+){re.escape(name)}\b")
+    # Each signature about to change, in compiled code, is a prototype or
+    # heads a body the finder reads.
+    old = _structure(text)
+    braces = {fn.brace for fn in _functions(old.mask, re.escape(name))}
+    for m in void_decl.finditer(_live(_code_mask(text))):
+        if old.mask[m.start()] != "v":  # blanked: a preprocessor line
+            raise refuse("a `#define` spells its signature")
+        tail = _TO_BODY_RE.match(old.mask, m.end())
+        if tail and tail.end() not in braces:
+            raise refuse("no body can be read after its signature")
+
+    new = void_decl.sub(rf"int\g<1>{name}", text)
+    s = _structure(new)
+    ends = []
+    for fn in _functions(s.mask, re.escape(name)):
+        if re.search(r"\bvoid\s*$", s.mask[: fn.start]):
+            raise refuse("a definition's `void` is apart from its name")
+        end = _body_end(s, fn.brace, name, where=where, hint=hint)
+        if end < 0:
+            raise refuse("unmatched braces")
+        if not re.search(r"\breturn\b", s.mask[fn.brace : end]):
+            ends.append(end)
+    # Last first, so each earlier offset still holds.
+    for end in reversed(ends):
+        new = new[:end].rstrip("\n") + "\n    return 0;\n" + new[end:]
+    return new
+
+
 def _patch_destroy_signatures(root: Path, cfg: dict) -> list[Path]:
     """Promote an existing component's destructor to ``int`` (gh-541).
 
@@ -1907,15 +1992,18 @@ def _patch_destroy_signatures(root: Path, cfg: dict) -> list[Path]:
     without this the first build after declaring the table fails with a
     conflicting-types error.
 
-    The patch is deliberately narrow and idempotent:
+    The patch is deliberately narrow and idempotent (:func:`_int_destroy`,
+    run over both files):
 
-    - ``void <comp>_destroy`` becomes ``int <comp>_destroy`` (both files);
-      anything already ``int`` is left alone.
-    - ``return 0;`` is appended to the ``_core.c`` body only when that body
-      contains no ``return`` at all, i.e. it is still the generated
-      ``free(state);`` stub. A body the user has already given a return path
-      is never touched — jm has no basis for guessing which branch should
-      report success.
+    - ``void <comp>_destroy`` becomes ``int <comp>_destroy``; anything
+      already ``int`` is left alone.
+    - ``return 0;`` is appended to each definition whose body contains no
+      ``return`` at all, i.e. it is still the generated ``free(state);``
+      stub. A body the user has already given a return path is never
+      touched — jm has no basis for guessing which branch should report
+      success.
+    - A body that cannot be read reliably is a refusal, and no file is
+      written.
 
     Only the ``int`` direction is handled. Dropping the table back to ``void``
     leaves a wider C signature whose status the glue simply ignores, which
@@ -1927,45 +2015,26 @@ def _patch_destroy_signatures(root: Path, cfg: dict) -> list[Path]:
     list of Path
         The files actually changed.
     """
-    from ._docsync import _body_end, _functions, _structure
-
-    patched: list[Path] = []
+    changed: "dict[Path, str]" = {}
     # gh-2116: the objects `apply` writes -- none of a `no_generate`
     # module's, whose C is the author's.
-    all_comps = C.object_order(cfg)
-
-    for comp in all_comps:
+    for comp in C.object_order(cfg):
         if not C.destroy_returns_int(cfg, comp):
             continue
-        csym = CSYM.stem(cfg, comp)
-        void_decl = re.compile(rf"\bvoid(\s+){csym}_destroy\b")
-
-        h_path = INC.core_h(root, comp, cfg)
-        if h_path.exists():
-            text = h_path.read_text(encoding="utf-8")
-            new = void_decl.sub(rf"int\g<1>{csym}_destroy", text)
+        name = f"{CSYM.stem(cfg, comp)}_destroy"
+        for path in (
+            INC.core_h(root, comp, cfg),
+            INC.src_path(root, comp, cfg) / f"{comp}_core.c",
+        ):
+            if not path.exists():
+                continue
+            text = path.read_text(encoding="utf-8")
+            new = _int_destroy(text, name, path.relative_to(root).as_posix())
             if new != text:
-                _textio.write_text(h_path, new)
-                patched.append(h_path)
-
-        c_path = INC.src_path(root, comp, cfg) / f"{comp}_core.c"
-        if not c_path.exists():
-            continue
-        text = c_path.read_text(encoding="utf-8")
-        new = void_decl.sub(rf"int\g<1>{csym}_destroy", text)
-        # Give the stub a success path. Located as the definition, read on
-        # code alone, so a `<comp>_destroy` mentioned in a comment or called
-        # by a sibling function cannot be mistaken for it.
-        s = _structure(new)
-        for fn in _functions(s.mask, re.escape(f"{csym}_destroy"))[:1]:
-            end = _body_end(s, fn.brace, fn.name, where=str(c_path))
-            body = s.mask[fn.brace : max(end, 0)]
-            if end >= 0 and not re.search(r"\breturn\b", body):
-                new = new[:end].rstrip("\n") + "\n    return 0;\n" + new[end:]
-        if new != text:
-            _textio.write_text(c_path, new)
-            patched.append(c_path)
-    return patched
+                changed[path] = new
+    for path, new in changed.items():
+        _textio.write_text(path, new)
+    return list(changed)
 
 
 def _owned_fragments(root: Path, cfg: dict) -> set:
