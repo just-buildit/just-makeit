@@ -2609,12 +2609,31 @@ object's `<mod>_ext_<obj>.c` is the same generated wrapper code, and is
 **sacred** by default: created once, thereafter only ever gaining missing
 members. So where a wrapper lives decides whether it receives fixes. The
 exceptions are the units with nothing in them to author, which jm keeps
-current in place: a `*_max_out` binding's arity, the `[[enum]]` tables, the
-teardown wrappers of an object that declares `[<obj>.destroy]`, and a
-record's dtype builders (gh-2055). A property's getter or setter wrapper is
-not one of them: when a manifest change leaves one ignoring a status the
+current in place: a `*_max_out` binding's arity, the `[[enum]]` tables, and
+a record's dtype builders (gh-2055). A property's getter or setter wrapper
+is not one of them: when a manifest change leaves one ignoring a status the
 row now declares, `apply` refuses rather than rewrite it -- see
 [Changing how an existing property is read](commands/extend.md#changing-how-an-existing-property-is-read).
+
+**The teardown wrappers are not on that list** (gh-3014): `destroy`,
+`__exit__` and `tp_dealloc` are where you put a statement or a comment of
+your own, and declaring `[<obj>.destroy]` does not change who wrote them.
+jm replaces one only when it can show the **whole** body -- comments
+included, layout aside -- is a render of its own for another state of the
+object: it was written before the object lent views (gh-2187), released the
+GIL (gh-2272) or declared the table (gh-541). Anything else is yours and is
+kept byte for byte, by `apply` and by every verb. In `tp_dealloc` jm edits
+only the lines that read its own fields (gh-2227) and leaves every other
+byte, a comment on one of its lines included.
+
+A kept teardown that no longer does what the manifest needs is **named, and
+fails `jm status --check`** (`GUARD`) until it does: a lending object's
+`destroy()` that frees under its views (`deferred-free`, gh-2187), one that
+does not wait for a GIL-free call (`teardown-waits`, gh-2272), and one that
+swallows a failed close the table says must raise (`teardown-status`,
+gh-541). A body that already does what is needed is not a finding. To hand
+a teardown back to jm, delete the function and its row and run `jm apply`
+(any text in it is lost), or write the guard in the form `status` shows.
 
 Every verb updates a sacred fragment **in place**, through the same
 reconcile `apply` runs (gh-2918): the file on disk is the base, and jm's

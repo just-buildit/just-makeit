@@ -1695,6 +1695,22 @@ _FEATURE_MARKERS = {
         safety=True,
         form="park the state in self->_jm_parked for tp_dealloc",
     ),
+    # gh-541, gh-3014: a manifest declaration -- `[<obj>.destroy] returns =
+    # "int"` -- whose whole point is that a failed close reaches the caller.
+    # Read per TEARDOWN ROW by `_teardown_status`, never by spelling, so it
+    # has none here. A teardown the author edited is kept, not rewritten
+    # (gh-3014), so one that swallows the status is named instead: it would
+    # compile, pass, and never raise. Safety: a close that failed is a
+    # lost write the caller is told nothing of.
+    "teardown-status": _Feature(
+        (),
+        'the manifest declares [<obj>.destroy] returns = "int" and this '
+        "teardown does not raise on a failed close, so the failure is "
+        "dropped and the caller is told nothing (gh-541)",
+        safety=True,
+        form="int rc = <destroy>(self->handle); if (rc != 0) "
+        "{ PyErr_SetString(...); return NULL; }",
+    ),
     # gh-1432: a `status_errors` row, read per ROW by `_CASE_LABEL_RE`
     # (labels ``case:<IDENT>``), so it has no spelling here. The sentence
     # names the rows at the report site; this row is its severity. Safety
@@ -1729,6 +1745,28 @@ def marker(label: str) -> _Feature:
     return MARKERS[label.partition(":")[0]]
 
 
+#: A call whose status is used: assigned, tested, returned or passed on,
+#: with the object's handle (or the local it was taken into) as its argument.
+#: Read on masked code, in a teardown wrapper only (`_teardown_status`).
+_STATUS_USED_RE = re.compile(
+    r"(?:[=(!,?:]|\breturn|&&|\|\|)\s*\w+\s*\(\s*"
+    r"(?:self\s*->\s*handle|\w+)\s*[,)]"
+)
+
+
+def _teardown_status(code: str) -> bool:
+    """Whether masked teardown *code* uses its destructor's status and raises.
+
+    >>> _teardown_status("int rc = f(self->handle); PyErr_SetString(a, b);")
+    True
+    >>> _teardown_status("(void)f(self->handle); Py_RETURN_NONE;")
+    False
+    >>> _teardown_status("int rc = f(self->handle); (void)rc;")
+    False
+    """
+    return bool(_STATUS_USED_RE.search(code)) and "PyErr_" in code
+
+
 #: A `case <IDENT>:` label. The rows of a `status_errors` table ARE its
 #: labels, so comparing the set catches a row added, removed or renamed --
 #: and they are identifiers in code, not text in a string, so the mask
@@ -1754,7 +1792,8 @@ def _method_feature_symbols(text: str) -> dict:
     ``PyErr_SetString`` for ``PyErr_Format``.
     """
     out: dict = {}
-    for name, (body, _span) in _row_bodies(text).items():
+    mask = _code_mask(text)
+    for name, (body, span) in _row_bodies(text).items():
         code = _code_mask(body) if body else ""
         # The `out=` guard's own contiguity test is removed BEFORE the
         # table is consulted, so a contiguity test that survives is one
@@ -1772,6 +1811,13 @@ def _method_feature_symbols(text: str) -> dict:
         }
         found |= {f"case:{m}" for m in _CASE_LABEL_RE.findall(code)}
         found |= {f"refusal-value:{v}" for v in _refusal_values(code)}
+        # gh-3014: the one marker that is a property of a ROW, not of a
+        # construct: only a teardown wrapper's body is asked.
+        if any(
+            fn.endswith(("_destroy", "_exit"))
+            for fn in _row_fn_names(text, mask, span)
+        ) and _teardown_status(code):
+            found.add("teardown-status")
         # gh-2184: a capacity-sized records buffer is bounded by jm's
         # output-size guard, which comes WITH the capacity and has no
         # existence without it. Read as its own marker, every fragment
@@ -4802,13 +4848,15 @@ def reconcile_fragment(
     # file is written (`warn_fragment_drift`). Reported from here, mid-way,
     # it named a teardown and a record that the steps below then rewrite,
     # as a `--check` failure `status` did not have.
-    # gh-541: the teardown wrappers are manifest-derived, not
-    # hand-owned, once [<obj>.destroy] exists. transplant_missing_
-    # bindings above is additive by name, so it adds the alias ROW but
-    # leaves a pre-existing `<Obj>_destroy`/`<Obj>_exit` body swallowing
-    # the status — the exact silent revert this feature exists to
-    # prevent. Overwrite those two from the reference. Scoped to
-    # declaring objects, so every other fragment is untouched.
+    # gh-541: transplant_missing_bindings above is additive by name, so
+    # it adds the alias ROW of a declared [<obj>.destroy] but leaves a
+    # pre-existing `<Obj>_destroy`/`<Obj>_exit` body swallowing the status
+    # -- the silent revert this feature exists to prevent. A body jm wrote
+    # is overwritten from the reference. gh-3014: and only one jm can SHOW
+    # it wrote: declaring the table does not make a body jm's, so one
+    # holding a line or a comment of the author's is kept, and what it
+    # lacks is named by the `teardown-status` marker, which `status
+    # --check` fails on.
     # gh-2055: and every record dtype builder, on the same licence
     # -- it is the declared columns and nothing else, so a kept one
     # describes the old element while the contract asserts the new.
@@ -4832,7 +4880,12 @@ def reconcile_fragment(
     # lines that read them are jm's: an older fragment frees its own
     # buffers there, which its kept wrappers still fill.
     updated, _freed = O.reconcile_dealloc(
-        updated, reference, ctx["ComponentW"]
+        updated,
+        reference,
+        ctx["ComponentW"],
+        known=lambda: O.teardown_renders(cfg, ctx)[
+            f"{ctx['ComponentW']}_dealloc"
+        ],
     )
     if _freed:
         print(f"  update  {_rel}: {ctx['ComponentW']}_dealloc")
@@ -5130,6 +5183,60 @@ def _norm_unit(text: str) -> str:
     """
     toks = _C_TOKEN_RE.findall(_code_mask(text))
     return " ".join(_collapse_literals(toks))
+
+
+def c_tokens(text: str) -> tuple:
+    r"""*text* as a tuple of C tokens, comments and string contents KEPT.
+
+    gh-3014. The question this answers is "is this exactly jm's text", the
+    opposite of `_norm_unit`'s "is this the same code": there a comment or a
+    message is not an edit, here it is, because a function jm may replace
+    whole must hold nothing the author wrote -- a comment included.
+
+    Layout is the one thing allowed to differ, as for `_norm_unit`: the
+    tokens are the same whatever a formatter does with whitespace and line
+    breaks. A comment is ONE token whatever its delimiters and wrapping
+    (``//``, ``/* */``, a ``*`` leading each line, a reflow), reduced to its
+    words; adjacent string literals are one, as C reads them, because a
+    formatter re-wraps a long one.
+
+    >>> c_tokens("f(a);  /* one\n * two */") == c_tokens("f ( a ) ;\n// one two")
+    True
+    >>> c_tokens('puts("a" "b");') == c_tokens('puts("ab");')
+    True
+    >>> c_tokens("f(a); /* mine */") == c_tokens("f(a);")
+    False
+    >>> c_tokens('puts("a");') == c_tokens('puts("b");')
+    False
+    """
+    out: list = []
+
+    def code(seg: str) -> int:
+        found = _C_TOKEN_RE.findall(seg)
+        out.extend(found)
+        return len(found)
+
+    pos = 0
+    for m in _MASK_RE.finditer(text):
+        gap = code(text[pos : m.start()])
+        pos = m.end()
+        raw = m.group(0)
+        if m.group("line") or m.group("block"):
+            body = re.sub(r"^//+|^/\*+|\*+/$", "", raw)
+            body = re.sub(r"(?m)^\s*\*+(?!/)", " ", body)
+            out.append("C:" + " ".join(body.split()))
+        elif (
+            m.group("sq")
+            and not gap
+            and out
+            and out[-1][:1] == '"'
+            and out[-1][-1:] == '"'
+        ):
+            out[-1] = out[-1][:-1] + raw[1:]
+        else:
+            out.append(raw)
+    code(text[pos:])
+    return tuple(out)
 
 
 def fragment_units(text: str) -> dict:

@@ -1702,6 +1702,13 @@ def _scan_function_bodies(
     prefix = r"static " if require_static else r"(?:static )?"
     header_pat = re.compile(prefix + r"[^\n]+\n(\w+)[ \t]*\(")
     result: dict[str, str] = {}
+    # gh-3014: every brace and paren is counted on the text with comments
+    # and string contents blanked (same length, so the offsets are the
+    # source's). A `}` in a comment or a message ended the body there, and
+    # the rest of it was left behind by whatever replaced "the function".
+    from ._docsync import _code_mask
+
+    full, source = source, _code_mask(source)
     for hm in header_pat.finditer(source):
         fn_name = hm.group(1)
         start = hm.start()
@@ -1738,7 +1745,7 @@ def _scan_function_bodies(
                     end += 1
                     break
             end += 1
-        result[fn_name] = source[start:end]
+        result[fn_name] = full[start:end]
     return tuple(result.items())
 
 
@@ -1773,13 +1780,9 @@ def _restore_c_function_bodies(
     user method literally named ``stream`` on a non-streamable object keeps its
     hand-written body.
 
-    *force_regen* names further functions to regenerate rather than preserve.
-    gh-541 uses it for the teardown wrappers of an object that declares
-    ``[<obj>.destroy]``: whether ``__exit__`` propagates a failed close is
-    manifest-derived, and a fragment frozen before the declaration would keep
-    the swallowing body — silently, which is the precise bug the declaration
-    exists to remove. Applied only to declaring objects, so a fragment whose
-    object has no destroy table is preserved exactly as before.
+    *force_regen* names further functions to regenerate rather than preserve:
+    `jm_owned_functions`, which holds only a body jm can show it wrote
+    (gh-541's teardown wrappers among them, gh-3014).
     """
     _INFRA_SUFFIXES = ("_dealloc", "_init")
     _has_stream = any("StreamIter" in n for n in preserved)
@@ -2995,17 +2998,26 @@ def jm_owned_functions(
     written, and wrong for one with no authoring path, whose every byte is
     the manifest. Kept, those go on saying what the manifest USED to say.
 
-    - gh-541: the teardown wrappers of an object that declares
-      ``[<obj>.destroy]``. Whether ``__exit__`` propagates a failed close
-      is the declaration, and a body from before it swallows the status.
-    - gh-2187: a teardown wrapper whose body is jm's own render for the
-      OTHER lending status (`_relent_teardown`). A lending object's
-      ``destroy()`` and ``__exit__`` park the state for ``tp_dealloc``;
-      every other object's free it. Kept, an object that started lending
-      after its fragment was written went on freeing under the views it
-      lends, and one that stopped kept a body parking into a field its
-      struct no longer has, which does not compile. Any other body is the
-      author's: kept, and named by `_docsync`'s ``deferred-free`` marker.
+    - gh-541, gh-2187, gh-2272: a teardown wrapper whose WHOLE body --
+      comments and strings included, layout aside (`_docsync.c_tokens`) --
+      is a render of jm's for another state of the object: lending or not,
+      releasing the GIL or not, with ``[<obj>.destroy]`` or without
+      (`teardown_renders`, `_relent_teardown`). Whether ``__exit__``
+      propagates a failed close is the declaration, and a lending
+      object's ``destroy()`` and ``__exit__`` park the state for
+      ``tp_dealloc`` where every other object's free it. Kept, an object
+      that started lending went on freeing under the views it lends, and
+      one that stopped kept a body parking into a field its struct no
+      longer has, which does not compile.
+
+      Declaring the table does NOT make a body jm's (gh-3014): the three
+      teardowns are the one place an author may write a statement or a
+      comment, and replacing one jm cannot show it wrote deleted both,
+      silently. Any other body is the author's, kept byte for byte; one
+      that no longer does what the manifest needs is named by `_docsync`'s
+      ``deferred-free`` (gh-2187), ``teardown-waits`` (gh-2272) and
+      ``teardown-status`` (gh-541) markers, which fail `jm status
+      --check` until it is fixed.
     - gh-2055: every record dtype builder (`_record.dtype_builders`). It is
       the declared columns, so a kept one describes the old element while
       the element contract asserts the new one.
@@ -3048,11 +3060,7 @@ def jm_owned_functions(
     """
     _w = ctx["ComponentW"]
     names = (f"{_w}_destroy", f"{_w}_exit")
-    teardown = (
-        names
-        if C.destroy_spec(cfg, ctx["component"])
-        else _relent_teardown(cfg, ctx, rendered, kept, names)
-    )
+    teardown = _relent_teardown(cfg, ctx, rendered, kept, names)
     if _declares_park(rendered) and not _declares_park(into):
         teardown = ()
     # gh-2272: the same for a teardown that waits on the in-flight count.
@@ -3214,11 +3222,12 @@ def reconcile_struct_fields(text: str, reference: str, Component: str):
 _FIELD_USE_RE = re.compile(r"self\s*->\s*(\w+)\b")
 
 
-#: A C comment, block or line (gh-2918's dealloc comparison).
-_C_COMMENT_RE = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
-
-
-def reconcile_dealloc(text: str, reference: str, ComponentW: str):
+def reconcile_dealloc(
+    text: str,
+    reference: str,
+    ComponentW: str,
+    known: "Callable[[], Iterable[str]] | None" = None,
+):
     r"""*text*'s ``tp_dealloc`` releasing exactly *reference*'s jm fields.
 
     The partner of :func:`reconcile_struct_fields` (gh-2227): a field the
@@ -3228,6 +3237,27 @@ def reconcile_dealloc(text: str, reference: str, ComponentW: str):
     stays as it is, which matters: a fragment from an older jm frees buffers
     of its own here that its kept wrappers still allocate. jm's lines go
     before ``tp_free``, after the destroy call, in the render's order.
+
+    gh-3014: the one thing replaced whole is a ``tp_dealloc`` jm can show it
+    wrote -- it is, comments and strings included and layout aside
+    (`_docsync.c_tokens`), one of the bodies *known* returns, jm's render for
+    another state of the object (`teardown_renders`). Any other is line by
+    line: a line jm wrote is kept where it stands, with whatever the author
+    put after it, and a comment on a line that goes survives it. It used to
+    be re-rendered whole whenever nothing but a comment differed from jm's
+    render, which deleted the comment.
+
+    Parameters
+    ----------
+    text : str
+        The fragment on disk.
+    reference : str
+        jm's fresh render of it.
+    ComponentW : str
+        The wrapper prefix.
+    known : callable, optional
+        Returns the bodies jm renders for the OTHER states; asked only when
+        the function differs from *reference*. Omitted, none is known.
 
     Returns ``(text, changed)``.
 
@@ -3254,69 +3284,78 @@ def reconcile_dealloc(text: str, reference: str, ComponentW: str):
     }
     >>> reconcile_dealloc(out, ref, "P")[1]
     False
+
+    A comment of the author's, on a line of jm's or off it, stays:
+
+    >>> mine = disk.replace("free(self->_old_buf);",
+    ...                     "free(self->_old_buf); /* mine */")
+    >>> out, _ = reconcile_dealloc(mine, ref, "P")
+    >>> "free(self->_old_buf); /* mine */" in out
+    True
     """
     name = f"{ComponentW}_dealloc"
     on_disk = _extract_c_function_bodies(text).get(name)
     rendered = _extract_c_function_bodies(reference).get(name)
     if not on_disk or not rendered:
         return text, False
-    from ._docsync import _code_mask
+    from ._docsync import _MASK_RE, _code_mask, c_tokens
+
+    mine = c_tokens(on_disk)
+    if mine == c_tokens(rendered):
+        return text, False
+    if known is not None and any(mine == c_tokens(b) for b in known()):
+        return text.replace(on_disk, rendered, 1), True
 
     owners = _render_owners(reference)
 
-    def jm(line: str) -> bool:
-        return any(
-            _jm_field(n, owners)
-            for n in _FIELD_USE_RE.findall(_code_mask(line))
-        )
-
-    # The handle's teardown is jm's too, in whichever form jm renders it --
-    # its guard and destroy call change with `[<obj>.destroy]` (gh-541) --
-    # so each form is asked of the one emitter, for the destroy function
-    # the render calls, and taken out WHOLE: an author's line inside the
-    # guard, or touching the handle anywhere else, is not jm's and stays
-    # in what is compared.
-    from ._context._destroy import handle_teardown
-
-    def flat(text: str) -> str:
-        return re.sub(r"\s+", "", _C_COMMENT_RE.sub("", text))
-
-    _dfn = re.search(r"(\w+)\(self->handle\)", _C_COMMENT_RE.sub("", rendered))
-    teardowns = (
-        [
-            flat(handle_teardown(_dfn.group(1), fallible=f))
-            for f in (True, False)
+    def split(body: str) -> "list[tuple[str, bool]]":
+        # Each line, and whether it reads a jm field: asked of the whole
+        # body's mask, so a block comment that names one is not a use.
+        lines = body.splitlines(True)
+        masks = _code_mask(body).splitlines(True)
+        return [
+            (
+                ln,
+                any(_jm_field(n, owners) for n in _FIELD_USE_RE.findall(mk)),
+            )
+            for ln, mk in zip(lines, masks)
         ]
-        if _dfn
-        else []
-    )
 
-    def bare(body: str) -> str:
-        # The dealloc with jm's lines, its teardown and every comment taken
-        # out, and no whitespace: what is left is what the author wrote.
-        code = flat("".join(ln for ln in body.splitlines(True) if not jm(ln)))
-        for t in teardowns:
-            if t in code:
-                return code.replace(t, "", 1)
-        return code
+    def code(line: str) -> tuple:
+        return tuple(t for t in c_tokens(line) if not t.startswith("C:"))
 
-    # gh-2918: one that is jm's render but for its jm lines -- the author
-    # wrote nothing in it -- is re-rendered whole, as a verb always did,
-    # so the render's own order and comments come with them (gh-2187's
-    # parking note). One the author edited keeps every line of theirs.
-    if bare(on_disk) == bare(rendered):
-        if on_disk == rendered:
-            return text, False
-        return text.replace(on_disk, rendered, 1), True
-    lines = on_disk.splitlines(True)
-    want = [ln for ln in rendered.splitlines(True) if jm(ln)]
-    if [ln.strip() for ln in lines if jm(ln)] == [ln.strip() for ln in want]:
+    have = split(on_disk)
+    want = [ln for ln, jm in split(rendered) if jm]
+    if [code(ln) for ln, jm in have if jm] == [code(ln) for ln in want]:
         return text, False
-    keep = [ln for ln in lines if not jm(ln)]
-    at = next(
-        (i for i, ln in enumerate(keep) if "tp_free" in ln), len(keep) - 1
-    )
-    new = "".join(keep[:at] + want + keep[at:])
+    # A line of jm's the render still has stays as written, with what
+    # follows it; one it no longer has goes, and a comment on it does not.
+    spare = [code(ln) for ln in want]
+    out: "list[str]" = []
+    kept_jm: "dict[tuple, str]" = {}
+    for ln, jm in have:
+        if not jm:
+            out.append(ln)
+            continue
+        c = code(ln)
+        if c in spare and c not in kept_jm:
+            kept_jm[c] = ln
+            continue
+        m = next(
+            (
+                x
+                for x in _MASK_RE.finditer(ln)
+                if x.group("line") or x.group("block")
+            ),
+            None,
+        )
+        if m:
+            out.append(
+                ln[: len(ln) - len(ln.lstrip())] + m.group(0).strip() + "\n"
+            )
+    mine_jm = [kept_jm.get(code(ln), ln) for ln in want]
+    at = next((i for i, ln in enumerate(out) if "tp_free" in ln), len(out) - 1)
+    new = "".join(out[:at] + mine_jm + out[at:])
     return text.replace(on_disk, new, 1), True
 
 
@@ -3361,6 +3400,61 @@ def _declares_inflight(text: str) -> bool:
     )
 
 
+def teardown_renders(cfg: dict, ctx: dict) -> "dict[str, list[str]]":
+    """Every teardown body jm renders for *ctx*, whatever its state: by name.
+
+    gh-3014. ``<W>_destroy``, ``<W>_exit`` and ``<W>_dealloc`` as the
+    fragment renders them for each combination of the three things that
+    change them and that a fragment may have been written under: lending
+    (none, views, a capsule), releasing the GIL, and declaring
+    ``[<obj>.destroy]``. These are the bodies jm can SHOW it wrote, so a
+    function on disk is jm's to replace only if it is one of them, whole.
+
+    The current state's own render is among them (it is every combination
+    once). A combination the manifest refuses, as a fallible destroy on a
+    lending object is, has no render and is skipped. Each is a whole
+    fragment render, so callers ask only once a body already differs from
+    the current one, which on an up-to-date fragment is never.
+
+    Parameters
+    ----------
+    cfg : dict
+        The project manifest.
+    ctx : dict
+        The fragment's component context (`build_component_ctxs`).
+
+    Returns
+    -------
+    dict of str to list of str
+        Function name to its distinct bodies, as `_extract_c_function_bodies`
+        reads them.
+    """
+    obj = ctx["component"]
+    w = ctx["ComponentW"]
+    wanted = (f"{w}_destroy", f"{w}_exit", f"{w}_dealloc")
+    table = {k: v for k, v in cfg.get(obj, {}).items() if k != "destroy"}
+    configs = [cfg] + (
+        [{**cfg, obj: table}] if C.destroy_spec(cfg, obj) else []
+    )
+    out: "dict[str, list[str]]" = {n: [] for n in wanted}
+    for c in configs:
+        for lends in (False, True, "capsule"):
+            for releases in (False, True):
+                try:
+                    slots = fragment_destroy_ctx(
+                        c, obj, ctx, lends=lends, releases=releases
+                    )
+                except _report.Refusal:
+                    continue
+                bodies = _extract_c_function_bodies(
+                    R.render_module_ext_fragment({**ctx, **slots})
+                )
+                for n in wanted:
+                    if n in bodies and bodies[n] not in out[n]:
+                        out[n].append(bodies[n])
+    return out
+
+
 def _relent_teardown(
     cfg: dict,
     ctx: dict,
@@ -3368,57 +3462,40 @@ def _relent_teardown(
     kept: "dict[str, str]",
     names: "tuple[str, ...]",
 ) -> "tuple[str, ...]":
-    """The teardown wrappers in *kept* that jm wrote for ANOTHER lending
-    (gh-2187) or GIL-release (gh-2272) status, and so are jm's to re-render.
+    """The teardown wrappers in *kept* that are jm's own render for ANOTHER
+    state of the object, and so are jm's to re-render (gh-2187, gh-2272).
 
     A teardown waits for a released call only on an object that releases
     one, so a module object that gained a ``nogil`` method after its
     fragment was written kept a ``destroy()`` that freed under it -- the
     ordinary sequence, ``jm object --module`` then ``jm method --nogil``.
 
-    Compared token for token (`_docsync._norm_unit`): a formatter's layout,
-    a comment or a docstring is not an edit, and a body the author changed
-    in any other way is not this. The other render is
-    `fragment_destroy_ctx` with ``lends`` flipped over the same context --
-    the one call the fragment itself was rendered through -- and it is
-    rendered only for a wrapper that differs from *rendered* at all, which
-    on an up-to-date fragment is none.
+    Compared whole, token for token, COMMENTS AND STRINGS INCLUDED
+    (`_docsync.c_tokens`): a formatter's layout is not an edit, and
+    anything else is, so a body with one added statement or comment is the
+    author's and is kept (gh-3014). It used to be compared with comments and
+    strings masked, and a function that matched was replaced whole, which
+    deleted a comment added to it. Declaring ``[<obj>.destroy]`` does not
+    change that: the table fixes what jm renders, not who wrote the body.
+    The bodies it may be are `teardown_renders`, asked only for a wrapper
+    that differs from *rendered* at all, which on an up-to-date fragment is
+    none.
     """
-    from ._docsync import _norm_unit
+    from ._docsync import c_tokens
 
     now = _extract_c_function_bodies(rendered)
     stale = [
         n
         for n in names
-        if n in kept and n in now and _norm_unit(kept[n]) != _norm_unit(now[n])
+        if n in kept and n in now and c_tokens(kept[n]) != c_tokens(now[n])
     ]
     if not stale:
         return ()
-    obj = ctx["component"]
-    lends = _borrow.lends(cfg, obj)
-    releases = any(truthy(m.get("nogil")) for m in C.methods(cfg, obj))
-    others = [
-        _extract_c_function_bodies(
-            R.render_module_ext_fragment(
-                {
-                    **ctx,
-                    **fragment_destroy_ctx(
-                        cfg, obj, ctx, lends=lnd, releases=rel
-                    ),
-                }
-            )
-        )
-        for lnd in (lends, not lends)
-        for rel in (releases, not releases)
-        if (lnd, rel) != (lends, releases)
-    ]
+    others = teardown_renders(cfg, ctx)
     return tuple(
         n
         for n in stale
-        if any(
-            n in other and _norm_unit(kept[n]) == _norm_unit(other[n])
-            for other in others
-        )
+        if any(c_tokens(kept[n]) == c_tokens(b) for b in others.get(n, ()))
     )
 
 

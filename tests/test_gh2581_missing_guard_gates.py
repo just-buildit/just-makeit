@@ -92,8 +92,12 @@ def fresh(tmp_path_factory) -> "tuple[Path, str]":
 #: The second object's fragment: the safety rows `o`'s shapes do not reach.
 RICH = ("native", "src", "m", "m_ext_r.c")
 
+#: The third object's: a fallible destroy, which owns the `teardown-status`
+#: row (gh-541, gh-3014) -- one that lends views cannot declare it.
+FALLIBLE = ("native", "src", "m", "m_ext_d.c")
+
 #: Every fragment the sweep walks.
-FRAGS = (FRAG, RICH)
+FRAGS = (FRAG, RICH, FALLIBLE)
 
 #: The rows no fixture here renders: `single` and `record_dtype` result
 #: shapes, both advisory. Only these rely on the table test at the end;
@@ -128,6 +132,15 @@ consumed_fn = "p_r_rec_used"
 def _rich(proj: Path) -> None:
     """Object `r`, whose render carries the borrow, release, status-table,
     strict, capsule, str_hint and records guards (gh-2581 review)."""
+    # gh-3014: a destroy that raises a failed close, jm's own render of it
+    # once `apply` has replaced the plain one the object was created with.
+    _ok("object", "d", "--module", "m", "--state", "k:int:0", cwd=proj)
+    dtoml = proj / "objects" / "d.toml"
+    dtoml.write_text(
+        dtoml.read_text(encoding="utf-8")
+        + '\n[d.destroy]\nreturns = "int"\nerror = "OSError"\n',
+        encoding="utf-8",
+    )
     _ok("object", "tt", "--module", "m", "--state", "k:int:0", cwd=proj)
     _ok(
         "property", "tt", "_capsule", "--module", "m",
