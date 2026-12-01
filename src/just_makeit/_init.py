@@ -1009,6 +1009,41 @@ def reached_texts(path: Path) -> "list[str]":
     return [text for f, (_, text) in files.items() if f != first]
 
 
+def reached_names(path: Path) -> "frozenset[str]":
+    """The names the headers *path* reaches declare (gh-3001): a prototype,
+    a ``static inline`` function, a macro, with any signature -- all of them
+    mean the name is already declared, so a declaration of it written here
+    could only conflict.
+
+    >>> reached_names(Path("/no/native/inc/p/x_core.h"))
+    frozenset()
+    """
+    names: "set[str]" = set()
+    for text in reached_texts(path):
+        names |= CSYM.declared(text)
+    return frozenset(names)
+
+
+def _macro_defined(text: str, name: str) -> bool:
+    """Whether *text* ``#define``s *name*, object-like or function-like: a
+    declaration of it would be expanded, not declared.
+
+    >>> _macro_defined("#define f(x) (x)", "f")
+    True
+    >>> _macro_defined("/* #define f(x) (x) */ int f(int x);", "f")
+    False
+    """
+    from ._docsync import _code_mask
+
+    return bool(
+        re.search(
+            rf"^[ \t]*#[ \t]*define[ \t]+{re.escape(name)}\b",
+            _code_mask(text),
+            re.MULTILINE,
+        )
+    )
+
+
 def _inject_decls_into_core_h(
     path: Path,
     comp: str,
@@ -1032,6 +1067,12 @@ def _inject_decls_into_core_h(
     is a rewrite inside a sacred file, and it is not distinguishable from a
     hand edit being discarded — `_apply._refresh_core_h_decls`, the caller,
     documents why replace-by-name is nevertheless the right policy.
+
+    gh-3001: a name that a header this one includes declares (a prototype,
+    a ``static inline`` function or a macro, any signature -- the headers
+    found by :func:`reached_texts`) is never inserted, and neither is one
+    this header ``#define``s as a macro: a second declaration could only
+    conflict, and the author's is the one the C was written against.
 
     skip_names — function names that should NOT be replaced even if a
     declaration with that name already exists.  When the header already
@@ -1061,6 +1102,9 @@ def _inject_decls_into_core_h(
 
         decls = [family_declarations(d.strip() + "\n").strip() for d in decls]
     text = original = path.read_text(encoding="utf-8")
+    # gh-3001: a name a header this one includes already declares -- or a
+    # macro of its own -- is not declared again, whatever its signature.
+    reached = reached_names(path)
     to_insert: list[str] = []
     for d in decls:
         d = d.strip()
@@ -1140,6 +1184,8 @@ def _inject_decls_into_core_h(
                         text[:start] + new + text[end:],
                         text[first:start] + new,
                     )
+                continue
+            if fn_name in reached or _macro_defined(text, fn_name):
                 continue
         to_insert.append(d)
     if to_insert:
