@@ -379,3 +379,38 @@ def build(
             f"{r.stdout}{r.stderr}"
         )
     return built
+
+
+def preprocess(
+    source: "str | os.PathLike[str]",
+    *,
+    compiler: "str | os.PathLike[str] | None" = None,
+    timeout: float = 120,
+) -> str:
+    """The preprocessor's output for *source*, without line markers.
+
+    gh-3014. For a test that compares what jm reads as live code with what
+    the compiler's own preprocessor keeps (`just_makeit._ctext`): comments
+    gone, skipped groups gone, line splices joined. A directive that
+    survives is a ``#pragma``.
+
+    Examples
+    --------
+    >>> import tempfile
+    >>> with tempfile.TemporaryDirectory() as d:
+    ...     src = Path(d) / "m.c"
+    ...     _ = src.write_text("#if 0\\nno\\n#else\\nyes\\n#endif\\n")
+    ...     preprocess(src).split()
+    ['yes']
+    """
+    cc = compiler if compiler is not None else compiler_for()
+    if cc is None:
+        raise RuntimeError("no C compiler on PATH")
+    argv = (
+        [str(cc), "/nologo", "/EP", "/TC", str(source)]
+        if is_msvc(cc)
+        else [str(cc), "-E", "-P", "-x", "c", str(source)]
+    )
+    r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+    assert r.returncode == 0, f"{' '.join(argv)}\n{r.stdout}{r.stderr}"
+    return r.stdout
