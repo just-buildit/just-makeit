@@ -346,6 +346,14 @@ _NOT_A_FLAG = {
     ("_script.py", "_declares"),
     # A C default literal's spelling (`default = "1"`), not a flag.
     ("_types.py", "bool_default_py"),
+    # C liveness, the tri-state True / False / None of `_ctext.Tok.live`
+    # and of a constant #if condition (gh-3014), not a manifest value.
+    ("_ctext.py", "dead"),
+    ("_ctext.py", "_branch_live"),
+    ("_ctext.py", "_and_live"),
+    ("_ctext.py", "_unterminated"),
+    ("_ctext.py", "_scan"),
+    ("_ctext.py", "lex"),
 }
 
 
