@@ -1023,11 +1023,15 @@ class TestEachMacosLegsRunner:
         The plan's own legs fill the hosted queue as they are placed, in
         hosted legs (a Mac leg costs ``leg_time`` 0.5; 5 hosted slots):
 
-        * the first macOS test leg: Mac 0.5, hosted 1 -- the Mac;
-        * the next five: Mac 1.0, hosted ``ceil((h + 1) / 5)`` = 1 for
-          h = 0..4 -- a tie, so hosted;
-        * the macOS examples leg: Mac 1.0, hosted ``ceil(6 / 5)`` = 2 --
-          the Mac, within ``max_backlog`` (3.2).
+        * test leg 1: Mac 0.5, hosted 1 -- the Mac;
+        * 2 to 6: Mac 1.0, hosted ``ceil((h + 1) / 5)`` = 1 for h = 0..4
+          -- a tie, so hosted;
+        * 7 and 8: Mac 1.0 then 1.5, hosted 2 -- the Mac;
+        * 9 to 13: Mac 2.0, hosted 2 for h = 5..9 -- a tie, so hosted;
+        * 14 and 15: Mac 2.0 then 2.5, hosted 3 -- the Mac;
+        * 16 to 18, then the examples leg: Mac 3.0, hosted 3 for
+          h = 10..13 -- a tie, so hosted. ``max_backlog`` (3.2) is never
+          what decides.
 
         Idle-only, as the picker was before #265, gave it the first leg
         alone.
@@ -1049,10 +1053,12 @@ class TestEachMacosLegsRunner:
             for x in plan[job]
             if x["os"] == "macos-latest"
         ]
-        # The derivation above is for this plan's shape: six macOS test
-        # legs, then one macOS examples leg. A matrix change re-derives it.
-        assert [job for job, _ in macs] == ["matrix"] * 6 + ["examples"]
-        assert [mac for _, mac in macs] == [True] + [False] * 5 + [True]
+        # The derivation above is for this plan's shape: six macOS Pythons
+        # in three shards each (gh-2949), then one macOS examples leg. A
+        # matrix change re-derives it.
+        assert [job for job, _ in macs] == ["matrix"] * 18 + ["examples"]
+        on_mac = [n for n, (_, mac) in enumerate(macs, start=1) if mac]
+        assert on_mac == [1, 7, 8, 14, 15]
 
     @pytest.mark.parametrize("quick", [True, False])
     def test_the_smoke_plan_is_the_matrix_it_replaced(
