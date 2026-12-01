@@ -1499,6 +1499,30 @@ def run(root: Path) -> None:
         lines += extra_lines
         lines.append("\n")
 
+    # ── accepted teardown findings (gh-3014) ──────────────────────────────────
+    # Not replayed, and named. A row accepts a finding for the digest of ONE
+    # body in THIS project's fragment, so in a project this script creates it
+    # would match nothing; copying it would accept a body nobody has written.
+    accepted_lines: list[str] = []
+    for comp in all_comps:
+        rows = [
+            (comp, r["function"]) for r in C.teardown_accepted(cfg, comp)
+        ] + [
+            (f"{comp}.views({v.get('class_name', '?')})", r["function"])
+            for v in C.views(cfg, comp)
+            for r in C.teardown_accepted(cfg, comp, v)
+        ]
+        for where, fn in rows:
+            accepted_lines.append(
+                f"# NOTE: [[{where}.teardown_accepted]] ({fn}) is not"
+                " replayed — it accepts a finding\n# for one body of the"
+                " original project. Review `just-makeit status` in the"
+                " new one.\n"
+            )
+    if accepted_lines:
+        lines += accepted_lines
+        lines.append("\n")
+
     # ── module-level functions ─────────────────────────────────────────────────
     fn_lines: list[str] = []
     for mod in mods:

@@ -307,6 +307,14 @@ def load(root: Path) -> dict:
     bad_rows = row_errors(cfg)
     if bad_rows:
         _refuse(bad_rows)
+    # gh-3014: a `teardown_accepted` row or an `applied_teardown` record
+    # that is not what jm writes is refused, not read: a row read without
+    # its digest would accept more than it names.
+    from ._keys import teardown_errors
+
+    bad_teardown = teardown_errors(cfg)
+    if bad_teardown:
+        _refuse(bad_teardown)
     # gh-2820: a default is C text; a TOML `true` on a bool field is
     # respelled `"true"` here, any other non-string refused, before a
     # reader calls `.strip()` on it.
@@ -10135,12 +10143,7 @@ def record_applied(
             ),
             (APPLIED_REEXPORTS, sorted(module_reexports(cfg, mod)) or None),
         )
-        quoted = _re.escape(mod) if "." not in mod else None
-        header = (
-            rf"module\.(?:{quoted}|\"{_re.escape(mod)}\"|'{_re.escape(mod)}')"
-            if quoted
-            else rf"module\.(?:\"{_re.escape(mod)}\"|'{_re.escape(mod)}')"
-        )
+        header = _module_header(mod)
         for key, want in wants:
             if table.get(key) == want:
                 continue
@@ -10163,6 +10166,148 @@ def record_applied(
     if notes:
         _textio.wrote_toml()
     return notes
+
+
+def _module_header(mod: str) -> str:
+    """The regex for the header of ``[module.<mod>]``, however it is spelled:
+    bare, or quoted with either kind of quote (a dotted id must be)."""
+    if "." not in mod:
+        return (
+            rf"module\.(?:{_re.escape(mod)}|\"{_re.escape(mod)}\""
+            rf"|'{_re.escape(mod)}')"
+        )
+    return rf"module\.(?:\"{_re.escape(mod)}\"|'{_re.escape(mod)}')"
+
+
+#: gh-3014: jm's record, written only by :func:`record_teardown`, of the
+#: digest of each teardown body it last wrote or confirmed in a module's
+#: kept fragments (`_teardown_record`). The only proof a body is jm's.
+APPLIED_TEARDOWN = "applied_teardown"
+
+
+def applied_teardown(cfg: dict, module: str) -> "dict[tuple[str, str], str]":
+    """The teardown record of *module*: ``{(fragment, function): digest}``.
+
+    Empty when there is none -- a project from before the record, or one no
+    command has recorded in. A malformed value never gets here: `load`
+    refuses it (`_keys.teardown_errors`).
+
+    >>> zero = "sha256:" + "0" * 64
+    >>> applied_teardown(
+    ...     {"module": {"m": {"applied_teardown": [f"src.exit={zero}"]}}}, "m"
+    ... ) == {("src", "exit"): zero}
+    True
+    >>> applied_teardown({"module": {"m": {}}}, "m")
+    {}
+    """
+    from . import _teardown_record as R
+
+    raw = cfg.get("module", {}).get(module, {}).get(APPLIED_TEARDOWN)
+    return R.parse(raw) if raw else {}
+
+
+def record_teardown(
+    root: Path,
+    cfg: dict,
+    module: str,
+    record: "dict[tuple[str, str], str]",
+) -> "list[str]":
+    """Write *record* as ``[module.<module>] applied_teardown``.
+
+    The one writer of the key (gh-3014), as :func:`record_applied` is of its
+    siblings: a surgical line edit in the file that declares the module,
+    beside ``applied_reexports``, so nothing else in any file changes. A
+    record equal to what is there writes nothing, so a command that changes
+    nothing leaves the manifest alone; an empty one removes the key.
+    Returns the line it wrote, or ``[]``; updates *cfg* too.
+
+    Nothing calls this yet: the record is read and validated, and no command
+    uses it.
+    """
+    from . import _teardown_record as R
+
+    want = R.dump(record) or None
+    table = cfg.setdefault("module", {}).setdefault(module, {})
+    if table.get(APPLIED_TEARDOWN) == want:
+        return []
+    _, module_owners, _ = _provenance(root)
+    _set_table_key(
+        module_owners.get(module, root / FILENAME),
+        _module_header(module),
+        APPLIED_TEARDOWN,
+        want,
+        spelled=f"module.{_toml_key(module)}",
+        after=APPLIED_REEXPORTS,
+    )
+    if want is None:
+        table.pop(APPLIED_TEARDOWN, None)
+    else:
+        table[APPLIED_TEARDOWN] = want
+    _textio.wrote_toml()
+    return [f"[module.{module}] {APPLIED_TEARDOWN} = {want!r}"]
+
+
+def teardown_accepted(
+    cfg: dict, component: str, view: "dict | None" = None
+) -> "list[dict]":
+    """The ``[[<obj>.teardown_accepted]]`` rows of *component*, or of *view*.
+
+    gh-3014. A row accepts one finding about one kept teardown body: its
+    ``function``, the exact ``finding`` (with the expected value in it), the
+    ``body`` digest, and the ``reason``. It changes only what `jm status`
+    reports, never what jm writes. `load` has refused a malformed row
+    (`_keys.teardown_errors`), so what is returned is well formed.
+
+    >>> row = {"function": "exit", "finding": "f", "reason": "r",
+    ...        "body": "sha256:" + "0" * 64}
+    >>> teardown_accepted({"o": {"teardown_accepted": [row]}}, "o") == [row]
+    True
+    >>> view = {"class_name": "V", "teardown_accepted": [row]}
+    >>> teardown_accepted({"o": {"views": [view]}}, "o", view) == [row]
+    True
+    >>> teardown_accepted({"o": {}}, "o")
+    []
+    """
+    rows = (
+        view.get("teardown_accepted")
+        if view is not None
+        else cfg.get(component, {}).get("teardown_accepted")
+    )
+    return [dict(r) for r in rows or []]
+
+
+def teardown_accepts(
+    cfg: dict,
+    component: str,
+    view: "dict | None",
+    function: str,
+    finding: str,
+    body: str,
+) -> "dict | None":
+    """The row that accepts *finding* of *function* for the body digested
+    *body*, or None.
+
+    All three must be equal: the finding names the expected value, so
+    changing the manifest brings it back, and the digest names the exact
+    body, so any later edit does.
+
+    >>> row = {"function": "exit", "finding": "f", "reason": "r",
+    ...        "body": "sha256:" + "0" * 64}
+    >>> cfg = {"o": {"teardown_accepted": [row]}}
+    >>> teardown_accepts(cfg, "o", None, "exit", "f", row["body"]) == row
+    True
+    >>> teardown_accepts(cfg, "o", None, "exit", "g", row["body"]) is None
+    True
+    """
+    return next(
+        (
+            r
+            for r in teardown_accepted(cfg, component, view)
+            if (r["function"], r["finding"], r["body"])
+            == (function, finding, body)
+        ),
+        None,
+    )
 
 
 def record_created(
@@ -11640,6 +11785,7 @@ _MODULE_TAIL = (
 )  # fmt: skip
 _KIND_MODULE_HEAD = (
     "applied_package", "applied_objects", "applied_reexports",
+    "applied_teardown",
     "no_generate", "kind", "backing", "capsule_name", "package", "header",
 )  # fmt: skip
 #: ``[module.X]`` by kind; the rest of the kind's vocabulary follows sorted,
@@ -11648,6 +11794,7 @@ _MODULE_ORDER: "dict[str, tuple[str, ...]]" = {
     # gh-2459: `applied_package` / `applied_objects` are jm's record,
     # written first by `record_applied`, so a later save leaves them be.
     "": ("applied_package", "applied_objects", "applied_reexports",
+    "applied_teardown",
          "no_generate",
          "functions_in_core", "objects", "package")
     + _MODULE_TAIL,
@@ -11679,6 +11826,7 @@ _OBJECT_ORDER = (
     "impl", "create_impl", "reset_impl", "destroy_impl", "init_post_parse",
     "destroy", "array_args", "state", "init_params", "init_groups",
     "records", "methods", "properties", "extra_methods", "warnings",
+    "teardown_accepted",
     "views",
 )  # fmt: skip
 _COMPOSER_FIELD_ORDER = (

@@ -44,6 +44,8 @@ table gains a vocabulary only once its readers say what it is.
 
 from __future__ import annotations
 
+import re
+
 from . import _report
 
 # --- object tables ---------------------------------------------------------
@@ -137,6 +139,10 @@ OBJECT_KEYS = frozenset(
         # the author writes in the object's `_extra.c`; gh-1190's composer
         # key, for an ordinary object.
         "extra_methods",
+        # gh-3014: `[[<obj>.teardown_accepted]]` -- a finding about a kept
+        # teardown the author accepts, for that exact body
+        # (`_config.teardown_accepted`).
+        "teardown_accepted",
     }
 )
 
@@ -178,8 +184,18 @@ VIEW_KEYS = frozenset(
         "properties",
         "methods",
         "warnings",
+        # gh-3014: the same table, for the view's own teardown.
+        "teardown_accepted",
     }
 )
+
+#: Keys valid on a ``[[<obj>.teardown_accepted]]`` row, on an object or on a
+#: view (gh-3014): the teardown function (``destroy``, ``exit`` or
+#: ``dealloc``), the exact finding accepted -- it names the expected value,
+#: so changing the manifest brings the finding back -- the digest of the exact
+#: body it was accepted for (`_teardown_record.digest`), and why. A row
+#: changes only what `jm status` reports, never what jm writes.
+TEARDOWN_ACCEPTED_KEYS = frozenset({"function", "finding", "body", "reason"})
 
 #: Keys valid on a ``[[<component>.init_groups]]`` row (gh-999). Two, because
 #: a group instantiation says only WHICH group and under WHAT prefix — every
@@ -727,6 +743,9 @@ _SHARED_MODULE_KEYS = frozenset(
         "applied_objects",
         # gh-2608: and the reexports submodules its `__init__.py` imports.
         "applied_reexports",
+        # gh-3014: and the digests of the teardown bodies it wrote
+        # (`_config.record_teardown`).
+        "applied_teardown",
         "header",
         "depends_on",
         "extra_link_libs",
@@ -1141,6 +1160,7 @@ KIND_KEYS: dict[str, frozenset] = {
     "function": FUNCTION_KEYS,
     "function param": FUNCTION_PARAM_KEYS,
     "extra_method": EXTRA_METHOD_KEYS,  # gh-1997
+    "teardown_accepted": TEARDOWN_ACCEPTED_KEYS,  # gh-3014
     "enum": ENUM_KEYS,  # gh-2606
     # gh-1114: the `kind`-bearing module faces. Registered here so `_check`
     # and `Unknown.valid_for` treat them exactly like every other table --
@@ -1697,6 +1717,12 @@ def unknown_keys(cfg: dict) -> list:
             ):
                 for p in _entries(entry, sub):
                     found += _check(kind, f"{where}.{p.get('name', '?')}", p)
+            for row in _entries(entry, "teardown_accepted"):
+                found += _check(
+                    "teardown_accepted",
+                    f"{where}.teardown_accepted({row.get('function', '?')})",
+                    row,
+                )
         # gh-2709: an object's methods and its views' (gh-504), through the
         # one walk the load-time param checks share. A view's method rows
         # were walked by nothing, so a key on one -- or on its params --
@@ -1713,6 +1739,12 @@ def unknown_keys(cfg: dict) -> list:
         for entry in _entries(section, "extra_methods"):
             found += _check(
                 "extra_method", f"{name}.{entry.get('name', '?')}", entry
+            )
+        for row in _entries(section, "teardown_accepted"):
+            found += _check(
+                "teardown_accepted",
+                f"{name}.teardown_accepted({row.get('function', '?')})",
+                row,
             )
     for mod, data in (cfg.get("module") or {}).items():
         if not isinstance(data, dict):
@@ -2491,4 +2523,105 @@ def warn_unknown_keys(cfg: dict, stream=None) -> list:
         text = unknown.message()
         if _report.warn(text, gates=False, stream=stream, once=True):
             out.append(text)
+    return out
+
+
+def teardown_errors(cfg: dict) -> "list[str]":
+    """Every malformed ``teardown_accepted`` row and ``applied_teardown``
+    record in *cfg*, by place (gh-3014).
+
+    Refused at load, as a row jm cannot read is elsewhere: a row read
+    without its ``body`` or its ``reason`` would accept more than it names.
+    A row is a table holding exactly ``function`` (``destroy``, ``exit`` or
+    ``dealloc``), ``finding`` (non-empty text), ``body`` (a
+    ``sha256:`` digest, `_teardown_record.digest`) and ``reason`` (non-empty
+    text); the same ``function``, ``finding`` and ``body`` twice is refused.
+    A record is a list of ``<fragment>.<function>=sha256:...`` strings
+    (`_teardown_record.parse`).
+
+    Examples
+    --------
+    >>> zero = "sha256:" + "0" * 64
+    >>> row = {"function": "destroy", "finding": "f", "body": zero,
+    ...        "reason": "r"}
+    >>> teardown_errors({"o": {"teardown_accepted": [row]}})
+    []
+    >>> (e,) = teardown_errors({"o": {"teardown_accepted": [row, row]}})
+    >>> e.startswith("o.teardown_accepted[1]: duplicate")
+    True
+    >>> teardown_errors({"o": {"teardown_accepted": [{**row, "reason": " "}]}})
+    ['o.teardown_accepted[0]: `reason` must be non-empty text (gh-3014)']
+    """
+    from ._config import components
+    from . import _teardown_record as R
+
+    out: "list[str]" = []
+
+    def rows(where: str, table: dict) -> None:
+        value = table.get("teardown_accepted")
+        if value is None:
+            return
+        if not isinstance(value, list):
+            out.append(
+                f"{where}.teardown_accepted: must be a list of tables, got "
+                f"{value!r} (gh-3014)"
+            )
+            return
+        seen: "set[tuple]" = set()
+        for i, row in enumerate(value):
+            here = f"{where}.teardown_accepted[{i}]"
+            if not isinstance(row, dict):
+                out.append(f"{here}: must be a table, got {row!r} (gh-3014)")
+                continue
+            for key in sorted(set(row) - TEARDOWN_ACCEPTED_KEYS):
+                out.append(
+                    f"{here}: unknown key `{key}`; a row takes "
+                    f"{', '.join(f'`{k}`' for k in sorted(TEARDOWN_ACCEPTED_KEYS))}"
+                    " (gh-3014)"
+                )
+            for key in sorted(TEARDOWN_ACCEPTED_KEYS - set(row)):
+                out.append(f"{here}: `{key}` is required (gh-3014)")
+            fn, finding, body, reason = (
+                row.get(k) for k in ("function", "finding", "body", "reason")
+            )
+            if "function" in row and fn not in R.FUNCTIONS:
+                out.append(
+                    f"{here}: `function` must be one of "
+                    f"{', '.join(R.FUNCTIONS)}, got {fn!r} (gh-3014)"
+                )
+            for key, val in (("finding", finding), ("reason", reason)):
+                if key in row and not (isinstance(val, str) and val.strip()):
+                    out.append(
+                        f"{here}: `{key}` must be non-empty text (gh-3014)"
+                    )
+            if "body" in row and not (
+                isinstance(body, str)
+                and re.fullmatch(r"sha256:[0-9a-f]{64}", body)
+            ):
+                out.append(
+                    f"{here}: `body` must be a digest, `sha256:` and 64 "
+                    f"lowercase hex digits, got {body!r} (gh-3014)"
+                )
+            key3 = (fn, finding, body)
+            if key3 in seen:
+                out.append(
+                    f"{here}: duplicate of an earlier row (same function, "
+                    "finding and body) (gh-3014)"
+                )
+            seen.add(key3)
+
+    for name in components(cfg):
+        section = cfg[name]
+        rows(name, section)
+        for view in _entries(section, "views"):
+            rows(f"{name}.views({view.get('class_name', '?')})", view)
+    for mod, data in (cfg.get("module") or {}).items():
+        if isinstance(data, dict) and "applied_teardown" in data:
+            try:
+                R.parse(data["applied_teardown"])
+            except R.MalformedRecord as e:
+                out += [
+                    f"module.{mod}.applied_teardown: {p} (gh-3014)"
+                    for p in e.problems
+                ]
     return out

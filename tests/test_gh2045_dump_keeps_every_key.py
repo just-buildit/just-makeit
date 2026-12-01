@@ -153,6 +153,12 @@ PLACES = {
         {"name": "peek", "fn": "o_peek"},
         lambda r: _obj(extra_methods=[r]),
     ),
+    # gh-3014: a finding the author accepts for one exact teardown body.
+    "teardown_accepted": (
+        {"function": "exit", "finding": "f", "reason": "r",
+         "body": "sha256:" + "0" * 64},  # fmt: skip
+        lambda r: _obj(teardown_accepted=[r]),
+    ),
     "function": (
         {"name": "f"},
         lambda r: _mod("m", {"objects": [], "functions": [r]}),
@@ -324,6 +330,19 @@ EXAMPLES = {
     "rows": [{"name": "a", "n": 1}],
     # gh-2470: a status table's row, which `C.load` validates.
     "status rows": [{"status": "E_X", "error": "ValueError"}],
+    # gh-3014: a teardown_accepted row, and a teardown record, which
+    # `C.load` validates.
+    "teardown rows": [
+        {
+            "function": "exit",
+            "finding": "f",
+            "reason": "r",
+            "body": "sha256:" + "0" * 64,
+        }  # fmt: skip
+    ],
+    "teardown record": ["ring.destroy=sha256:" + "0" * 64],
+    "teardown function": "exit",
+    "digest": "sha256:" + "0" * 64,
     "table": {"k": "v", "on": True},
 }
 

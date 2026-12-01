@@ -256,6 +256,17 @@ OBJECT_ROWS: dict[str, Row] = {
     ),
     "destroy": Row(_set(destroy={"returns": "int"})),
     "extra_methods": Row(_append("extra_methods", name="hello", fn="o_hi")),
+    # gh-3014: a finding the author accepts for one exact teardown body.
+    "teardown_accepted": Row(
+        _append(
+            "teardown_accepted",
+            function="exit",
+            finding="f",
+            body="sha256:" + "0" * 64,
+            reason="r",
+        ),
+        neutral="what `status` reports, never a file jm writes",
+    ),
 }
 
 STATE_ROWS: dict[str, Row] = {
