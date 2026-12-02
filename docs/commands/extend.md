@@ -1055,6 +1055,15 @@ succeed while C refused the value. `jm apply` and `jm status --check` name
 each such setter. Declare `error` on the property, or make the setter
 `void`.
 
+An accessor your own header already declares is not declared again
+(gh-3001). When a header the object's `_core.h` includes, directly or through
+others, declares the name as a prototype, a `static inline` function or a
+macro, `jm property`, `jm method` and `jm apply` add no prototype to
+`_core.h` whatever its signature, and no stub to `_core.c` for one a header
+defines or a macro provides. A name `_core.h` itself `#define`s as a macro is
+not declared either. Without that, the second prototype conflicted with
+yours and the stub was expanded or redefined.
+
 On a module object whose
 [fragment is sacred](../configuration.md#who-owns-a-modules-binding-fragment)
 (the default), a setter already in the fragment keeps its body, as any

@@ -274,30 +274,15 @@ def _header_closure(root: Path, spelling: str) -> str:
     """The text of header *spelling* and every project header it includes.
 
     A setter's prototype may sit in a header the backing one includes, as
-    the compiler would find it: quoted includes only, resolved beside the
-    including file then under the ``-I`` root, each read once. A header
-    that is absent contributes nothing.
+    the compiler would find it (`_object.include_closure`). A header that
+    is absent contributes nothing.
     """
-    from ._object import _LOCAL_INCLUDE_RE, _resolve_quoted_include
+    from ._object import include_closure
 
     inc = INC.inc_dir(root).resolve()
-    first = INC.resolve(root, spelling).resolve()
-    seen, todo, parts = set(), [first], []
-    while todo:
-        path = todo.pop()
-        if path in seen:
-            continue
-        seen.add(path)
-        try:
-            text = path.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        parts.append(text)
-        for rel in _LOCAL_INCLUDE_RE.findall(text):
-            nxt = _resolve_quoted_include(inc, path.parent, rel)
-            if nxt is not None:
-                todo.append(nxt)
-    return "\n".join(parts)
+    first = INC.resolve(root, spelling)
+    files = include_closure(inc, first).files
+    return "\n".join(text for _, text in files.values())
 
 
 def discarded_kind_setter_status(root: Path, cfg: dict) -> "list[str]":
@@ -415,6 +400,44 @@ def getter_shape_mismatch(root: Path, cfg: dict) -> "list[str]":
                 f" `{want};` (gh-2538)."
             )
     return out
+
+
+def container_accessor_decls(prop: dict, *, csym: str) -> list[str]:
+    """Prototypes of the plain-C accessors a container property calls.
+
+    The count accessor; the key accessor of a ``dict``; and the value
+    accessor, unless it returns a ``PyObject *`` (``value_type`` omitted or
+    ``object``), which needs ``Python.h`` and so is forward-declared in the
+    glue instead. A ``codec`` property decodes an entry cursor whose
+    function and struct the author declares (gh-554), so jm declares
+    neither.
+
+    Shared by :func:`run` and ``_apply`` (gh-3001): apply has to inject the
+    same prototypes into a module object's header when a property arrives by
+    manifest rather than by CLI.
+
+    Examples
+    --------
+    >>> rows = {"name": "tags", "type": "dict", "value_type": "int"}
+    >>> for decl in container_accessor_decls(rows, csym="rd"):
+    ...     print(decl)
+    size_t rd_num_tags(const rd_state_t *state);
+    const char *rd_tags_key(const rd_state_t *state, size_t i);
+    int rd_tags_value(const rd_state_t *state, size_t i);
+    >>> container_accessor_decls({"name": "ks", "type": "list"}, csym="rd")
+    ['size_t rd_num_ks(const rd_state_t *state);']
+    """
+    fns = CSYM.container_accessors(csym, prop)
+    state_t = f"const {csym}_state_t *"
+    decls = [f"size_t {fns['count_fn']}({state_t}state);"]
+    if prop["type"] == "dict":
+        decls.append(f"const char *{fns['key_fn']}({state_t}state, size_t i);")
+    vtype = prop.get("value_type") or T.OBJECT_VALUE_TYPE
+    if not prop.get("codec") and vtype != T.OBJECT_VALUE_TYPE:
+        if not vtype.endswith("*"):
+            vtype += " "
+        decls.append(f"{vtype}{fns['value_fn']}({state_t}state, size_t i);")
+    return decls
 
 
 def plain_accessor_decls(
@@ -1003,28 +1026,7 @@ def run(
     #                    the glue instead -- see _methods._container_getter.
     core_h = INC.core_h(root, object_name, cfg)
     if container:
-        fns = CSYM.container_accessors(csym, prop_entry)
-        state_t = f"const {csym}_state_t *"
-        decls = [f"size_t {fns['count_fn']}({state_t}state);"]
-        if ctype == "dict":
-            decls.append(
-                f"const char *{fns['key_fn']}({state_t}state, size_t i);"
-            )
-        if codec:
-            # gh-554: a codec property decodes an entry_fn cursor. jm does NOT
-            # declare entry_fn or its struct (the read mirror of the write
-            # side's undeclared sink_fn) — the user declares both in _core.h (or
-            # a `header` the property names), so jm injects only count_fn/key_fn.
-            pass
-        else:
-            vtype = value_type or T.OBJECT_VALUE_TYPE
-            if vtype != T.OBJECT_VALUE_TYPE:
-                vdisp = vtype
-                if not vdisp.endswith("*"):
-                    vdisp += " "
-                decls.append(
-                    f"{vdisp}{fns['value_fn']}({state_t}state, size_t i);"
-                )
+        decls = container_accessor_decls(prop_entry, csym=csym)
         # Bodies first: a header-only component's body is a `static inline`
         # definition in the header, and the declaration pass below skips a
         # symbol the header already defines (gh-468) -- the other order
