@@ -208,9 +208,11 @@ ______________________________________________________________________
 `just-makeit regenerate <component>` deletes every file the component owns and
 re-runs apply, rebuilding from `just-makeit.toml`. It is the deliberate-refresh
 counterpart to the sacred-file contract: by default it lifts hand-written
-`_core.c`/`_core.h` bodies before deleting the files and splices them back
-into the fresh scaffold (best-effort text matching, not a guarantee — `git stash` first regardless); pass `--discard` for a truly clean reset back to the
-template. It leaves the manifest untouched (unlike `jm remove`). One
+`_core.c`/`_core.h` function bodies before deleting the files and splices
+each back where the fresh scaffold defines the same function with the same
+signature. Nothing else you wrote in those two files (an `#include`,
+`#define`, helper or comment) is kept, and `--discard` keeps nothing you
+wrote there; `git stash` first either way. It leaves the manifest untouched (unlike `jm remove`). One
 confirmation prompt; `--force` skips it. Works for both standalone and module
 objects.
 

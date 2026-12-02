@@ -792,8 +792,8 @@ declarations. But the struct and inline `step()` stay sacred. If you change a
 **signature** in TOML or add a **state field**, that's *structural* — the
 glue and declarations update on `apply`, but the sacred `_core.c` body is
 left as you wrote it. Rebuild it from the manifest with `jm regenerate` (or
-`jm add`, which regenerates with `--discard` behaviour: keep bodies in
-`impl`/`create_impl`, or `git stash` first). A new method or computed
+`jm add`, which regenerates with `--discard` behaviour: `<obj>_core.c` **and** `<obj>_core.h` are written fresh from the manifest: every function body, `#include`, `#define`, typedef, struct member, helper and comment you wrote in either file is lost, so
+keep bodies in `impl`/`create_impl`, or `git stash` first; gh-3026). A new method or computed
 property is additive instead: `jm method` / `jm property`, or a TOML row plus
 `jm apply`, inject a declaration and append a stub.
 
@@ -856,19 +856,23 @@ deleting the sacred files it lifts create/destroy/reset/`step()`/getter/
 setter/method bodies out by function name, and splices them back into the
 freshly regenerated ones (gh-267) — the same by-name extract/restore
 machinery `jm apply` already uses to preserve hand-patched module `_ext.c`
-glue. Pass `--discard` to skip this and get a truly clean reset instead:
+glue. Only function bodies come back, each where the fresh file defines the
+same function with the same signature: an `#include`, `#define`, typedef,
+struct member, helper or comment you added to `_core.c`/`_core.h` is not
+kept (gh-3019), except the module's own code in a core an object shares
+with its module. Pass `--discard` to restore nothing -- every body goes
+too, and a module object's binding fragments are rebuilt whole:
 
 ```sh
 jm regenerate fir --discard --force
 ```
 
-!!! warning "The splice is best-effort — `git stash` first regardless"
+!!! warning "Only bodies come back — `git stash` first regardless"
 
-    Lifting bodies by function name is text matching, not a guarantee. A
-    changed signature (e.g. a new parameter) means the fresh stub wins for
-    that function instead of your old body. `git stash` (or commit) before
-    regenerating so you can recover the original if the splice doesn't
-    reproduce what you wanted.
+    Bodies are lifted by function name. A changed signature (e.g. a new
+    parameter) means the fresh stub wins for that function instead of your
+    old body, and nothing outside a body is lifted at all. `git stash` (or
+    commit) before regenerating so you can recover the original.
 
 ______________________________________________________________________
 

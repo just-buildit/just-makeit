@@ -288,16 +288,17 @@ blocks. Every file, by owner:
 
 ### The three maintenance commands
 
-| Command              | Effect                                                                                                                                    |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `jm apply`           | Additive — injects missing declarations, regenerates glue, never deletes                                                                  |
-| `jm regenerate COMP` | Delete all COMP files and rebuild from manifest; by default splices hand-written `_core.c` bodies back in (`--discard` for a clean reset) |
-| `jm status`          | Read-only: what `apply` would create (MISSING) or rewrite (STALE), plus jm's create-only files a newer jm renders differently (OUTDATED)  |
+| Command              | Effect                                                                                                                                                                                                                      |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `jm apply`           | Additive — injects missing declarations, regenerates glue, never deletes                                                                                                                                                    |
+| `jm regenerate COMP` | Delete all COMP files and rebuild from manifest; by default splices `_core.c`/`_core.h` function bodies back in where the signature is unchanged, and keeps nothing else you wrote there (`--discard`: not even the bodies) |
+| `jm status`          | Read-only: what `apply` would create (MISSING) or rewrite (STALE), plus jm's create-only files a newer jm renders differently (OUTDATED)                                                                                    |
 
 Use `jm apply` for day-to-day additions. Use `jm regenerate` when a component
 needs to be rebuilt cleanly from its manifest — after a sweeping signature
-change, for example. It preserves what it can by splicing your old bodies
-back in by function name; pass `--discard` when you want a truly clean reset
+change, for example. It splices your old function bodies back in by name
+where the signature is unchanged, and keeps nothing else you wrote in
+`_core.c`/`_core.h`; pass `--discard` to keep nothing you wrote there
 (e.g. you have a new `impl_file` that provides the replacement).
 
 ______________________________________________________________________
@@ -531,9 +532,10 @@ sacred `_core.c`. A binding the manifest cannot express goes in
 
 ### `jm regenerate` lost my `step()` body
 
-By default `jm regenerate` splices hand-written bodies back in by function
-name, but the splice is best-effort text matching: it loses if you passed
-`--discard`, or if a changed signature defeats the name match. Record the
+By default `jm regenerate` splices hand-written function bodies back in by
+name, but only where the rebuilt file defines the same function with the
+same signature: a body is lost if you passed `--discard`, or if its
+signature changed. Record the
 implementation in TOML so `apply`/`regenerate` can always re-derive it,
 regardless of the splice outcome — inline as `impl = """…"""`, or in a file
 outside the component's own:

@@ -457,10 +457,10 @@ manifest. The manifest itself is left untouched (unlike `jm remove`). Works
 for standalone and module objects. Must be run from the project root.
 
 ```sh
-git stash                          # best-effort splice — stash first regardless
+git stash                          # only bodies come back -- stash first
 just-makeit regenerate engine
 just-makeit regenerate engine --force            # skip the confirmation
-just-makeit regenerate engine --discard          # clean reset, no splice
+just-makeit regenerate engine --discard          # keeps nothing you wrote
 ```
 
 By default, hand-written bodies in `<comp>_core.c`/`<comp>_core.h`
@@ -468,14 +468,15 @@ By default, hand-written bodies in `<comp>_core.c`/`<comp>_core.h`
 lifted before the sacred files are deleted and spliced back into the freshly
 regenerated ones, by function name. A signature change (e.g. from `jm add`
 growing a lifecycle function's parameter list) is detected and skipped in
-favor of the fresh body rather than force an incompatible splice. Pass
-`--discard` for the old behavior — a clean reset back to the template
-scaffold, with no preservation attempt. On a module object `--discard` also
+favor of the fresh body rather than force an incompatible splice. Nothing
+else you wrote in those two files -- an `#include`, `#define`, typedef,
+struct member, helper or comment -- is kept (gh-3019). Pass `--discard` to
+keep nothing you wrote there: every body goes too. On a module object `--discard` also
 rebuilds the binding fragments that call into its core, its own
 `<module>_ext_<obj>.c` and each view's, so a constructor change reaches all
 of them (gh-965, gh-2073); a hand-written `*_extra.c` is kept. `jm add` and
-`jm remove state` rebuild this way. Either way, `git stash` or commit
-first — the splice is best-effort text matching, not a guarantee. A single
+`jm remove state` rebuild this way (gh-3026). Either way, `git stash` or
+commit first. A single
 confirmation guards the deletion; `--force` skips it.
 
 A regenerate that fails does not cost you the component. When the rebuild's

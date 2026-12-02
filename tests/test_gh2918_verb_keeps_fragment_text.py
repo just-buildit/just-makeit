@@ -249,7 +249,7 @@ def test_a_verb_keeps_the_authors_fragment_text(
         assert lost, f"{verb} {cname} is listed as discarding, and kept"
         # A reset says what it resets: each fragment it gives up is named
         # in the list it prints before it asks, not only as it goes.
-        listing = r.stdout.split("This discards hand-written bodies")[0]
+        listing = r.stdout.split("This discards hand-written text")[0]
         unnamed = [fid for fid in lost if str(seeded[fid]) not in listing]
         assert not unnamed, (unnamed, r.stdout[-3000:])
         return

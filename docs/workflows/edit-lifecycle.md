@@ -45,9 +45,9 @@ Six of these have more to them:
     `jm function`, `jm method`, `jm remove`), naming any other statement of
     yours it drops (gh-2114).
 - **`<comp>_core.c`** is never rewritten by `apply`. A *structural* change
-    rebuilds it with `jm regenerate`, which lifts your hand-written bodies out
-    and splices them back in by function name (`--discard` for a clean reset
-    instead).
+    rebuilds it with `jm regenerate`, which splices your hand-written
+    function bodies back in where the signature is unchanged and keeps
+    nothing else you wrote there (`--discard` keeps nothing).
 - **A module object's `<mod>_ext_<obj>.c`** is shared so it can hold
     hand-written bindings — which also means a later jm's fix to a wrapper
     never reaches it. `fragment = "generated"` makes it jm's, and
@@ -88,9 +88,9 @@ what's missing:
     `jm property --field` injects one struct member directly.
 - `jm add` (adding state) is **structural** — it writes `[[obj.state]]` to the
     manifest, then rebuilds the object via the regenerate path with a clean
-    reset (`--discard`), so it does discard hand-written `_core.c` bodies and
-    the inline `step()` body in `_core.h` (see below) — same for
-    `jm remove state <name> --object <obj>`.
+    reset (`--discard`): `<obj>_core.c` **and** `<obj>_core.h` are written fresh from the manifest: every function body, `#include`, `#define`, typedef, struct member, helper and comment you wrote in either file is lost (gh-3026, see below). Same for
+    `jm remove state <name> --object <obj>`; `--force` on either skips the
+    one warning.
 - `jm apply` injects any TOML-declared declaration missing from `_core.h` and
     keeps the struct + `step()` sacred. A state-field change or a signature
     change is structural → `jm regenerate`.
@@ -123,11 +123,12 @@ manifest, then asks for a single confirmation (`--force` skips it). Unlike
 `jm remove`, it leaves the manifest untouched — it is the deliberate-rebuild
 half of the contract. By default it lifts your hand-written `_core.c`/
 `_core.h` bodies (create/destroy/reset/`step()`/getters/setters/methods) out
-before deleting the files, and splices them back into the freshly generated
-ones by function name — `--discard` skips that and does a clean reset
-instead. The lift/splice is best-effort (a changed signature, e.g. a new
-parameter, means the fresh body wins instead), so `git stash` first is still
-good practice, not a requirement. Works for standalone and module objects.
+before deleting the files, and splices each back into the freshly generated
+ones by function name where the signature is unchanged (a changed
+signature, e.g. a new parameter, means the fresh body wins). Nothing else
+you wrote in `_core.c`/`_core.h` (an `#include`, `#define`, helper or
+comment) is kept, and `--discard` keeps nothing you wrote there, so
+`git stash` first. Works for standalone and module objects.
 
 ## Lifting an existing C body with `--impl`
 

@@ -442,16 +442,21 @@ Commands:
     --replace old::new          String substitution on --impl body; repeatable.
 
   add [OPTIONS]                 Add state to an object, then rebuild it from
-                                the manifest. State is structural, so this
-                                discards the sacred _core.c (keep your body in
-                                impl/create_impl, or git stash, first). A
-                                module object's binding fragment is kept and
-                                updated in place: its constructor is
-                                re-rendered, the rest of it stays yours.
+                                the manifest. State is structural, so
+                                <obj>_core.c AND <obj>_core.h are written
+                                fresh: every function body, #include,
+                                #define, typedef, struct member, helper and
+                                comment you wrote in them is lost (only a
+                                body in impl/create_impl comes back; git
+                                stash first). A module object's binding
+                                fragment is kept and updated in place: its
+                                constructor is re-rendered, the rest of it
+                                stays yours.
     --state name:type[:default] Add a state variable.
     --param name:type[:default] Add a constructor parameter.
     --object name               Object to modify (default: the only object).
-    --force, -f                 Skip the rebuild confirmation.
+    --force, -f                 Skip the rebuild confirmation -- the one
+                                warning before that loss.
 
   remove <kind> <name> [OPTIONS]  Delete a scaffolded object/module/method/etc.
     kind is object|module|state|method|property|warning|error|function|app|view.
@@ -460,7 +465,11 @@ Commands:
     --view ClassName            The view whose own method/property/warning/error
                                 to remove (as `--view` added it). `remove view
                                 <ClassName> --object <obj>` removes the view.
-    --force, -f                 Skip the confirmation prompt.
+    --force, -f                 Skip the confirmation prompt. For `remove
+                                state` that prompt is the one warning that
+                                <obj>_core.c and <obj>_core.h are written
+                                fresh and your text in them lost, as for
+                                `add`.
 
   app [OPTIONS]                 Add a shippable standalone application ([[app]] row).
     --target c|console|pep723   Output target (default: c).
@@ -489,9 +498,14 @@ Commands:
                                 otherwise refuses (gh-2941).
   regenerate <component>        Delete a component's generated files and rebuild them
                                 from just-makeit.toml, lifting hand-written _core.c/
-                                _core.h bodies back in afterward (--discard skips this
-                                for a clean reset; stash first regardless). --force
-                                skips the confirmation.
+                                _core.h function bodies back in afterward where the
+                                signature is unchanged. Anything else you wrote in
+                                those two files (#include, #define, typedef, struct
+                                member, helper, comment) is not kept, but an object
+                                named for its module keeps the module's code. --discard
+                                restores nothing: every body goes too, and a module
+                                object's binding fragments are rebuilt whole. Stash
+                                first. --force skips the confirmation.
   bind <component> [--check]    Synthesise <component>_ext.c + .pyi from a
                                 hand-written <component>_core.h (the "port an
                                 existing C API" path). --check exits 1 if the

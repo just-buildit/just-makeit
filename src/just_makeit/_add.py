@@ -7,10 +7,13 @@ then rebuild the object from the manifest.
 State is *structural*: a new field changes the sacred ``<obj>_state_t`` struct
 and the ``create()`` / ``reset()`` lifecycle.  Under the sacred/glue contract
 those are never spliced into your files — the object is rebuilt from the
-manifest instead, exactly like ``jm regenerate``.  Keep your algorithm in the
-TOML (``impl`` / ``create_impl``) or ``git stash`` first so the rebuild
-re-asserts it.  The confirmation comes before anything is written, and
-declining exits 1 with every file as it was; ``--force`` skips it.
+manifest instead, like ``jm regenerate --discard``: ``_core.c`` and
+``_core.h`` are written fresh, and nothing the author wrote in either comes
+back but a body kept in the TOML (``impl`` / ``create_impl``) --
+:func:`_regenerate.discard_loss` is the one statement of that (gh-3026).
+``git stash`` first.  The confirmation comes before anything is written,
+and declining exits 1 with every file as it was; ``--force`` skips it, and
+with it the only warning.
 """
 
 from __future__ import annotations
@@ -138,10 +141,10 @@ def run(
     # remove` of a state field, and the rebuild below runs forced.
     if not _confirm(
         f"Add {what} ({names}) to '{component}'? This rebuilds "
-        f"'{component}' from the manifest and discards hand-written "
-        "_core.c bodies (git stash or keep them in impl/create_impl "
-        "first). A module object's binding fragment is kept: only its "
-        "constructor is re-rendered (gh-2910).",
+        f"'{component}' from the manifest. "
+        f"{_regenerate.discard_loss(cfg, component)} A module object's "
+        "binding fragment is kept: only its constructor is re-rendered "
+        "(gh-2910). git stash or commit first.",
         force,
     ):
         print(

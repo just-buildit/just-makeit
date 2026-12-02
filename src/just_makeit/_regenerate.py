@@ -16,10 +16,13 @@ reset, ``step()``, getters/setters, method implementations — anything past
 the boilerplate ``*_steps`` dispatch loop) are lifted before the sacred files
 are deleted and spliced back into the freshly regenerated ones (gh-267),
 reusing the same by-name extract/restore machinery ``jm apply`` already uses
-to preserve hand-patched module ``_ext.c`` glue. Pass ``--discard`` for a
-truly clean reset back to the template scaffold. Always ``git stash`` (or
-commit) first regardless — the splice is best-effort text matching, not a
-guarantee.
+to preserve hand-patched module ``_ext.c`` glue. A body comes back only
+where the rebuilt file defines the same function with the same signature;
+everything else in the two files -- an ``#include``, ``#define``, typedef,
+struct member, global, helper or comment the author added -- is the fresh
+render's (gh-3019), except the collocated object's module code (gh-2843).
+Pass ``--discard`` to restore nothing (:func:`discard_loss` says what that
+destroys, gh-3026). Always ``git stash`` (or commit) first.
 
 An object in a ``no_generate`` module is refused, before anything is
 deleted: ``jm apply`` writes none of that module, so nothing would rebuild
@@ -218,6 +221,49 @@ def refuse_hand_written_member(
         " its .pyi or its tests -- and a member the manifest declares there"
         " would reach none of them. Edit the C by hand instead."
     )
+
+
+def discard_loss(cfg: dict, component: str) -> str:
+    """What a discarding rebuild of *component* destroys, in the words
+    every prompt and the help say it (gh-3026).
+
+    A discarding rebuild -- `jm regenerate --discard`, and today `jm add
+    --state/--param` and `jm remove state`, which pass ``discard=True`` --
+    deletes ``<comp>_core.c`` and ``<comp>_core.h`` and has `apply` write
+    them fresh from the manifest, then restores nothing of the author's in
+    them. The prompts used to say it "discards hand-written _core.c
+    bodies", which named neither the header nor anything outside a body,
+    and ``--force`` skips the prompt, so the whole loss was silent. The
+    one exception is the object named for its module: its core is the
+    module's too, and the module's own items in it are carried
+    (:func:`_object.carry_module_core`, gh-2843).
+
+    ``tests/test_gh3026_discard_says_what_it_loses.py`` runs both verbs on a
+    marked project and holds this wording to what is in fact lost.
+
+    Examples
+    --------
+    >>> print(discard_loss({"o": {}}, "o"))  # doctest: +NORMALIZE_WHITESPACE
+    o_core.c and o_core.h are deleted and written fresh from the manifest:
+    every function body, #include, #define, typedef, struct member, global,
+    helper function and comment you wrote in either file is lost. Only a
+    body kept in the manifest's impl/create_impl comes back. --force does
+    not ask first.
+    """
+    text = (
+        f"{component}_core.c and {component}_core.h are deleted and written"
+        " fresh from the manifest: every function body, #include, #define,"
+        " typedef, struct member, global, helper function and comment you"
+        " wrote in either file is lost. Only a body kept in the manifest's"
+        " impl/create_impl comes back."
+    )
+    module = C.component_module(cfg, component)
+    if module and C.collocated_object(cfg, module) == component:
+        text += (
+            f" The core is module '{module}''s too, so what it holds"
+            f" besides '{component}''s own code is carried over."
+        )
+    return text + " --force does not ask first."
 
 
 def rebuild_route(cfg: dict, component: str) -> str:
@@ -499,14 +545,35 @@ def run(
         print()
         if discard:
             print(
-                "This discards hand-written bodies (e.g. in _core.c). "
-                "git stash or commit first."
+                f"This discards hand-written text: "
+                f"{discard_loss(cfg, component)}"
+                + (
+                    " The binding fragments listed above are rebuilt"
+                    " whole, so a hand-written line in them is lost too."
+                    if module and not keep_bindings
+                    else ""
+                )
+                + " git stash or commit first."
             )
         else:
+            # gh-3026: what is kept, exactly. The bodies come back by name
+            # (gh-267); everything else in the two files is the fresh
+            # render's, but the collocated object's module code (gh-2843).
             print(
-                "Hand-written bodies in _core.c/_core.h are lifted and "
-                "spliced back in afterward (--discard skips this). "
-                "git stash or commit first regardless."
+                "Hand-written function bodies in _core.c/_core.h are lifted"
+                " and spliced back in afterward, each where the rebuilt"
+                " file defines the same function with the same signature"
+                " (--discard skips this). Everything else in those two"
+                " files is written fresh from the manifest: an #include,"
+                " #define, typedef, struct member, global, helper function"
+                " or comment you added there is not kept"
+                + (
+                    ", except the module's own code in a core shared with"
+                    " its module"
+                    if collocated
+                    else ""
+                )
+                + ". git stash or commit first."
             )
         if not _confirm(f"Regenerate '{component}'?", force):
             print("aborted.")

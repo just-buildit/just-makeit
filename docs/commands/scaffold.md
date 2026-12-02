@@ -333,12 +333,13 @@ regenerate path (delete + apply). The new fields reach the struct, the
 constructor, the getter/setter, the reset target, and the Python stub in one
 shot.
 
-Because the rebuild deletes and re-stubs the sacred `_core.c`, any
-hand-written `steps()`/lifecycle body is **discarded** unless it lives in the
-TOML `impl`/`create_impl` (which the rebuild re-asserts) — keep your algorithm
-there, or `git stash` first. `add` asks once, before it writes anything:
-declining leaves every file as it was and exits 1, and `--force` skips the
-question. The rows already in the manifest are kept as written, every key on
+Because the rebuild deletes and re-stubs the object's core, everything you
+wrote there is **discarded**: `<obj>_core.c` **and** `<obj>_core.h` are written fresh from the manifest: every function body, `#include`, `#define`, typedef, struct member, helper and comment you wrote in either file is lost, unless a body lives in the TOML
+`impl`/`create_impl` (which the rebuild re-asserts) — keep your algorithm
+there, or `git stash` first (gh-3026). `add` asks once, before it writes
+anything: declining leaves every file as it was and exits 1, and `--force`
+skips the question, which is the one warning. `jm remove state` rebuilds
+the same way. The rows already in the manifest are kept as written, every key on
 them (`doc`, `opaque`, `no_ctor`, ...); the new ones are appended.
 
 A module object's binding fragment (`<mod>_ext_<obj>.c`) is the exception:

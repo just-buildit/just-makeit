@@ -9,12 +9,12 @@ just-makeit add --object gain --state drive:double:1.0
 Adding state is **structural**. `add` writes the new `[[gain.state]]` entry to
 `just-makeit.toml`, then rebuilds the object from the manifest via the
 regenerate path (delete + apply) — the new field reaches the struct, the
-constructor, the getter/setter, and reset in one shot. The rebuild **discards
-hand-written `_core.c` bodies and the inline `step()` body in `_core.h`**,
-so keep your algorithm in the TOML `impl`/`create_impl` (the rebuild
-re-asserts it) or `git stash` first. `add` asks once, before it writes
-anything: declining leaves every file as it was and exits 1, and `--force`
-skips the question. The rows already in the manifest are kept as written,
+constructor, the getter/setter, and reset in one shot. The rebuild
+**discards everything you wrote in the object's core**: `<obj>_core.c` **and** `<obj>_core.h` are written fresh from the manifest: every function body, `#include`, `#define`, typedef, struct member, helper and comment you wrote in either file is lost, the
+inline `step()` body included (gh-3026). Keep your algorithm in the TOML
+`impl`/`create_impl` (the rebuild re-asserts it) or `git stash` first. `add`
+asks once, before it writes anything: declining leaves every file as it was
+and exits 1, and `--force` skips the question, which is the one warning. The rows already in the manifest are kept as written,
 every key on them; the new ones are appended. When the project has a single
 standalone object, `--object` may be omitted.
 

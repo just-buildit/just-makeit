@@ -134,9 +134,11 @@ ______________________________________________________________________
 A generated file that apply never overwrites once it exists — `<comp>_core.c`
 (your `steps()` and lifecycle bodies) and the generated tests. To intentionally
 rebuild a sacred file from the manifest, use `just-makeit regenerate <comp>`
-— by default it lifts hand-written bodies and splices them back into the
-fresh scaffold, so `git stash` first regardless (the splice is best-effort);
-pass `--discard` for a clean reset that drops them for good.
+— by default it splices your hand-written function bodies back in, each
+where the rebuilt file defines the same function with the same signature,
+and keeps nothing else you wrote in `_core.c`/`_core.h` (an `#include`,
+`#define`, helper or comment); `--discard` keeps nothing you wrote there.
+`git stash` first either way.
 
 ______________________________________________________________________
 

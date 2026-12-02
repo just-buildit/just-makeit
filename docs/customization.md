@@ -42,9 +42,10 @@ rebuilds the object from the manifest (see below). The two commands that rebuild
 `jm regenerate <obj>`, but they don't treat your hand-written bodies the same
 way: `jm regenerate` lifts create/destroy/reset/`step()`/getter/setter/method
 bodies out by function name before deleting the files and splices them back
-into the freshly generated ones (`--discard` skips this for a clean reset),
-while `jm add` always does a clean rebuild — the old body's signature predates
-the new field, so there's nothing safe to splice. Either way, `git stash`
+into the freshly generated ones where the signature is unchanged, keeping
+nothing else you wrote in those files (`--discard` keeps nothing),
+while `jm add` and `jm remove state` always do a clean rebuild: `<obj>_core.c` **and** `<obj>_core.h` are written fresh from the manifest: every function body, `#include`, `#define`, typedef, struct member, helper and comment you wrote in either file is lost
+(gh-3026). Either way, `git stash`
 first, or keep your body in the TOML `impl`/`create_impl` so the rebuild
 re-asserts it (see
 [Declarative scaffolding](declarative-scaffolding.md#jm-regenerate-component-the-deliberate-refresh)).
@@ -214,11 +215,11 @@ Adding state is **structural**: `add` writes the new `[[fir.state]]`
 entry to `just-makeit.toml`, then rebuilds the object from the manifest (a
 delete-then-apply). The new field reaches the struct, constructor,
 getter/setter, reset, and Python stub in one shot. Unlike `jm regenerate`
-(which preserves hand-written bodies by default), `add` always discards the
-sacred `_core.c` — the old body's signature predates the new field, so there's
-nothing safe to splice back. Keep your algorithm in the TOML
-`impl`/`create_impl` (the rebuild re-asserts it) or `git stash` first. `add`
-prompts once before rebuilding; `--force` skips it.
+(which preserves hand-written bodies by default), `add` always discards
+what you wrote in the object's core: `<obj>_core.c` **and** `<obj>_core.h` are written fresh from the manifest: every function body, `#include`, `#define`, typedef, struct member, helper and comment you wrote in either file is lost (gh-3026). Keep your
+algorithm in the TOML `impl`/`create_impl` (the rebuild re-asserts it) or
+`git stash` first. `add` prompts once before rebuilding; `--force` skips it,
+and with it the one warning.
 
 Use this for any state variable that follows the standard lifecycle
 (constructor parameter, getter/setter, reset target). Fixed-length arrays are

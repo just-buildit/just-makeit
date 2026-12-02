@@ -168,9 +168,10 @@ user-facing walkthrough.
     function bodies by name using the same by-name extract/restore code
     `jm apply` already uses to keep hand-patched module `_ext.c` glue intact
     — one splicer, two call sites, instead of a second implementation to
-    keep in sync. `jm add` and `jm remove --state` opt out (`discard=True`)
-    because a state change makes the old body's signature stale before the
-    splice would even run.
+    keep in sync. `jm add` and `jm remove state` opt out (`discard=True`),
+    so they lose every body and everything else the author wrote in
+    `_core.c`/`_core.h`; their prompts say so through the one statement of
+    it, `_regenerate.discard_loss` (gh-3026).
 
 ______________________________________________________________________
 

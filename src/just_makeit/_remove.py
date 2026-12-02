@@ -1378,8 +1378,8 @@ def _remove_state(
 
     if not _confirm(
         f"Remove state field '{name}' from '{obj}'? This rebuilds '{obj}' "
-        "from the manifest and discards hand-written _core.c bodies "
-        "(git stash or keep them in impl/create_impl first).",
+        f"from the manifest. {_regenerate.discard_loss(cfg, obj)} "
+        "git stash or commit first.",
         force,
     ):
         print("Aborted.")

@@ -826,9 +826,11 @@ declaration and append a fresh stub.
 `jm regenerate <component>` is the deliberate-refresh half: it deletes
 every file the component owns and re-runs `jm apply`, rebuilding a clean
 scaffold from the manifest (the manifest itself is untouched, unlike
-`jm remove`). By default it lifts hand-written `_core.c` / `_core.h` bodies
-and splices them back into the fresh scaffold (best-effort); `--discard`
-drops them for a clean reset. `git stash` first either way. `--force` skips
+`jm remove`). By default it lifts hand-written `_core.c` / `_core.h`
+function bodies and splices each back where the fresh scaffold defines the
+same function with the same signature; nothing else you wrote in those
+files is kept, and `--discard` keeps nothing you wrote there. `git stash`
+first either way. `--force` skips
 the single confirmation. Works for both standalone and module objects.
 
 ______________________________________________________________________

@@ -2830,9 +2830,10 @@ your changes on the next command. The rules:
     `CMakeLists.txt`) and the public declarations in `_core.h` on the next
     command, but the sacred `_core.c` body is left as you wrote it. Run
     `jm regenerate <obj>` to rebuild that component from the manifest.
-    Hand-written bodies are lifted and spliced back by best-effort text
-    matching; `--discard` resets to the bare scaffold. Either way,
-    `git stash` first.
+    Hand-written function bodies are spliced back where the signature is
+    unchanged, and nothing else you wrote in `_core.c`/`_core.h` is kept;
+    `--discard` keeps nothing you wrote there. Either way, `git stash`
+    first.
 
 - **Don't rename the file** — `just-makeit` always looks for `just-makeit.toml`
     at the project root.

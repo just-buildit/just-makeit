@@ -160,12 +160,12 @@ keep.
 `jm property`) injects a declaration and appends a fresh stub for you to fill
 in. A signature change or a new state field is structural — rebuild from the
 manifest with `jm regenerate` (or `jm add` for state, which always does a
-discarding rebuild since the old body's signature is already stale). By
-default `jm regenerate` lifts hand-written `_core.c`/`_core.h` bodies before
-deleting the files and splices them back into the fresh scaffold — pass
-`--discard` for a clean reset instead. Either way the splice is best-effort
-text matching, not a guarantee, so stash first (or keep the algorithm in the
-TOML `impl`/`create_impl`, which the rebuild reasserts):
+discarding rebuild: `<obj>_core.c` **and** `<obj>_core.h` are written fresh from the manifest: every function body, `#include`, `#define`, typedef, struct member, helper and comment you wrote in either file is lost, gh-3026). By default `jm regenerate` lifts
+hand-written `_core.c`/`_core.h` function bodies before deleting the files
+and splices each back where the fresh scaffold defines the same function
+with the same signature; anything else you wrote in those files is not kept
+(gh-3019), and `--discard` restores nothing. So stash first (or keep the
+algorithm in the TOML `impl`/`create_impl`, which the rebuild reasserts):
 
 ```sh
 git stash
