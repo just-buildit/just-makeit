@@ -23,6 +23,7 @@ from . import _config as C
 from . import _render as T
 from . import _incpath as INC
 from . import _csym as CSYM
+from . import _links as LK
 
 
 def _patch_core_h(header: Path, comp: str) -> bool:
@@ -50,7 +51,9 @@ def _patch_core_h(header: Path, comp: str) -> bool:
 
 def run(root: Path) -> None:
     cfg_path = root / C.FILENAME
-    if not cfg_path.exists():
+    if not LK.exists(
+        cfg_path, LK.absent("whether a path run writes or reads is there")
+    ):
         print(
             f"error: no {C.FILENAME} found in {root}.\nRun 'just-makeit new' first.",
             file=sys.stderr,
@@ -74,7 +77,9 @@ def run(root: Path) -> None:
 
     inc = INC.header_root(root)
     perf_h = inc / "jm_perf.h"
-    if not perf_h.exists():
+    if not LK.exists(
+        perf_h, LK.absent("whether a path run writes or reads is there")
+    ):
         perf_h.parent.mkdir(parents=True, exist_ok=True)
         _textio.write_text(
             perf_h,
@@ -83,7 +88,9 @@ def run(root: Path) -> None:
         print(f"  create  {perf_h}")
 
     simd_h = inc / "jm_simd.h"
-    if not simd_h.exists():
+    if not LK.exists(
+        simd_h, LK.absent("whether a path run writes or reads is there")
+    ):
         _textio.write_text(simd_h, T.JM_SIMD_H)
         print(f"  create  {simd_h}")
 
@@ -95,7 +102,9 @@ def run(root: Path) -> None:
             print(f"  skip    {comp}  (module '{_hand}' is `no_generate`)")
             continue
         core_h = INC.core_h(root, comp, cfg)
-        if core_h.exists():
+        if LK.exists(
+            core_h, LK.absent("whether a path run writes or reads is there")
+        ):
             if _patch_core_h(core_h, comp):
                 print(f"  update  {core_h}")
             else:

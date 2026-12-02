@@ -492,6 +492,9 @@ def _probe(path: Path, call, why: Why, default):
     """
     try:
         return call(path)
+    except ValueError:
+        # An embedded NUL: `pathlib` answered "not there" for it too.
+        return default
     except OSError as error:
         if error.errno in _ABSENT_ERRNOS or isinstance(
             error, (FileNotFoundError, NotADirectoryError)

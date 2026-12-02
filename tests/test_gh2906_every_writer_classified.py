@@ -333,16 +333,23 @@ def _asks(fn: Fn, node: ast.AST, path: "str | None") -> bool:
 
 
 def _creates(fn: Fn, test: ast.AST, path: "str | None") -> bool:
-    """``if not <path>.exists()`` / ``.is_file()``: the write creates."""
-    return (
+    """``if not <path>.exists()`` / ``.is_file()``, or the same asked through
+    `_links` (``LK.exists(<path>, why)``, gh-3029): the write creates."""
+    if not (
         path is not None
         and isinstance(test, ast.UnaryOp)
         and isinstance(test.op, ast.Not)
         and isinstance(test.operand, ast.Call)
         and _name(test.operand) in ("exists", "is_file")
         and isinstance(test.operand.func, ast.Attribute)
-        and _src(fn, test.operand.func.value) == path
-    )
+    ):
+        return False
+    func = test.operand.func
+    if isinstance(func.value, ast.Name) and func.value.id == "LK":
+        return bool(test.operand.args) and (
+            _src(fn, test.operand.args[0]) == path
+        )
+    return _src(fn, func.value) == path
 
 
 def _exits(stmts: "list[ast.stmt]") -> bool:

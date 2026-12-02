@@ -21,6 +21,7 @@ from . import _config as C
 from . import _context as Ctx
 from . import _record
 from ._config import _truthy
+from . import _links as LK
 
 
 # Characters that make a bare shell word mean something other than itself.
@@ -1028,7 +1029,9 @@ def _render_cmd(cmd_parts: list[str], flag_lines: list[str]) -> str:
 
 def run(root: Path) -> None:
     cfg_path = root / C.FILENAME
-    if not cfg_path.exists():
+    if not LK.exists(
+        cfg_path, LK.absent("whether a path run writes or reads is there")
+    ):
         print(
             f"error: no {C.FILENAME} found in {root}.\nRun 'just-makeit new' first.",
             file=sys.stderr,

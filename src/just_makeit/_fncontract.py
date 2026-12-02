@@ -426,22 +426,31 @@ def sync(root: Path, cfg: dict, module: str) -> None:
     tests = root / "src" / pkg / module_dir / C.PY_TESTS_DIR
     fname = f"test_{leaf}_functions.py"
     path = tests / fname
-    owned = path.is_file() and R.is_owned_render(
-        path.read_text(encoding="utf-8"), fname
-    )
+    owned = LK.is_file(
+        path, LK.absent("whether a path sync writes or reads is there")
+    ) and R.is_owned_render(path.read_text(encoding="utf-8"), fname)
     # gh-2906: a file `status_allow` names is the author's however it is
     # marked, as `apply` keeps it -- neither rewritten nor deleted.
-    if path.is_file() and not C.may_write_module_file(cfg, module, root, path):
+    if LK.is_file(
+        path, LK.absent("whether a path sync writes or reads is there")
+    ) and not C.may_write_module_file(cfg, module, root, path):
         from ._object import kept
 
         kept(path)
         return
     if _qualifies(cfg, module):
-        if path.is_file() and not owned:
+        if (
+            LK.is_file(
+                path, LK.absent("whether a path sync writes or reads is there")
+            )
+            and not owned
+        ):
             return
         tests.mkdir(parents=True, exist_ok=True)
         init = tests / "__init__.py"
-        if not init.exists():
+        if not LK.exists(
+            init, LK.absent("whether a path sync writes or reads is there")
+        ):
             _textio.write_text(init, R.TESTS_INIT_PY)
         text = render(
             class_import_path(pkg, module_dir),

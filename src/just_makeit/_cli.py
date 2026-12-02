@@ -6,6 +6,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from . import _links as LK
 
 
 _USAGE = """\
@@ -1101,7 +1102,16 @@ def _refuse_while_files_wait(args: "list[str]") -> None:
 
     # Fails closed: a manifest the move computation cannot read raises
     # here, before the command, never lets it run unguarded.
-    waiting = [o for o, _n in INC.relocations(root) if (root / o).is_file()]
+    waiting = [
+        o
+        for o, _n in INC.relocations(root)
+        if LK.is_file(
+            root / o,
+            LK.check(
+                "whether a path _refuse_while_files_wait asks about is there"
+            ),
+        )
+    ]
     if waiting:
         raise Refusal(
             f"files are waiting to move ({len(waiting)}, first"
@@ -1125,7 +1135,14 @@ def _project_changed_by(args: "list[str]") -> "Path | None":
     if not args or COMMANDS.get(args[0]) != MUTATING:
         return None
     root = Path.cwd()
-    return root if (root / C.FILENAME).is_file() else None
+    return (
+        root
+        if LK.is_file(
+            root / C.FILENAME,
+            LK.check("whether a path _project_changed_by asks about is there"),
+        )
+        else None
+    )
 
 
 def _confinement(args: "list[str]") -> "Path | None":
@@ -1144,7 +1161,10 @@ def _confinement(args: "list[str]") -> "Path | None":
     if kind == CREATES:
         return None
     root = Path.cwd()
-    if kind == MUTATING or (root / C.FILENAME).is_file():
+    if kind == MUTATING or LK.is_file(
+        root / C.FILENAME,
+        LK.check("whether a path _confinement asks about is there"),
+    ):
         return root
     return None
 
@@ -2397,7 +2417,10 @@ def _main() -> None:
         from . import _pyfmt
 
         root = Path.cwd()
-        if (root / C.FILENAME).exists():
+        if LK.exists(
+            root / C.FILENAME,
+            LK.check("whether a path _main asks about is there"),
+        ):
             _cfg = C.load(root)
             _cfmt.format_project(root, _cfg)
             # gh-746: every command that regenerates the binding also

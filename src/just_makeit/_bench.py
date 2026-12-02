@@ -69,7 +69,10 @@ def _project_python(root: Path) -> str:
     """
     for rel in ("bin/python", "bin/python3", "Scripts/python.exe"):
         cand = root / ".venv" / rel
-        if cand.is_file():
+        if LK.is_file(
+            cand,
+            LK.check("whether a path _project_python asks about is there"),
+        ):
             return str(cand)
     return sys.executable
 
@@ -89,7 +92,10 @@ def _ensure_built(root: Path, build_dir: Path, python: str) -> None:
     `C.bench_timeout`.
     """
     cmake = _require("cmake")
-    if not (build_dir / "CMakeCache.txt").exists():
+    if not LK.exists(
+        build_dir / "CMakeCache.txt",
+        LK.check("whether a path _ensure_built asks about is there"),
+    ):
         cfg = [
             cmake,
             "-B",
@@ -176,12 +182,18 @@ def _find_bench_binary(build_dir: Path, comp: str) -> Path | None:
         build_dir / INC.src_dir(comp, build_dir) / f"{stem}.exe",
     ]
     for p in candidates:
-        if p.is_file():
+        if LK.is_file(
+            p,
+            LK.check("whether a path _find_bench_binary asks about is there"),
+        ):
             return p
     for p in LK.rglob(
         build_dir, stem, why=LK.needs("the benchmark binary the build made")
     ):
-        if p.is_file():
+        if LK.is_file(
+            p,
+            LK.check("whether a path _find_bench_binary asks about is there"),
+        ):
             return p
     return None
 
@@ -347,21 +359,36 @@ def _collect_c(
                 if timed_out is not None:
                     timed_out.append(f"bench_{comp}_core")
                 # A killed binary wrote nothing whole; never read a fragment.
-                if jf.exists():
+                if LK.exists(
+                    jf,
+                    LK.absent(
+                        "whether a path _collect_c writes or reads is there"
+                    ),
+                ):
                     jf.unlink()
                 continue
             data: dict = {}
             why: "str | None" = None
             if rc != 0:
                 why = _exit_status(rc)
-            elif not jf.exists():
+            elif not LK.exists(
+                jf,
+                LK.absent(
+                    "whether a path _collect_c writes or reads is there"
+                ),
+            ):
                 why = "exit 0, wrote no JSON"
             else:
                 try:
                     data = json.loads(jf.read_text(encoding="utf-8"))
                 except json.JSONDecodeError:
                     why = "exit 0, its JSON does not parse"
-            if jf.exists():
+            if LK.exists(
+                jf,
+                LK.absent(
+                    "whether a path _collect_c writes or reads is there"
+                ),
+            ):
                 jf.unlink()
             if why is not None:
                 quoted = stderr.rstrip("\n").splitlines()
@@ -747,7 +774,9 @@ def _run_one(
             )
             return None
         # No JSON, or an empty one => these targets collected no benchmark.
-        if not report.exists():
+        if not LK.exists(
+            report, LK.check("whether a path _run_one asks about is there")
+        ):
             return None
         try:
             return json.loads(report.read_text(encoding="utf-8"))
@@ -797,7 +826,9 @@ def _prev_snapshot(hdir: Path, tag: str, is_c: bool) -> dict | None:
     custom non-timestamp ``--tag`` the comparison degrades gracefully to
     "any earlier-sorting snapshot".
     """
-    if not hdir.is_dir():
+    if not LK.is_dir(
+        hdir, LK.check("whether a path _prev_snapshot asks about is there")
+    ):
         return None
     suffix = "-c.json" if is_c else ".json"
     cands: list[Path] = []
@@ -838,11 +869,22 @@ def _baseline_snapshot(
 ) -> "dict | None":
     """Load a baseline snapshot for `--check`: the named *tag* if given, else
     the most recent committed snapshot (latest by sortable timestamp name)."""
-    if not hdir.is_dir():
+    if not LK.is_dir(
+        hdir, LK.check("whether a path _baseline_snapshot asks about is there")
+    ):
         return None
     if tag is not None:
         p = _snapshot_path(hdir, tag, is_c)
-        candidates = [p] if p.is_file() else []
+        candidates = (
+            [p]
+            if LK.is_file(
+                p,
+                LK.check(
+                    "whether a path _baseline_snapshot asks about is there"
+                ),
+            )
+            else []
+        )
     else:
         suffix = "-c.json" if is_c else ".json"
         candidates = [

@@ -42,6 +42,7 @@ from ._init import (
     _make_component_ctx,
     standalone_extra_include,
 )
+from . import _links as LK
 
 
 def component_ctx(
@@ -433,18 +434,36 @@ def regenerate_standalone(
     from ._object import kept
 
     ext_c = INC.src_path(root, object_name, cfg) / f"{object_name}_ext.c"
-    if ext_c.exists() and not C.may_write_module_file(cfg, None, root, ext_c):
+    if LK.exists(
+        ext_c,
+        LK.absent(
+            "whether a path regenerate_standalone writes or reads is there"
+        ),
+    ) and not C.may_write_module_file(cfg, None, root, ext_c):
         kept(ext_c)
-    elif ext_c.exists():
+    elif LK.exists(
+        ext_c,
+        LK.absent(
+            "whether a path regenerate_standalone writes or reads is there"
+        ),
+    ):
         _textio.write_text(ext_c, R.render(R.COMPONENT_EXT_C, ctx))
         print(f"  update  {ext_c}")
 
     pyi_path = root / "src" / pkg / f"{object_name}.pyi"
-    if pyi_path.exists() and not C.may_write_module_file(
-        cfg, None, root, pyi_path
-    ):
+    if LK.exists(
+        pyi_path,
+        LK.absent(
+            "whether a path regenerate_standalone writes or reads is there"
+        ),
+    ) and not C.may_write_module_file(cfg, None, root, pyi_path):
         kept(pyi_path)
-    elif pyi_path.exists():
+    elif LK.exists(
+        pyi_path,
+        LK.absent(
+            "whether a path regenerate_standalone writes or reads is there"
+        ),
+    ):
         old_pyi = pyi_path.read_text(encoding="utf-8")
         new_pyi = R.render_component_pyi(ctx)
         # gh-428: preserve any manual_stub method's hand-written text across

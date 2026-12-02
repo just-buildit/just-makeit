@@ -51,6 +51,7 @@ from . import _retain
 from . import _render as R
 from ._context._destroy import PARK_FIELD
 from ._context._parse import INT_RANGE_GUARD_RE, REQUIRED_CAPSULE_RE
+from . import _links as LK
 
 # PyMethodDef / PyGetSetDef doc field is the 4th element (0-based index 3) in
 # both ``{name, meth, flags, DOC}`` and ``{name, get, set, DOC, closure}``.
@@ -4542,7 +4543,12 @@ def refresh_module_fragment_docs(
         for ctx in derived:
             comp = ctx.get("frag_id", ctx["component"])
             frag = ext_dir / INC.fragment_name(cname, comp)
-            if not frag.exists():
+            if not LK.exists(
+                frag,
+                LK.absent(
+                    "whether a path refresh_module_fragment_docs writes or reads is there"
+                ),
+            ):
                 continue
             existing = frag.read_text(encoding="utf-8")
             reference = R.render_module_ext_fragment(ctx)

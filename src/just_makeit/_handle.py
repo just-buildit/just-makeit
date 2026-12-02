@@ -61,6 +61,7 @@ from ._context._parse import (
     scalar_raw_locals,
 )
 from ._keys import is_set
+from . import _links as LK
 
 if TYPE_CHECKING:
     from ._docstring import DoxyBlock
@@ -3356,7 +3357,9 @@ def _backing_doc_blocks(
     if not header_rel or project_root is None:
         return {}
     hp = INC.resolve(Path(project_root), header_rel)
-    if not hp.exists():
+    if not LK.exists(
+        hp, LK.check("whether a path _backing_doc_blocks asks about is there")
+    ):
         return {}
     from ._docstring import extract_doc_blocks
 

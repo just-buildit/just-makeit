@@ -21,6 +21,7 @@ from pathlib import Path
 from . import _config as C
 from . import _regenerate
 from ._remove import _confirm
+from . import _links as LK
 
 #: What each `jm add` flag adds, in the words every message of this command
 #: uses for it -- the refusal, the banner and the prompt. ``--param`` is
@@ -63,7 +64,9 @@ def run(
     (:func:`what_is_added`); None reads as ``--state``.
     """
     cfg_path = root / C.FILENAME
-    if not cfg_path.exists():
+    if not LK.exists(
+        cfg_path, LK.check("whether a path run asks about is there")
+    ):
         print(
             f"error: no {C.FILENAME} found in {root}.\n"
             "Run 'just-makeit new' first.",

@@ -100,7 +100,9 @@ def manifest(owner: Owner) -> dict:
     here = LK.lexical(Path(owner))
     for d in (here, *here.parents):
         toml = d / "just-makeit.toml"
-        if toml.is_file():
+        if LK.is_file(
+            toml, LK.absent("whether a path manifest writes or reads is there")
+        ):
             break
     else:
         # No manifest above: not a project that has declared a schema, which
@@ -508,11 +510,23 @@ def src_dirs(root: Path, cfg: dict) -> "list[Path]":
     """
     base = src_root(root)
     found = (
-        {p for p in base.iterdir() if p.is_dir()} if base.is_dir() else set()
+        {
+            p
+            for p in base.iterdir()
+            if LK.is_dir(
+                p, LK.check("whether a path src_dirs asks about is there")
+            )
+        }
+        if LK.is_dir(
+            base, LK.check("whether a path src_dirs asks about is there")
+        )
+        else set()
     )
     for name in native_names(cfg):
         d = src_path(root, name, cfg)
-        if d.is_dir():
+        if LK.is_dir(
+            d, LK.check("whether a path src_dirs asks about is there")
+        ):
             found.add(d)
     return sorted(found)
 
@@ -522,7 +536,10 @@ def src_cmakelists(root: Path, cfg: dict) -> "list[Path]":
     return [
         d / "CMakeLists.txt"
         for d in src_dirs(root, cfg)
-        if (d / "CMakeLists.txt").is_file()
+        if LK.is_file(
+            d / "CMakeLists.txt",
+            LK.check("whether a path src_cmakelists asks about is there"),
+        )
     ]
 
 
@@ -916,14 +933,22 @@ def native_sources(root: Path, tree: str, owner: Owner) -> "list[Path]":
     looks for its own files -- and every depth when mirrored. Sorted.
     """
     base = Path(root) / tree
-    if not base.is_dir():
+    if not LK.is_dir(
+        base, LK.check("whether a path native_sources asks about is there")
+    ):
         return []
     found = (
         LK.rglob(base, "*.c", why=LK.check("the native sources by name"))
         if mirrors(owner)
         else LK.files(base, "*.c", why=LK.check("the native sources by name"))
     )
-    return sorted(p for p in found if p.is_file())
+    return sorted(
+        p
+        for p in found
+        if LK.is_file(
+            p, LK.check("whether a path native_sources asks about is there")
+        )
+    )
 
 
 def native_names(cfg: dict) -> "list[str]":
@@ -994,17 +1019,36 @@ def misplaced(root: Path, cfg: dict) -> "list[tuple[str, str, str]]":
             (
                 lambda o: src_rel(name, "CMakeLists.txt", o),
                 lambda p: (
-                    (p.parent / f"{name}_core.c").is_file()
-                    or (p.parent / f"{name}_ext.c").is_file()
+                    LK.is_file(
+                        p.parent / f"{name}_core.c",
+                        LK.check(
+                            "whether a path misplaced asks about is there"
+                        ),
+                    )
+                    or LK.is_file(
+                        p.parent / f"{name}_ext.c",
+                        LK.check(
+                            "whether a path misplaced asks about is there"
+                        ),
+                    )
                 ),
             ),
         ):
             now, then = place(cfg), place(was)
-            if (root / now).is_file() or (root / then).is_file():
+            if LK.is_file(
+                root / now,
+                LK.check("whether a path misplaced asks about is there"),
+            ) or LK.is_file(
+                root / then,
+                LK.check("whether a path misplaced asks about is there"),
+            ):
                 continue
             for other in variants:
                 found = place(other)
-                if found not in (now, then) and (root / found).is_file():
+                if found not in (now, then) and LK.is_file(
+                    root / found,
+                    LK.check("whether a path misplaced asks about is there"),
+                ):
                     out.append((name, found, now))
                     break
             else:
@@ -1019,7 +1063,12 @@ def misplaced(root: Path, cfg: dict) -> "list[tuple[str, str, str]]":
                     why=LK.check("where a component's header is"),
                 )
                 for p in sorted(p for p in found if p.parent.name == name):
-                    if p.is_file() and owns(p):
+                    if LK.is_file(
+                        p,
+                        LK.check(
+                            "whether a path misplaced asks about is there"
+                        ),
+                    ) and owns(p):
                         out.append((name, p.relative_to(root).as_posix(), now))
                         break
     return out
@@ -1031,7 +1080,10 @@ def _project_root(owner: Owner) -> "Path | None":
         return None
     here = Path(owner).resolve()
     for d in (here, *here.parents):
-        if (d / "just-makeit.toml").is_file():
+        if LK.is_file(
+            d / "just-makeit.toml",
+            LK.check("whether a path _project_root asks about is there"),
+        ):
             return d
     return None
 
@@ -1120,7 +1172,12 @@ def relocations_by_name(owner: Owner) -> "dict[str, list[tuple[str, str]]]":
             old_abs = None if root is None else path(root, old_dir, cfg)
             if (
                 old_abs is not None
-                and old_abs.is_dir()
+                and LK.is_dir(
+                    old_abs,
+                    LK.absent(
+                        "whether a path relocations_by_name writes or reads is there"
+                    ),
+                )
                 and not any(d.startswith(old_dir + "/") for d in new_dirs)
             ):
                 files |= {
@@ -1135,7 +1192,16 @@ def relocations_by_name(owner: Owner) -> "dict[str, list[tuple[str, str]]]":
                 add((rel(f"{old_dir}/{f}", cfg), rel(f"{new_dir}/{f}", cfg)))
         old, new = src_dir(name, was), src_dir(name, cfg)
         old_abs = Path(root) / old if root is not None else None
-        if old != new and old_abs is not None and old_abs.is_dir():
+        if (
+            old != new
+            and old_abs is not None
+            and LK.is_dir(
+                old_abs,
+                LK.absent(
+                    "whether a path relocations_by_name writes or reads is there"
+                ),
+            )
+        ):
             shared = any(d.startswith(old + "/") for d in new_src)
             for f in LK.files(
                 old_abs,
@@ -1159,7 +1225,9 @@ def _build_texts(
     return [
         p.read_text(encoding="utf-8")
         for p in dict.fromkeys(found)
-        if p.is_file()
+        if LK.is_file(
+            p, LK.check("whether a path _build_texts asks about is there")
+        )
     ]
 
 
@@ -1185,7 +1253,9 @@ def _headers_owned(root: Path, cfg: dict, d: str, name: str) -> bool:
         ):
             return True
     core = path(root, f"{d}/{NAMED_HEADERS['core'].format(name)}", cfg)
-    return not core.exists() or guarded(core, cfg, name)
+    return not LK.exists(
+        core, LK.check("whether a path _headers_owned asks about is there")
+    ) or guarded(core, cfg, name)
 
 
 def guarded(header: Path, cfg: dict, name: str) -> bool:
@@ -1194,7 +1264,9 @@ def guarded(header: Path, cfg: dict, name: str) -> bool:
     carries its own (gh-2459)."""
     from . import _csym
 
-    if not header.is_file():
+    if not LK.is_file(
+        header, LK.check("whether a path guarded asks about is there")
+    ):
         return False
     m = _csym._GUARD_LINE.search(
         header.read_text(encoding="utf-8", errors="replace")
@@ -1216,7 +1288,7 @@ def occupied(root: Path, cfg: dict, name: str) -> "list[str]":
 
     out: "list[str]" = []
     d = src_path(root, name, cfg)
-    if d.is_dir():
+    if LK.is_dir(d, LK.check("whether a path occupied asks about is there")):
         # The hooks jm includes by name and never writes may be staged
         # before the component exists: they are jm's contract, not files
         # it would write over.
@@ -1234,7 +1306,9 @@ def occupied(root: Path, cfg: dict, name: str) -> "list[str]":
     # is; one jm would write is not.
     for kind in NAMED_HEADERS:
         h = path(root, named_header(kind, name, cfg), cfg)
-        if h.is_file():
+        if LK.is_file(
+            h, LK.check("whether a path occupied asks about is there")
+        ):
             out.append(h.relative_to(root).as_posix())
     return out
 

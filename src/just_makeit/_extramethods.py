@@ -37,6 +37,7 @@ from pathlib import Path
 from . import _incpath as INC
 from ._docstring import authored_c_doc, authored_doc_lines, authored_docstring
 from ._keys import truthy
+from . import _links as LK
 
 #: The calling convention a row gets when it declares none -- the common
 #: shape of a hand-written accessor, and the composer's default since gh-1190.
@@ -403,7 +404,10 @@ def manifest_errors(root: Path, cfg: dict) -> "list[str]":
         header = INC.core_h(root, comp, cfg)
         core_fns = set(
             _header_functions(header.read_text(encoding="utf-8"))
-            if header.is_file()
+            if LK.is_file(
+                header,
+                LK.check("whether a path manifest_errors asks about is there"),
+            )
             else ()
         )
         seen: set[str] = set()

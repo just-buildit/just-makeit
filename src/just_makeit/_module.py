@@ -28,6 +28,7 @@ from . import _csym as CSYM
 from ._report import Refusal
 from ._init import _to_title, _write
 from ._object import _regenerate_module
+from . import _links as LK
 
 
 def run(
@@ -65,7 +66,9 @@ def run(
         raise Refusal(f"--package {why}")
 
     cfg_path = root / C.FILENAME
-    if not cfg_path.exists():
+    if not LK.exists(
+        cfg_path, LK.absent("whether a path run writes or reads is there")
+    ):
         print(
             f"error: no {C.FILENAME} found in {root}.\nRun 'just-makeit new' first.",
             file=sys.stderr,
@@ -105,7 +108,9 @@ def run(
     # or functions are added — users may want to write their own C tests).
     for subdir in INC.HARNESS:
         d = root / subdir
-        if not d.exists():
+        if not LK.exists(
+            d, LK.absent("whether a path run writes or reads is there")
+        ):
             d.mkdir(parents=True, exist_ok=True)
 
     # Config

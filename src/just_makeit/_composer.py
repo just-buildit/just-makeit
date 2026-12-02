@@ -78,6 +78,7 @@ from ._docstring import (
 )
 from ._pyfmt import reflow_pyi
 from ._keys import is_set, truthy
+from . import _links as LK
 
 # ── C type / format helpers ──────────────────────────────────────────────────
 
@@ -7120,7 +7121,10 @@ def render_ext(cfg: dict, module: str, root: "Path | None" = None) -> str:
         if extra_methods(cfg, module)
         or (
             root is not None
-            and (INC.src_path(root, mp.cname, cfg) / _extra_c).exists()
+            and LK.exists(
+                INC.src_path(root, mp.cname, cfg) / _extra_c,
+                LK.check("whether a path render_ext asks about is there"),
+            )
         )
         else ""
     )

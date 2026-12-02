@@ -72,6 +72,7 @@ from . import _config as C
 from . import _incpath as INC
 from . import _textio
 from ._new import smoke_test_rel
+from . import _links as LK
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -408,7 +409,9 @@ def _copies(root: Path, cfg: dict) -> "list[_Copy]":
     out: "list[_Copy]" = []
     for slot in _slots(cfg):
         path = root / slot.rel
-        if not path.is_file():
+        if not LK.is_file(
+            path, LK.check("whether a path _copies asks about is there")
+        ):
             continue
         try:
             text = path.read_text(encoding="utf-8")

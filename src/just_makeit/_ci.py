@@ -30,6 +30,7 @@ from . import _config as C
 from . import _pins
 from . import _pythons
 from . import _render as R
+from . import _links as LK
 
 # provider -> (render-template attribute on _render, output path)
 _PROVIDERS: dict[str, tuple[str, str]] = {
@@ -48,7 +49,9 @@ def run(root: Path, provider: str = "github", force: bool = False) -> None:
         sys.exit(1)
 
     cfg_path = root / C.FILENAME
-    if not cfg_path.exists():
+    if not LK.exists(
+        cfg_path, LK.absent("whether a path run writes or reads is there")
+    ):
         print(
             f"error: no {C.FILENAME} found in {root}.\n"
             "Run 'just-makeit new' first.",
@@ -62,12 +65,19 @@ def run(root: Path, provider: str = "github", force: bool = False) -> None:
 
     # gh-2906: a workflow `status_allow` names is the author's, --force
     # or not.
-    if dest.exists() and not C.may_write_module_file(cfg, None, root, dest):
+    if LK.exists(
+        dest, LK.absent("whether a path run writes or reads is there")
+    ) and not C.may_write_module_file(cfg, None, root, dest):
         from ._object import kept
 
         kept(dest)
         return
-    if dest.exists() and not force:
+    if (
+        LK.exists(
+            dest, LK.absent("whether a path run writes or reads is there")
+        )
+        and not force
+    ):
         print(
             f"just-makeit: {rel} already exists — leaving it untouched.\n"
             "Pass --force to overwrite it from the template."
@@ -89,7 +99,13 @@ def run(root: Path, provider: str = "github", force: bool = False) -> None:
     content = R.render(getattr(R, tmpl_attr), ctx)
 
     dest.parent.mkdir(parents=True, exist_ok=True)
-    verb = "overwrite" if dest.exists() else "create"
+    verb = (
+        "overwrite"
+        if LK.exists(
+            dest, LK.absent("whether a path run writes or reads is there")
+        )
+        else "create"
+    )
     _textio.write_text(dest, content)
     print(f"  {verb}  {dest}")
     if pythons.fallback:

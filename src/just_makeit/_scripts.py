@@ -46,7 +46,13 @@ def _venv_named(argv: "list[str]") -> "str | None":
 
 def _holds(*names: str) -> bool:
     """Whether the working directory holds one of the files *names*."""
-    return any((Path.cwd() / n).is_file() for n in names)
+    return any(
+        LK.is_file(
+            Path.cwd() / n,
+            LK.check("whether a path _holds asks about is there"),
+        )
+        for n in names
+    )
 
 
 def install_deps() -> None:

@@ -387,12 +387,20 @@ def _renames(root: Path) -> "list[tuple[str, str]]":
 
     pkg = ""
     out: "list[tuple[str, str]]" = []
-    if (root / C.FILENAME).is_file():
+    if LK.is_file(
+        root / C.FILENAME,
+        LK.absent("whether a path _renames writes or reads is there"),
+    ):
         out += INC.relocations(root)
     for old, new in RENAMED:
         if "{" in old + new:
             if not pkg:
-                if not (root / C.FILENAME).is_file():
+                if not LK.is_file(
+                    root / C.FILENAME,
+                    LK.absent(
+                        "whether a path _renames writes or reads is there"
+                    ),
+                ):
                     continue
                 pkg = C.project_name(C.load(root))
             names = {"pkg": pkg, "pkg_hyphen": pkg.replace("_", "-")}
@@ -415,7 +423,12 @@ def superseded(root: Path) -> "list[tuple[str, str]]":
     [('jb.toml', 'bootstrap.toml')]
     """
     return [
-        (old, new) for old, new in _renames(root) if (root / old).is_file()
+        (old, new)
+        for old, new in _renames(root)
+        if LK.is_file(
+            root / old,
+            LK.check("whether a path superseded asks about is there"),
+        )
     ]
 
 
@@ -429,7 +442,10 @@ def relocating(root: Path) -> "list[tuple[str, str]]":
     """
     from . import _config as C
 
-    if not (root / C.FILENAME).is_file():
+    if not LK.is_file(
+        root / C.FILENAME,
+        LK.check("whether a path relocating asks about is there"),
+    ):
         return []
     moves = set(INC.relocations(root))
     return [pair for pair in superseded(root) if pair in moves]
@@ -604,7 +620,10 @@ def is_versioned(
         # caller who named a project root (`load_manifest` refuses it the
         # same way). `outdated`'s root is `status`'s, which has already
         # refused a root with no manifest.
-        if not (root / C.FILENAME).is_file():
+        if not LK.is_file(
+            root / C.FILENAME,
+            LK.check("whether a path is_versioned asks about is there"),
+        ):
             raise FileNotFoundError(f"no {C.FILENAME} in {root}")
     rule = classify(path, root)
     return rule is not None and rule.versioned
@@ -642,7 +661,9 @@ def outdated(root: Path, replay_root: Path) -> list[str]:
             why=LK.check("the create-only files that are behind"),
         )
     ):
-        if not src.is_file():
+        if not LK.is_file(
+            src, LK.check("whether a path outdated asks about is there")
+        ):
             continue
         rel = src.relative_to(replay_root)
         if _apply.is_skipped(rel):
@@ -654,7 +675,9 @@ def outdated(root: Path, replay_root: Path) -> list[str]:
         # A file absent from the real tree is MISSING, which `apply` fixes and
         # `status` already reports. Outdated is only about a file that is
         # there and behind.
-        if not dst.is_file():
+        if not LK.is_file(
+            dst, LK.check("whether a path outdated asks about is there")
+        ):
             continue
         # gh-1641: modulo line endings. A CRLF checkout of a current file is
         # not behind, and "adopt today's render" is the wrong advice for it.
@@ -700,7 +723,9 @@ def missing_anchors(root: Path, replay_root: Path) -> list[tuple[str, str]]:
             why=LK.check("the anchors a create-only file lacks"),
         )
     ):
-        if not src.is_file():
+        if not LK.is_file(
+            src, LK.check("whether a path missing_anchors asks about is there")
+        ):
             continue
         rel = src.relative_to(replay_root)
         if _apply.is_skipped(rel):
@@ -712,7 +737,9 @@ def missing_anchors(root: Path, replay_root: Path) -> list[tuple[str, str]]:
         dst = root / rel
         # Absent altogether is MISSING, which `apply` fixes and `status`
         # already reports; there is no anchor question to ask about it.
-        if not dst.is_file():
+        if not LK.is_file(
+            dst, LK.check("whether a path missing_anchors asks about is there")
+        ):
             continue
         rendered = src.read_text(encoding="utf-8")
         real = dst.read_text(encoding="utf-8")

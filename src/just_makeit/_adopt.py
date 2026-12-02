@@ -204,7 +204,9 @@ def survey(root: Path, cfg: dict, *, only_mod: str | None = None) -> list:
             frag = ext_dir / INC.fragment_name(
                 C.module_paths(mod).cname, frag_id
             )
-            if not frag.exists():
+            if not LK.exists(
+                frag, LK.check("whether a path survey asks about is there")
+            ):
                 continue
             rel = frag.relative_to(root).as_posix()
             existing = frag.read_text(encoding="utf-8")
@@ -471,9 +473,9 @@ def stale_tokens(root: Path, cfg: dict) -> list:
                 continue
             name = INC.fragment_name(cname, fid)
             f = INC.src_path(root, cname, cfg) / name
-            if f.is_file() and R.is_owned_render(
-                f.read_text(encoding="utf-8"), name
-            ):
+            if LK.is_file(
+                f, LK.check("whether a path stale_tokens asks about is there")
+            ) and R.is_owned_render(f.read_text(encoding="utf-8"), name):
                 out.append(f.relative_to(root).as_posix())
     return out
 
@@ -565,7 +567,12 @@ def packaging_survey(
         for src in sorted(replay_root.glob(pattern)):
             rel = src.relative_to(replay_root).as_posix()
             dst = root / rel
-            if not dst.is_file():
+            if not LK.is_file(
+                dst,
+                LK.check(
+                    "whether a path packaging_survey asks about is there"
+                ),
+            ):
                 continue
             disk = dst.read_text(encoding="utf-8")
             render = src.read_text(encoding="utf-8")
@@ -642,7 +649,20 @@ def root_install_verdict(
     from . import _rootcmake
 
     real, temp = root / "CMakeLists.txt", replay_root / "CMakeLists.txt"
-    if not (real.is_file() and temp.is_file()):
+    if not (
+        LK.is_file(
+            real,
+            LK.check(
+                "whether a path root_install_verdict asks about is there"
+            ),
+        )
+        and LK.is_file(
+            temp,
+            LK.check(
+                "whether a path root_install_verdict asks about is there"
+            ),
+        )
+    ):
         return None
     disk = real.read_text(encoding="utf-8")
     if _rootcmake.install_block(disk) is not None:

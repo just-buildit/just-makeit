@@ -52,6 +52,7 @@ from pathlib import Path
 
 from . import _config as C
 from . import _incpath as INC
+from . import _links as LK
 
 #: ``name(`` -- a call or a declarator.
 _CALL_RE = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
@@ -227,7 +228,12 @@ def constructed_here(root: Path, cfg: dict, comp: str) -> "list[Path]":
         views = C.views(cfg, parent)
         frags = binding_sources(root, cfg, parent)[1:]
         for v, p in zip(views, frags):
-            if C.view_create_core(cfg, parent, v) == comp and p.exists():
+            if C.view_create_core(cfg, parent, v) == comp and LK.exists(
+                p,
+                LK.check(
+                    "whether a path constructed_here asks about is there"
+                ),
+            ):
                 out.append(p)
     return out
 
@@ -309,13 +315,17 @@ def write(
     srcs = [
         p
         for p in binding_sources(binding_root or root, cfg, comp)
-        if p.exists()
+        if LK.exists(
+            p, LK.absent("whether a path write writes or reads is there")
+        )
     ]
     if srcs:
         srcs += [
             p
             for p in hook_sources(binding_root or root, cfg, comp)
-            if p.exists()
+            if LK.exists(
+                p, LK.absent("whether a path write writes or reads is there")
+            )
         ]
     # gh-2681: and the fragment of every view whose constructor this core
     # owns (`create_core`), which calls it. Read only: those files are the
@@ -329,12 +339,20 @@ def write(
             "".join(p.read_text(encoding="utf-8") for p in srcs),
             header.read_text(encoding="utf-8"),
         )
-        if header.exists() and srcs
+        if LK.exists(
+            header, LK.absent("whether a path write writes or reads is there")
+        )
+        and srcs
         else []
     )
     text = render_symbols_c(comp, names, cfg)
     out = symbols_file(root, comp, cfg)
-    if out.exists() and out.read_text(encoding="utf-8") == text:
+    if (
+        LK.exists(
+            out, LK.absent("whether a path write writes or reads is there")
+        )
+        and out.read_text(encoding="utf-8") == text
+    ):
         return False
     out.parent.mkdir(parents=True, exist_ok=True)
     _textio.write_text(out, text)

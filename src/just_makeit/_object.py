@@ -173,7 +173,12 @@ def _resolve_quoted_include(
         # gh-2947: contained by name, so a header the project links from
         # elsewhere is still its own.
         path = lexical(base / rel)
-        if path.is_relative_to(root) and path.is_file():
+        if path.is_relative_to(root) and LK.is_file(
+            path,
+            LK.check(
+                "whether a path _resolve_quoted_include asks about is there"
+            ),
+        ):
             return path
     return None
 
@@ -311,7 +316,9 @@ def _load_doc_blocks(
     # Includes inside the header resolve from the -I directory.
     inc_root = INC.inc_dir(doc_root)
     header = INC.core_h(doc_root, obj, tree)
-    if not header.exists():
+    if not LK.exists(
+        header, LK.check("whether a path _load_doc_blocks asks about is there")
+    ):
         # gh-1951: a manifest `doc` needs no header to be carried.
         known = cfg if cfg is not None else INC.manifest(tree)
         return builtin_member_docs(known, obj, {})
@@ -408,7 +415,10 @@ def _load_doc_blocks(
         if _home == obj:
             continue
         _hh = INC.core_h(doc_root, _home, tree)
-        if not _hh.exists():
+        if not LK.exists(
+            _hh,
+            LK.check("whether a path _load_doc_blocks asks about is there"),
+        ):
             continue
         _vraw = extract_doc_blocks(_hh.read_text(encoding="utf-8"))
         _vblock = _vraw.get(_v["create_fn"])
@@ -569,7 +579,10 @@ def _load_module_doc_blocks(root: Path, module: str) -> dict:
     # worse, forever.
     cname = C.module_paths(module).cname
     header = INC.core_h(doc_root, cname)
-    if not header.exists():
+    if not LK.exists(
+        header,
+        LK.check("whether a path _load_module_doc_blocks asks about is there"),
+    ):
         return {}
     text = header.read_text(encoding="utf-8")
     raw = extract_doc_blocks(text)
@@ -821,7 +834,12 @@ def _copy_external_cmake_blocks(
     conditional include/link paths automatically.
     """
     src_dir = INC.src_root(root)
-    if not src_dir.exists():
+    if not LK.exists(
+        src_dir,
+        LK.absent(
+            "whether a path _copy_external_cmake_blocks writes or reads is there"
+        ),
+    ):
         return
 
     # gh-2459: every component's directory, the nested layout's deeper ones
@@ -1958,7 +1976,9 @@ def orphan_fragments(root: Path, cfg: dict) -> "list[str]":
     for mod in C.modules(cfg):
         cname = C.module_paths(mod).cname
         d = INC.src_path(root, cname, cfg)
-        if not d.is_dir():
+        if not LK.is_dir(
+            d, LK.check("whether a path orphan_fragments asks about is there")
+        ):
             continue
         owned = {
             INC.fragment_name(cname, fid)
@@ -1969,7 +1989,12 @@ def orphan_fragments(root: Path, cfg: dict) -> "list[str]":
             for p in LK.files(
                 d, "*.c", why=LK.check("the fragments no binding owns")
             )
-            if p.is_file()
+            if LK.is_file(
+                p,
+                LK.check(
+                    "whether a path orphan_fragments asks about is there"
+                ),
+            )
         }
         for f in LK.files(
             d,
@@ -2020,7 +2045,12 @@ def refuse_stale_fragment(
         if o != creating
     }
     if (
-        frag.is_file()
+        LK.is_file(
+            frag,
+            LK.check(
+                "whether a path refuse_stale_fragment asks about is there"
+            ),
+        )
         and frag.name not in owned
         and not frag.name.endswith(HOOK_SUFFIXES)
     ):
@@ -2835,12 +2865,22 @@ def _write_module_test_and_bench(
         # at the tree's root in the mirrored layout (gh-2423), where the
         # target's include path finds it instead.
         harness = root / INC.harness_rel(INC.NATIVE_FILES[kind][0])
-        if not harness.exists():
+        if not LK.exists(
+            harness,
+            LK.absent(
+                "whether a path _write_module_test_and_bench writes or reads is there"
+            ),
+        ):
             harness.parent.mkdir(parents=True, exist_ok=True)
             # Rendered: jm_test.h spells its includes by the layout.
             _write(harness, R.render(shared_tmpl, ctx))
         dest = INC.native_path(root, kind, cname)
-        if dest.exists():
+        if LK.exists(
+            dest,
+            LK.absent(
+                "whether a path _write_module_test_and_bench writes or reads is there"
+            ),
+        ):
             continue
         dest.parent.mkdir(parents=True, exist_ok=True)
         _write(dest, R.render(tmpl, ctx))
@@ -2871,10 +2911,16 @@ def _module_extra_files(
     found: set[str] = set()
     for ctx in comp_ctxs:
         comp = ctx.get("frag_id", ctx["component"])
-        if (ext_dir / f"{cname}_ext_{comp}_extra.c").exists():
+        if LK.exists(
+            ext_dir / f"{cname}_ext_{comp}_extra.c",
+            LK.check("whether a path _module_extra_files asks about is there"),
+        ):
             found.add(f"{cname}_ext_{comp}_extra.c")
     for name in (f"{cname}_ext_extra.c", f"{cname}_ext_prologue.c"):
-        if (ext_dir / name).exists():
+        if LK.exists(
+            ext_dir / name,
+            LK.check("whether a path _module_extra_files asks about is there"),
+        ):
             found.add(name)
     return found
 
@@ -3709,7 +3755,15 @@ def _regenerate_module_now(
     # Load migration source once: existing monolith bodies (used as fallback
     # when a fragment file does not yet exist).
     monolith_bodies: dict[str, str] = {}
-    if ext_c_path.exists() and comp_ctxs:
+    if (
+        LK.exists(
+            ext_c_path,
+            LK.absent(
+                "whether a path _regenerate_module_now writes or reads is there"
+            ),
+        )
+        and comp_ctxs
+    ):
         raw = ext_c_path.read_text(encoding="utf-8")
         # Only treat the file as a migration source when it is a monolith
         # (i.e. it does not yet contain #include lines for fragments).
@@ -3750,7 +3804,12 @@ def _regenerate_module_now(
         # during migration (only matching function names will be spliced in).
         existing_frag = (
             frag_path.read_text(encoding="utf-8")
-            if frag_path.exists()
+            if LK.exists(
+                frag_path,
+                LK.absent(
+                    "whether a path _regenerate_module_now writes or reads is there"
+                ),
+            )
             else None
         )
         if existing_frag is not None:
@@ -3863,7 +3922,18 @@ def _regenerate_module_now(
             frag = _docsync.transplant_hand_written(
                 existing_frag, frag, drop_members
             )
-        _put(frag_path, frag, "update" if frag_path.exists() else "create")
+        _put(
+            frag_path,
+            frag,
+            "update"
+            if LK.exists(
+                frag_path,
+                LK.absent(
+                    "whether a path _regenerate_module_now writes or reads is there"
+                ),
+            )
+            else "create",
+        )
 
     extra_files = _module_extra_files(root, cname, comp_ctxs, cfg)
 
@@ -4116,7 +4186,12 @@ def _regenerate_module_now(
             # _methods.c (migration) plus every module-level function .c.
             extra_srcs = []
             methods_c = INC.src_path(root, obj, cfg) / f"{obj}_methods.c"
-            if methods_c.exists():
+            if LK.exists(
+                methods_c,
+                LK.absent(
+                    "whether a path _regenerate_module_now writes or reads is there"
+                ),
+            ):
                 extra_srcs.append(f"{obj}_methods.c")
             extra_srcs.extend(fn_srcs)
             if extra_srcs:
@@ -4268,7 +4343,12 @@ def _regenerate_module_now(
     ensure_parent_packages(root, pkg, mp, out_pkg)
     pkg_module_dir = root / "src" / pkg / out_pkg
     init_path = pkg_module_dir / "__init__.py"
-    existed = init_path.exists()
+    existed = LK.exists(
+        init_path,
+        LK.absent(
+            "whether a path _regenerate_module_now writes or reads is there"
+        ),
+    )
     # Fresh scaffold: the template with no exports, which the merge below
     # fills -- the one path for a module with members and one without
     # (gh-2070). With none, the merge writes no import line, since an empty
@@ -4312,7 +4392,16 @@ def _regenerate_module_now(
 
     # Type stubs — regenerated in full every time the module changes.
     pyi_path = pkg_module_dir / f"{mp.leaf}.pyi"
-    old_pyi = pyi_path.read_text(encoding="utf-8") if pyi_path.exists() else ""
+    old_pyi = (
+        pyi_path.read_text(encoding="utf-8")
+        if LK.exists(
+            pyi_path,
+            LK.absent(
+                "whether a path _regenerate_module_now writes or reads is there"
+            ),
+        )
+        else ""
+    )
     new_pyi = S.make_module_pyi(cfg, module, root)
     # gh-428: preserve any manual_stub method's hand-written text across
     # the otherwise-blind regen above.
@@ -4678,7 +4767,10 @@ def carry_module_core(
     fns = _module_fn_names(cfg, module)
     changed = False
     for path, old, header in ((core_h, old_h, True), (core_c, old_c, False)):
-        if old is not None and path.exists():
+        if old is not None and LK.exists(
+            path,
+            LK.check("whether a path carry_module_core asks about is there"),
+        ):
             before = path.read_text(encoding="utf-8")
             _carry(path, old, owned, fns, header=header)
             changed |= path.read_text(encoding="utf-8") != before
@@ -4858,7 +4950,12 @@ def run(
         raise _report.Refusal.of(_dupes)
     if before and (
         why := C.before_why_not(
-            C.load(root) if (root / C.FILENAME).exists() else {},
+            C.load(root)
+            if LK.exists(
+                root / C.FILENAME,
+                LK.absent("whether a path run writes or reads is there"),
+            )
+            else {},
             module,
             before,
         )
@@ -4923,7 +5020,9 @@ def run(
             raise _report.Refusal(_element_why)
 
     cfg_path = root / C.FILENAME
-    if not cfg_path.exists():
+    if not LK.exists(
+        cfg_path, LK.absent("whether a path run writes or reads is there")
+    ):
         print(
             f"error: no {C.FILENAME} found in {root}.\nRun 'just-makeit new' first.",
             file=sys.stderr,
@@ -5309,10 +5408,14 @@ def run(
         if not C.is_perf(cfg):
             cfg.setdefault("project", {})["perf"] = "true"
         perf_h = INC.path(root, "jm_perf.h")
-        if not perf_h.exists():
+        if not LK.exists(
+            perf_h, LK.absent("whether a path run writes or reads is there")
+        ):
             _write(perf_h, r(R.JM_PERF_H), "create")
         simd_h = INC.path(root, "jm_simd.h")
-        if not simd_h.exists():
+        if not LK.exists(
+            simd_h, LK.absent("whether a path run writes or reads is there")
+        ):
             _write(simd_h, R.JM_SIMD_H, "create")
 
     # C library files (OBJECT lib only — no standalone Python module).
@@ -5338,13 +5441,22 @@ def run(
     collocated = comp == C.collocated_object(layout_owner, module)
     old_core_h = (
         core_h_path.read_text(encoding="utf-8")
-        if collocated and core_h_path.exists()
+        if collocated
+        and LK.exists(
+            core_h_path,
+            LK.absent("whether a path run writes or reads is there"),
+        )
         else None
     )
     _write(
         core_h_path,
         r(R.COMPONENT_CORE_H),
-        "update" if core_h_path.exists() else "create",
+        "update"
+        if LK.exists(
+            core_h_path,
+            LK.absent("whether a path run writes or reads is there"),
+        )
+        else "create",
     )
     if old_core_h is not None:
         _carry(
@@ -5369,7 +5481,10 @@ def run(
     # object ended up with an INTERFACE library AND a source file.
     if not header_only:
         core_c_path = INC.src_path(root, comp, layout_owner) / f"{comp}_core.c"
-        if collocated and core_c_path.exists():
+        if collocated and LK.exists(
+            core_c_path,
+            LK.absent("whether a path run writes or reads is there"),
+        ):
             _keep_module_core_c(
                 core_c_path,
                 r(R.COMPONENT_CORE_C),
@@ -5379,7 +5494,12 @@ def run(
             _write(
                 core_c_path,
                 r(R.COMPONENT_CORE_C),
-                "update" if core_c_path.exists() else "create",
+                "update"
+                if LK.exists(
+                    core_c_path,
+                    LK.absent("whether a path run writes or reads is there"),
+                )
+                else "create",
             )
     # gh-2114: the collocated object's CMakeLists IS the module's own file,
     # which `_regenerate_module` below renders whole -- this object's core
@@ -5408,7 +5528,9 @@ def run(
     # jm_bench.h beside the benchmarks. Create-only -- `apply` never rewrites
     # it, so a project may extend it.
     jm_test_h = root / INC.harness_rel(INC.TESTS_DIR)
-    if not jm_test_h.exists():
+    if not LK.exists(
+        jm_test_h, LK.absent("whether a path run writes or reads is there")
+    ):
         # Rendered: its #include of clib_common.h is spelled by the layout.
         _write(jm_test_h, r(R.JM_TEST_H))
 
@@ -5417,7 +5539,9 @@ def run(
         r(R.NO_STEP_BENCH_C if no_step else R.COMPONENT_BENCH_C),
     )
     jm_bench_h = root / INC.harness_rel(INC.BENCH_DIR)
-    if not jm_bench_h.exists():
+    if not LK.exists(
+        jm_bench_h, LK.absent("whether a path run writes or reads is there")
+    ):
         _write(jm_bench_h, R.JM_BENCH_H)
 
     # Python tests and benchmarks for this module object — under the nested
@@ -5450,7 +5574,9 @@ def run(
         return R.render_scaffold_py(tmpl, _py_ctx)
 
     tests_init = pkg_mod_dir / C.PY_TESTS_DIR / "__init__.py"
-    if not tests_init.exists():
+    if not LK.exists(
+        tests_init, LK.absent("whether a path run writes or reads is there")
+    ):
         _write(tests_init, R.TESTS_INIT_PY)
     test_py_tmpl = (
         R.MODULE_PYTEST_TEST_PURE if C.is_pytest(cfg) else R.MODULE_PYTEST_TEST
@@ -5466,7 +5592,10 @@ def run(
         R.owned_scaffold(r_py(test_py_tmpl), f"test_{comp}.py"),
     )
     benchmarks_init = pkg_mod_dir / C.PY_BENCH_DIR / "__init__.py"
-    if not benchmarks_init.exists():
+    if not LK.exists(
+        benchmarks_init,
+        LK.absent("whether a path run writes or reads is there"),
+    ):
         _write(benchmarks_init, "")
     # gh-1528: born owned, as the standalone benchmark is (`_init`).
     # gh-2316: and declined the same way.

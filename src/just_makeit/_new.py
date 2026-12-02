@@ -25,6 +25,7 @@ from . import _testrun
 from ._docstring import docstring_literal
 from . import _pythons
 from . import _undo
+from . import _links as LK
 
 
 #: The one way a generated Makefile installs a package into ``$(PYTHON)``
@@ -131,7 +132,10 @@ def _smoke_test_text(root: Path, project: str, render) -> str:
 
     init = _real_root(root) / "src" / project / "__init__.py"
     binding = None
-    if init.is_file():
+    if LK.is_file(
+        init,
+        LK.absent("whether a path _smoke_test_text writes or reads is there"),
+    ):
         binding = _projversion.version_binding(
             init.read_text(encoding="utf-8")
         )
@@ -372,7 +376,12 @@ def is_other_backend_makefile(
     compares every other generated file (gh-1641).
     """
     path = root / "Makefile"
-    if not path.is_file():
+    if not LK.is_file(
+        path,
+        LK.absent(
+            "whether a path is_other_backend_makefile writes or reads is there"
+        ),
+    ):
         return False
     real = path.read_text(encoding="utf-8").replace("\r\n", "\n")
     if real == current or not _marked(real, other_name):
@@ -449,7 +458,9 @@ def run(
     )
 
     root = dest or (Path.cwd() / project)
-    if root.exists() and any(root.iterdir()):
+    if LK.exists(
+        root, LK.absent("whether a path run writes or reads is there")
+    ) and any(root.iterdir()):
         print(
             f"error: '{root}' already exists and is not empty.",
             file=sys.stderr,
@@ -613,7 +624,9 @@ def run(
     # out-of-date one can never be seen).
     if C.c_formatting_on(cfg):
         cf = root / ".clang-format"
-        if not cf.exists():
+        if not LK.exists(
+            cf, LK.absent("whether a path run writes or reads is there")
+        ):
             _write(cf, T.CLANG_FORMAT)
     C.save(root, cfg)
     # Opt into the per-component fragment layout up front: with the include

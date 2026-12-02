@@ -79,7 +79,9 @@ def unwired_hooks(
     Returns paths relative to *root*, sorted, so the caller's output is stable.
     """
     src = INC.src_root(root)
-    if not src.is_dir():
+    if not LK.is_dir(
+        src, LK.check("whether a path unwired_hooks asks about is there")
+    ):
         return []
     why = LK.check("the hooks the binding does not include")
     found: list[tuple[Path, Path]] = []

@@ -49,6 +49,7 @@ from . import _types as T
 from . import _incpath as INC
 from ._context._parse import _build_ml_doc
 from ._init import _make_component_ctx
+from . import _links as LK
 
 
 _STATE_STRUCT_RE = re.compile(
@@ -416,7 +417,10 @@ def parse_reset_defaults(core_c: Path) -> dict[str, str]:
     cannot be located — callers should fall back to the type's zero
     literal.  This is a best-effort enhancement, not a hard requirement.
     """
-    if not core_c.exists():
+    if not LK.exists(
+        core_c,
+        LK.check("whether a path parse_reset_defaults asks about is there"),
+    ):
         return {}
     text = core_c.read_text(encoding="utf-8")
     # Find the reset function body — look for ``_reset(...)`` followed by
@@ -440,7 +444,9 @@ def _read_pkg(root: Path) -> str:
     Falls back to the project directory name when pyproject is absent.
     """
     pp = root / "pyproject.toml"
-    if pp.exists():
+    if LK.exists(
+        pp, LK.absent("whether a path _read_pkg writes or reads is there")
+    ):
         try:
             import tomllib
         except ModuleNotFoundError:  # Python < 3.11
@@ -658,7 +664,10 @@ def refuse_declared(root: Path, component: str) -> None:
     from ._regenerate import rebuild_route
 
     manifest = root / C.FILENAME
-    if not manifest.is_file():
+    if not LK.is_file(
+        manifest,
+        LK.check("whether a path refuse_declared asks about is there"),
+    ):
         return
     cfg = C.load(root)
     if component not in C.components(cfg):
@@ -708,12 +717,25 @@ def _layout(root: Path, component: str, pkg: str) -> "INC.Owner":
     """
     from ._report import Refusal
 
-    if (root / C.FILENAME).is_file():
-        if not INC.core_h(root, component).is_file():
+    if LK.is_file(
+        root / C.FILENAME,
+        LK.check("whether a path _layout asks about is there"),
+    ):
+        if not LK.is_file(
+            INC.core_h(root, component),
+            LK.check("whether a path _layout asks about is there"),
+        ):
             raise Refusal(f"header not found: {INC.core_rel(component, root)}")
         return root
     owners = INC.layouts(pkg)
-    held = [o for o in owners if INC.core_h(root, component, o).is_file()]
+    held = [
+        o
+        for o in owners
+        if LK.is_file(
+            INC.core_h(root, component, o),
+            LK.check("whether a path _layout asks about is there"),
+        )
+    ]
     if len(held) == 1:
         return held[0]
     paths = " and ".join(INC.core_rel(component, o) for o in owners)
@@ -811,12 +833,23 @@ def run(root: Path, component: str, *, write: bool = True) -> str:
     if write:
         out = ext_c(root, component)
         out.parent.mkdir(parents=True, exist_ok=True)
-        verb = "update" if out.exists() else "create"
+        verb = (
+            "update"
+            if LK.exists(
+                out, LK.absent("whether a path run writes or reads is there")
+            )
+            else "create"
+        )
         _textio.write_text(out, text)
         print(f"  {verb}  {out}")
 
         pyi = root / "src" / pkg / f"{component}.pyi"
-        if pyi.exists() or (root / "src" / pkg).is_dir():
+        if LK.exists(
+            pyi, LK.absent("whether a path run writes or reads is there")
+        ) or LK.is_dir(
+            root / "src" / pkg,
+            LK.absent("whether a path run writes or reads is there"),
+        ):
             pyi_text = R.render_component_pyi(ctx)
             # gh-428: a hand-written .pyi member has no header declaration
             # for bind to reconstruct, so the splice carries it across. The
@@ -825,9 +858,20 @@ def run(root: Path, component: str, *, write: bool = True) -> str:
             # `# jm:hand` member, which needs no manifest. The splice still
             # takes one -- it is the one entry point every stub writer
             # shares, gh-765's check included.
-            if pyi.exists():
+            if LK.exists(
+                pyi, LK.absent("whether a path run writes or reads is there")
+            ):
                 cfg_path = root / C.FILENAME
-                old_cfg = C.load(root) if cfg_path.exists() else {}
+                old_cfg = (
+                    C.load(root)
+                    if LK.exists(
+                        cfg_path,
+                        LK.absent(
+                            "whether a path run writes or reads is there"
+                        ),
+                    )
+                    else {}
+                )
                 pyi_text = S._splice_manual_stub_bodies(
                     old_cfg,
                     pyi.read_text(encoding="utf-8"),
@@ -835,7 +879,14 @@ def run(root: Path, component: str, *, write: bool = True) -> str:
                     path=pyi,
                 )
             pyi.parent.mkdir(parents=True, exist_ok=True)
-            verb = "update" if pyi.exists() else "create"
+            verb = (
+                "update"
+                if LK.exists(
+                    pyi,
+                    LK.absent("whether a path run writes or reads is there"),
+                )
+                else "create"
+            )
             _textio.write_text(pyi, pyi_text)
             print(f"  {verb}  {pyi}")
     return text
@@ -859,7 +910,9 @@ def check(root: Path, component: str) -> int:
     rendered = run(root, component, write=False)
     path = ext_c(root, component)
     rel = path.relative_to(root).as_posix()
-    if not path.is_file():
+    if not LK.is_file(
+        path, LK.check("whether a path check asks about is there")
+    ):
         print(
             f"error: {rel} does not exist: `jm bind {component}` would write"
             f" it from {component}_core.h",

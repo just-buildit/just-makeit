@@ -52,9 +52,9 @@ def _is_implemented(path: Path) -> bool:
     that the file holds hand-written code that ``jm remove`` would
     permanently destroy.
     """
-    return path.exists() and _STUB_MARKER not in path.read_text(
-        encoding="utf-8"
-    )
+    return LK.exists(
+        path, LK.check("whether a path _is_implemented asks about is there")
+    ) and _STUB_MARKER not in path.read_text(encoding="utf-8")
 
 
 def _core_c_is_implemented(
@@ -89,7 +89,10 @@ def _core_c_is_implemented(
     has_methods : bool
         True when the TOML lists at least one named extra method.
     """
-    if not path.exists():
+    if not LK.exists(
+        path,
+        LK.check("whether a path _core_c_is_implemented asks about is there"),
+    ):
         return False
     # For has_state + no methods: the generated file never contains the
     # <<IMPLEMENT marker, so we cannot tell fresh from modified.  Skip.
@@ -120,9 +123,19 @@ def _rm_tree_keeping_hooks(path: Path) -> "list[Path]":
     for child in sorted(path.iterdir()):
         # gh-2947: asked first, so a linked directory found in here is never
         # gone into -- what it holds is not this component's to delete.
-        if child.is_symlink() or child.name.endswith(_HOOK_SUFFIXES):
+        if LK.is_symlink(
+            child,
+            LK.absent(
+                "whether a path _rm_tree_keeping_hooks writes or reads is there"
+            ),
+        ) or child.name.endswith(_HOOK_SUFFIXES):
             kept += _behind(child)
-        elif child.is_dir():
+        elif LK.is_dir(
+            child,
+            LK.absent(
+                "whether a path _rm_tree_keeping_hooks writes or reads is there"
+            ),
+        ):
             kept += _rm_tree_keeping_hooks(child)
         else:
             child.unlink()
@@ -136,7 +149,14 @@ def _rm_tree_keeping_hooks(path: Path) -> "list[Path]":
 def _behind(path: Path) -> "list[Path]":
     """*path*, and every file behind it when it is a linked directory: what
     keeping it keeps (gh-2947)."""
-    if not (path.is_symlink() and path.is_dir()):
+    if not (
+        LK.is_symlink(
+            path, LK.absent("whether a path _behind writes or reads is there")
+        )
+        and LK.is_dir(
+            path, LK.absent("whether a path _behind writes or reads is there")
+        )
+    ):
         return [path]
     return [path] + sorted(
         base / name
@@ -144,13 +164,18 @@ def _behind(path: Path) -> "list[Path]":
             path, why=LK.writes("the files behind a link remove keeps")
         )
         for name in names
-        if (base / name).is_file()
+        if LK.is_file(
+            base / name,
+            LK.absent("whether a path _behind writes or reads is there"),
+        )
     )
 
 
 def _why_kept(path: Path) -> str:
     """Why `_rm` leaves *path* where it is, as it prints it."""
-    if path.is_symlink():
+    if LK.is_symlink(
+        path, LK.check("whether a path _why_kept asks about is there")
+    ):
         return "a symlink; jm never deletes one"
     link = LK.linked_on(path)
     if link is not None:
@@ -180,32 +205,64 @@ def _rm(path: Path, *, rebuild: bool = False) -> None:
     # link. A rebuild writes the files again, so it goes through one: the
     # write hook refuses where that would leave the project.
     if not rebuild and LK.linked_on(path) is not None:
-        if path.is_symlink() or path.exists():
-            files = _behind(path) if path.is_symlink() else [path]
-            if path.is_dir() and not path.is_symlink():
+        if LK.is_symlink(
+            path, LK.absent("whether a path _rm writes or reads is there")
+        ) or LK.exists(
+            path, LK.absent("whether a path _rm writes or reads is there")
+        ):
+            files = (
+                _behind(path)
+                if LK.is_symlink(
+                    path,
+                    LK.absent("whether a path _rm writes or reads is there"),
+                )
+                else [path]
+            )
+            if LK.is_dir(
+                path, LK.absent("whether a path _rm writes or reads is there")
+            ) and not LK.is_symlink(
+                path, LK.absent("whether a path _rm writes or reads is there")
+            ):
                 files = sorted(
                     p
                     for p in LK.rglob(
                         path, "*", why=LK.writes("the files remove deletes")
                     )
-                    if p.is_file()
+                    if LK.is_file(
+                        p,
+                        LK.absent(
+                            "whether a path _rm writes or reads is there"
+                        ),
+                    )
                 )
             for k in files:
                 print(f"  keep    {k}  ({_why_kept(k)})")
         return
-    if path.is_dir():
+    if LK.is_dir(
+        path, LK.absent("whether a path _rm writes or reads is there")
+    ):
         kept = _rm_tree_keeping_hooks(path)
-        if kept or path.is_symlink():
+        if kept or LK.is_symlink(
+            path, LK.absent("whether a path _rm writes or reads is there")
+        ):
             print(f"  remove  {path}/  (contents; jm-generated files only)")
             for k in kept:
                 print(f"  keep    {k}  ({_why_kept(k)})")
-            if path.is_symlink():
+            if LK.is_symlink(
+                path, LK.absent("whether a path _rm writes or reads is there")
+            ):
                 print(f"  keep    {path}  ({_why_kept(path)})")
         else:
             print(f"  remove  {path}/")
-    elif path.is_symlink() or path.exists():
+    elif LK.is_symlink(
+        path, LK.absent("whether a path _rm writes or reads is there")
+    ) or LK.exists(
+        path, LK.absent("whether a path _rm writes or reads is there")
+    ):
         # A rebuild's own links are set aside before it gets here.
-        if path.is_symlink() or path.name.endswith(_HOOK_SUFFIXES):
+        if LK.is_symlink(
+            path, LK.absent("whether a path _rm writes or reads is there")
+        ) or path.name.endswith(_HOOK_SUFFIXES):
             print(f"  keep    {path}  ({_why_kept(path)})")
             return
         path.unlink()
@@ -253,7 +310,9 @@ def _src_dir_paths(root: Path, cfg: dict, name: str) -> "list[Path]":
 def _own_part(d: Path, others: "list[Path]") -> "list[Path]":
     """*d* whole, or -- when one of *others* lies below it -- each file
     directly in it and each subdirectory that neither is nor holds one."""
-    if not d.is_dir() or not any(d in o.parents for o in others):
+    if not LK.is_dir(
+        d, LK.check("whether a path _own_part asks about is there")
+    ) or not any(d in o.parents for o in others):
         return [d]
     return [
         child
@@ -343,7 +402,12 @@ def _strip_cmake_object(root: Path, obj: str, cfg: dict) -> None:
     names its module's path, which a manifest it was already dropped from
     cannot say (gh-2459)."""
     cmake = root / "CMakeLists.txt"
-    if not cmake.exists():
+    if not LK.exists(
+        cmake,
+        LK.absent(
+            "whether a path _strip_cmake_object writes or reads is there"
+        ),
+    ):
         return
     lines = cmake.read_text(encoding="utf-8").splitlines(keepends=True)
     kept = [
@@ -381,7 +445,10 @@ def _strip_cmake_module(root: Path, module: str, cfg: dict) -> None:
 def _strip_umbrella(root: Path, cfg: dict, pkg: str, obj: str) -> None:
     """Drop the object's #include line from the umbrella header."""
     umbrella = INC.path(root, f"{pkg}.h")
-    if not umbrella.exists():
+    if not LK.exists(
+        umbrella,
+        LK.absent("whether a path _strip_umbrella writes or reads is there"),
+    ):
         return
     include = f'#include "{INC.core_include(obj, cfg)}"\n'
     text = umbrella.read_text(encoding="utf-8")
@@ -405,7 +472,10 @@ def _strip_pkg_init(root: Path, pkg: str, obj: str, Component: str) -> None:
     """Remove a standalone object's import + __all__ entry from the package
     __init__.py (the reverse of _splice_init_py)."""
     init = root / "src" / pkg / "__init__.py"
-    if not init.exists():
+    if not LK.exists(
+        init,
+        LK.absent("whether a path _strip_pkg_init writes or reads is there"),
+    ):
         return
     from ._object import (
         _PLAIN_ALL_RE,
@@ -467,10 +537,20 @@ def _prune_native_dirs(root: Path, cfg: dict, name: str) -> None:
         while d != top and top in d.parents:
             # Already gone (`_rm` took the header directory whole): its
             # parent may still be left empty.
-            if d.exists():
+            if LK.exists(
+                d,
+                LK.absent(
+                    "whether a path _prune_native_dirs writes or reads is there"
+                ),
+            ):
                 if (
                     LK.linked_on(d) is not None
-                    or not d.is_dir()
+                    or not LK.is_dir(
+                        d,
+                        LK.absent(
+                            "whether a path _prune_native_dirs writes or reads is there"
+                        ),
+                    )
                     or any(d.iterdir())
                 ):
                     break
@@ -579,7 +659,10 @@ def _remove_object(root: Path, cfg: dict, obj: str, force: bool) -> None:
         )
     elif implemented:
         prompt_note = "\n  This cannot be recovered without git."
-    elif impl_path.exists():
+    elif LK.exists(
+        impl_path,
+        LK.check("whether a path _remove_object asks about is there"),
+    ):
         prompt_note = (
             f"\n  note: {impl_path} may hold your hand-written implementation."
         )
@@ -733,7 +816,12 @@ def _prune_parent_packages(
         if prefix in needed:
             break
         pkg_dir = base.joinpath(*mp.parents[:depth])
-        if not pkg_dir.exists():
+        if not LK.exists(
+            pkg_dir,
+            LK.check(
+                "whether a path _prune_parent_packages asks about is there"
+            ),
+        ):
             continue
         leftovers = [
             p
@@ -1006,7 +1094,10 @@ def _drop_named_entry(entries: list[dict], name: str) -> bool:
 def _warn_if_state_ref(core_h: Path, core_c: Path, name: str) -> None:
     """Print a stderr warning if state-><name> appears in any core file."""
     for path in (core_h, core_c):
-        if not path.exists():
+        if not LK.exists(
+            path,
+            LK.check("whether a path _warn_if_state_ref asks about is there"),
+        ):
             continue
         text = path.read_text(encoding="utf-8")
         if f"state->{name}" in text or f"obj->{name}" in text:
@@ -1242,7 +1333,12 @@ def _unlist_varargs_source(
     says failed the configure. A module's CMakeLists is regenerated whole.
     """
     cmake = INC.src_path(root, obj, cfg) / "CMakeLists.txt"
-    if cmake.is_file() and C.may_write_module_file(cfg, None, root, cmake):
+    if LK.is_file(
+        cmake,
+        LK.absent(
+            "whether a path _unlist_varargs_source writes or reads is there"
+        ),
+    ) and C.may_write_module_file(cfg, None, root, cmake):
         text = cmake.read_text(encoding="utf-8")
         new = re.sub(
             r"(Python3_add_library\([^)]*?)\s+"
@@ -1268,7 +1364,10 @@ def _bench_still_calls(root: Path, obj: str, sym: str) -> str:
     a comment or string naming the function is not a call.
     """
     bench = INC.native_path(root, "bench", obj)
-    if not bench.is_file():
+    if not LK.is_file(
+        bench,
+        LK.check("whether a path _bench_still_calls asks about is there"),
+    ):
         return ""
     if not CSYM.references(bench.read_text(encoding="utf-8"), {sym}):
         return ""
@@ -1612,7 +1711,12 @@ def _strip_decl_from_header(core_h: Path, name: str) -> bool:
     we remove the line whose call to ``name(`` ends in a semicolon and
     collapse the blank line it leaves behind.  Returns True if the header
     changed."""
-    if not core_h.exists():
+    if not LK.exists(
+        core_h,
+        LK.absent(
+            "whether a path _strip_decl_from_header writes or reads is there"
+        ),
+    ):
         return False
     text = core_h.read_text(encoding="utf-8")
     decl_re = re.compile(
@@ -1682,7 +1786,12 @@ def _remove_function(
         # the question that render's writes ask (gh-2116). Both are the
         # author's C, which a verb edits as asked rather than re-renders, so
         # only the module clause applies, not `status_allow` (gh-2843).
-        if fn_c.exists() and C.may_write_module_file(cfg, module):
+        if LK.exists(
+            fn_c,
+            LK.absent(
+                "whether a path _remove_function writes or reads is there"
+            ),
+        ) and C.may_write_module_file(cfg, module):
             if LK.linked_on(fn_c) is not None:
                 print(f"  keep    {fn_c}  ({_why_kept(fn_c)})")
             else:
@@ -1836,7 +1945,9 @@ def run(
     view_class: str = "",
 ) -> None:
     cfg_path = root / C.FILENAME
-    if not cfg_path.exists():
+    if not LK.exists(
+        cfg_path, LK.check("whether a path run asks about is there")
+    ):
         print(
             f"error: no {C.FILENAME} found in {root}.\nRun 'just-makeit new' first.",
             file=sys.stderr,

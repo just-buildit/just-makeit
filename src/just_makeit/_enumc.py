@@ -87,6 +87,7 @@ from pathlib import Path
 
 from . import _incpath as INC
 from ._docstring import summary_docstring
+from . import _links as LK
 
 #: The shared string-enum → index lookup, as C.
 #:
@@ -363,7 +364,10 @@ def hook_errors(
     from ._extrahook import HOOK_SUFFIXES
 
     new_of, tables = renames(rendered)
-    if not new_of or not directory.is_dir():
+    if not new_of or not LK.is_dir(
+        directory,
+        LK.absent("whether a path hook_errors writes or reads is there"),
+    ):
         return []
     texts: "dict[Path, str]" = {}
     # A name a hook, or a file jm may not write, defines stays defined.
@@ -855,7 +859,10 @@ def fragment_publication(
     # user's rather than its scratch copy's.
     real = Path(_object._FRAGMENT_ROOT_OVERRIDE or _real_root(Path(root)))
     frag = INC.src_path(real, cname) / INC.fragment_name(cname, obj)
-    if not frag.is_file():
+    if not LK.is_file(
+        frag,
+        LK.check("whether a path fragment_publication asks about is there"),
+    ):
         return entries
 
     mask = _code_mask(frag.read_text(encoding="utf-8"))

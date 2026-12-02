@@ -557,7 +557,9 @@ def order_drift(root: Path, tree: Path, cfg: dict) -> "list[OrderDrift]":
                 hdrs, "*.h", why=LK.check("the constructor parameter order")
             )
         )
-        if hdrs.is_dir()
+        if LK.is_dir(
+            hdrs, LK.check("whether a path order_drift asks about is there")
+        )
         else ()
     ):
         text = h.read_text(encoding="utf-8", errors="replace")

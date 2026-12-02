@@ -52,6 +52,7 @@ import os
 import shutil
 from pathlib import Path
 from typing import Iterator, Optional
+from . import _links as LK
 
 
 class Undo:
@@ -129,9 +130,14 @@ class Undo:
         #: and its parents that did not exist: every entry under it is the
         #: command's, and it goes whole.
         self._owned: "Optional[Path]" = None
-        if not root.exists():
+        if not LK.exists(
+            root, LK.check("whether a path __init__ asks about is there")
+        ):
             self._owned = root
-            while not self._owned.parent.exists():
+            while not LK.exists(
+                self._owned.parent,
+                LK.check("whether a path __init__ asks about is there"),
+            ):
                 self._owned = self._owned.parent
         #: The bytes each path reads as, through a link too.
         self._files: "Optional[dict[Path, bytes]]" = {}
@@ -202,32 +208,87 @@ class Undo:
             if os.path.realpath(path) in awaited and not created(path):
                 continue
             # `unlink` takes a link, never what it points at.
-            if path.is_symlink() or path.is_file():
+            if LK.is_symlink(
+                path,
+                LK.absent("whether a path rollback writes or reads is there"),
+            ) or LK.is_file(
+                path,
+                LK.absent("whether a path rollback writes or reads is there"),
+            ):
                 path.unlink()
                 changed += 1
         for path, (target, is_dir) in self._links.items():
-            if not path.is_symlink() or os.readlink(path) != target:
-                if path.is_dir() and not path.is_symlink():
+            if (
+                not LK.is_symlink(
+                    path,
+                    LK.absent(
+                        "whether a path rollback writes or reads is there"
+                    ),
+                )
+                or os.readlink(path) != target
+            ):
+                if LK.is_dir(
+                    path,
+                    LK.absent(
+                        "whether a path rollback writes or reads is there"
+                    ),
+                ) and not LK.is_symlink(
+                    path,
+                    LK.absent(
+                        "whether a path rollback writes or reads is there"
+                    ),
+                ):
                     shutil.rmtree(path)
                 else:
                     path.unlink(missing_ok=True)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.symlink_to(target, target_is_directory=is_dir)
                 changed += 1
-            if path in self._dangling and path.is_file() and created(path):
+            if (
+                path in self._dangling
+                and LK.is_file(
+                    path,
+                    LK.absent(
+                        "whether a path rollback writes or reads is there"
+                    ),
+                )
+                and created(path)
+            ):
                 # Dangling when recorded, and this command made the file --
                 # so it is somewhere jm may write: the hook refuses before
                 # it records.
                 path.resolve().unlink()
                 changed += 1
         for path, data in self._files.items():
-            if path.is_file() and path.read_bytes() == data:
+            if (
+                LK.is_file(
+                    path,
+                    LK.absent(
+                        "whether a path rollback writes or reads is there"
+                    ),
+                )
+                and path.read_bytes() == data
+            ):
                 continue
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
             changed += 1
         for d in sorted(dirs - self._dirs, key=lambda d: -len(d.parts)):
-            if d.is_dir() and not d.is_symlink() and not any(d.iterdir()):
+            if (
+                LK.is_dir(
+                    d,
+                    LK.absent(
+                        "whether a path rollback writes or reads is there"
+                    ),
+                )
+                and not LK.is_symlink(
+                    d,
+                    LK.absent(
+                        "whether a path rollback writes or reads is there"
+                    ),
+                )
+                and not any(d.iterdir())
+            ):
                 d.rmdir()
         for d in self._dirs - dirs:
             d.mkdir(parents=True, exist_ok=True)
@@ -257,12 +318,21 @@ class Undo:
         # gh-2828: a link is removed, never followed. Something that put a
         # symlink where the command's directory was leaves `rmtree` refusing
         # it, and would otherwise leave the target's contents to a walk.
-        if owned.is_symlink():
+        if LK.is_symlink(
+            owned,
+            LK.absent("whether a path _remove_owned writes or reads is there"),
+        ):
             owned.unlink()
             return 0
-        if not owned.exists():
+        if not LK.exists(
+            owned,
+            LK.absent("whether a path _remove_owned writes or reads is there"),
+        ):
             return 0
-        if not owned.is_dir():
+        if not LK.is_dir(
+            owned,
+            LK.absent("whether a path _remove_owned writes or reads is there"),
+        ):
             owned.unlink()
             return 1
         # Not `_links.rglob`: what a link points at is not being removed.

@@ -69,6 +69,7 @@ from ._init import _write as _write_guarded
 # when deciding which CMake targets are the PROJECT's rather than jm's.
 from ._targets import APP_CMAKE_END as _APP_CMAKE_END
 from ._targets import APP_CMAKE_SENTINEL as _APP_CMAKE_SENTINEL
+from . import _links as LK
 
 _PYTYPE = {
     "float": "float",
@@ -1654,7 +1655,12 @@ def _update_pyproject_scripts(root: Path, name: str, dotted: str) -> bool:
     Returns True on success, False if tomlkit is absent or pyproject.toml
     does not exist (caller should print manual instructions instead)."""
     pyproject = root / "pyproject.toml"
-    if not pyproject.exists():
+    if not LK.exists(
+        pyproject,
+        LK.absent(
+            "whether a path _update_pyproject_scripts writes or reads is there"
+        ),
+    ):
         return False
     try:
         import tomlkit as _tk
@@ -2617,7 +2623,9 @@ def run(
     """
     if cfg is None:
         cfg_path = root / C.FILENAME
-        if not cfg_path.exists():
+        if not LK.exists(
+            cfg_path, LK.check("whether a path run asks about is there")
+        ):
             print(
                 f"error: no {C.FILENAME} found in {root}.\n"
                 "Run 'just-makeit new' first.",
@@ -2718,7 +2726,7 @@ def remove(root: Path, cfg: dict, entry: dict) -> "list[Path]":
         else None
     )
     if (
-        path.is_file()
+        LK.is_file(path, LK.check("whether a path remove asks about is there"))
         and _floor_as_rendered(path.read_text(encoding="utf-8"), rendered)
         != rendered
     ):
@@ -2729,13 +2737,19 @@ def remove(root: Path, cfg: dict, entry: dict) -> "list[Path]":
     if entry["target"] == "c":
         app_dir = INC.app_path(root)
         if (
-            app_dir.is_dir()
-            and not app_dir.is_symlink()
+            LK.is_dir(
+                app_dir, LK.check("whether a path remove asks about is there")
+            )
+            and not LK.is_symlink(
+                app_dir, LK.check("whether a path remove asks about is there")
+            )
             and not any(app_dir.iterdir())
         ):
             _rm(app_dir)
         cmake = root / "CMakeLists.txt"
-        if cmake.is_file() and _splice_cmake(cmake, rest, root):
+        if LK.is_file(
+            cmake, LK.check("whether a path remove asks about is there")
+        ) and _splice_cmake(cmake, rest, root):
             print(f"  update  {cmake}")
     elif entry["target"] == "console":
         # gh-2906: pyproject.toml through the one write guard.
@@ -2780,7 +2794,12 @@ def _drop_pyproject_script(root: Path, name: str) -> bool:
     """Remove ``[project.scripts] <name>`` from pyproject.toml; True if it
     was there. The reverse of :func:`_update_pyproject_scripts`."""
     pyproject = root / "pyproject.toml"
-    if not pyproject.exists():
+    if not LK.exists(
+        pyproject,
+        LK.absent(
+            "whether a path _drop_pyproject_script writes or reads is there"
+        ),
+    ):
         return False
     try:
         import tomlkit as _tk
@@ -2809,7 +2828,10 @@ def _write_app(path: Path, rendered: str, verb: str) -> None:
     """
     if (
         verb == "update"
-        and path.exists()
+        and LK.exists(
+            path,
+            LK.absent("whether a path _write_app writes or reads is there"),
+        )
         and path.read_text(encoding="utf-8") != rendered
     ):
         _report.warn(
@@ -2839,7 +2861,9 @@ def _run_c(
     #
     # Only when the bytes actually differ, so a re-run over an untouched
     # scaffold — which is most of them — stays quiet.
-    _existed = main_c.exists()
+    _existed = LK.exists(
+        main_c, LK.absent("whether a path _run_c writes or reads is there")
+    )
     # gh-1336: through the SHARED guard, so a slot no context filled is
     # refused here the way `_init` already refuses it. This face wrote the
     # raw token into C -- `"error: /*<<create_name>>*/() failed\n"` -- which
@@ -2859,7 +2883,9 @@ def _run_c(
             f"using exe target '{tgt}' (binary stays '{name}')."
         )
     cmake = root / "CMakeLists.txt"
-    if cmake.exists():
+    if LK.exists(
+        cmake, LK.absent("whether a path _run_c writes or reads is there")
+    ):
         if _splice_cmake(cmake, cfg, root):
             print(f"  update  {cmake}")
         return [main_c, cmake]
@@ -2884,7 +2910,14 @@ def _run_console(
     # gh-962's twin, still live here: `exists()` was read AFTER the write,
     # so this always said `update`. gh-1336 routes it through the shared
     # guard, which is also where the ordering gets fixed.
-    _verb = "update" if cli_py.exists() else "create"
+    _verb = (
+        "update"
+        if LK.exists(
+            cli_py,
+            LK.absent("whether a path _run_console writes or reads is there"),
+        )
+        else "create"
+    )
     _write_app(cli_py, rendered, _verb)
 
     name = entry["name"]
@@ -2894,7 +2927,14 @@ def _run_console(
 
     with holding(cfg, root, [root / "pyproject.toml"]) as _h:
         updated = _update_pyproject_scripts(root, name, dotted)
-    if updated and not _h.changed and (root / "pyproject.toml").is_file():
+    if (
+        updated
+        and not _h.changed
+        and LK.is_file(
+            root / "pyproject.toml",
+            LK.absent("whether a path _run_console writes or reads is there"),
+        )
+    ):
         return [cli_py]
     if updated:
         print(f"  update  {root / 'pyproject.toml'}")
@@ -2909,7 +2949,14 @@ def _run_console(
 
 def _run_pep723(script: Path, rendered: str) -> list[Path]:
     # Same pair as above: the guard, and the verb read before the write.
-    _verb = "update" if script.exists() else "create"
+    _verb = (
+        "update"
+        if LK.exists(
+            script,
+            LK.absent("whether a path _run_pep723 writes or reads is there"),
+        )
+        else "create"
+    )
     _write_app(script, rendered, _verb)
     return [script]
 

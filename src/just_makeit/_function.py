@@ -37,6 +37,7 @@ from . import _fncontract
 from ._builtins import require_param_names
 from ._object import _regenerate_module
 from ._report import Refusal
+from . import _links as LK
 
 # A function param is ``(name, type)``; ``(name, type, is_out)`` for an output
 # param (``--out-param``), where a truthy third element renders an array as a
@@ -314,7 +315,14 @@ def run(
     # whose struct a component declares takes its columns from there; the
     # manifest row keeps only what this command line stated.
     _stated_fields = list(result_fields or [])
-    if single and not result_fields and (root / C.FILENAME).is_file():
+    if (
+        single
+        and not result_fields
+        and LK.is_file(
+            root / C.FILENAME,
+            LK.absent("whether a path run writes or reads is there"),
+        )
+    ):
         result_fields = _record.resolved(
             {"single": True, "return_type": return_type},
             C.record_scope(C.load(root), ""),
@@ -362,7 +370,10 @@ def run(
             **record_keys,
         },
         C.record_scope(C.load(root), "")
-        if (root / C.FILENAME).is_file()
+        if LK.is_file(
+            root / C.FILENAME,
+            LK.absent("whether a path run writes or reads is there"),
+        )
         else None,
     )
     if _single_err:
@@ -474,7 +485,9 @@ def run(
         raise Refusal(_len_err)
 
     cfg_path = root / C.FILENAME
-    if not cfg_path.exists():
+    if not LK.exists(
+        cfg_path, LK.absent("whether a path run writes or reads is there")
+    ):
         print(
             f"error: no {C.FILENAME} found in {root}.\nRun 'just-makeit new' first.",
             file=sys.stderr,
@@ -593,7 +606,13 @@ def run(
     # the new per-function stub would be compiled, causing duplicate
     # definitions. In functions-in-core mode the body BELONGS in _core.c, so
     # the warning would be spurious.
-    if core_c.exists() and not in_core and not inline:
+    if (
+        LK.exists(
+            core_c, LK.absent("whether a path run writes or reads is there")
+        )
+        and not in_core
+        and not inline
+    ):
         core_text = core_c.read_text(encoding="utf-8")
         full_name = c_name
         if full_name in core_text:

@@ -61,6 +61,7 @@ from ._context._diagnostics import (
     method_why_errors,
 )
 from ._keys import is_set, truthy
+from . import _links as LK
 
 # gh-805 §B: the return types on which `_rc < 0` is a meaningful test.
 # Enumerated rather than derived from `_CTYPE_META[...]["kind"] == "int"`,
@@ -1293,7 +1294,10 @@ def already_provides(
     inc = Path(INC.core_rel(component, root))
     for rel, what in ((src, "defines"), (inc, "declares")):
         path = root / rel
-        if not path.is_file():
+        if not LK.is_file(
+            path,
+            LK.check("whether a path already_provides asks about is there"),
+        ):
             continue
         text = path.read_text(encoding="utf-8")
         m = pat.search(text)
@@ -1341,7 +1345,10 @@ def _tree_has_symbol(root: Path, component: str, cfg: dict, sym: str) -> bool:
         INC.src_path(root, component, cfg) / f"{component}_core.c",
         INC.core_h(root, component, cfg),
     ):
-        if path.is_file() and pat.search(path.read_text(encoding="utf-8")):
+        if LK.is_file(
+            path,
+            LK.check("whether a path _tree_has_symbol asks about is there"),
+        ) and pat.search(path.read_text(encoding="utf-8")):
             return True
     return False
 
@@ -1369,7 +1376,9 @@ def tree_defines(root: Path, component: str, sym: str) -> bool:
 
     core_c = INC.src_path(root, component) / f"{component}_core.c"
     texts = component_core_sources(root, component)
-    if core_c.is_file():
+    if LK.is_file(
+        core_c, LK.check("whether a path tree_defines asks about is there")
+    ):
         texts.append(core_c.read_text(encoding="utf-8"))
     return any(_defines(t, sym) for t in texts)
 
@@ -1408,7 +1417,12 @@ def _rerender_replay_bench(bench_c: Path, text: str) -> None:
     `apply` materialises times the methods the manifest declares. The
     author's bench is never written by a verb.
     """
-    if bench_c.exists():
+    if LK.exists(
+        bench_c,
+        LK.absent(
+            "whether a path _rerender_replay_bench writes or reads is there"
+        ),
+    ):
         _textio.write_text(bench_c, text)
         print(f"  update  {bench_c}")
 
@@ -1522,7 +1536,12 @@ def _write_varargs_core_c(
         if not ends_in_return(body):
             body = body.rstrip("\n") + "\nPy_RETURN_NONE;"
         definition = I.inject_body_into_stub(definition, body)
-    if path.exists():
+    if LK.exists(
+        path,
+        LK.absent(
+            "whether a path _write_varargs_core_c writes or reads is there"
+        ),
+    ):
         if defined:
             print(f"  skip    {c_fn}() — already defined")
             return
@@ -1948,7 +1967,10 @@ def _run_view_override(
     one: it is the text of a refusal, and a member with no refusal (a
     built-in, or a method declaring none) would carry it inert.
     """
-    if not (root / C.FILENAME).exists():
+    if not LK.exists(
+        root / C.FILENAME,
+        LK.check("whether a path _run_view_override asks about is there"),
+    ):
         return False
     cfg = C.load(root)
     module = C.resolve_module(cfg, object_name, module)
@@ -2075,7 +2097,14 @@ def run(
     # asks; the manifest row keeps only what this command line stated
     # (`_stated_fields`), so the declaration stays the one copy.
     _stated_fields = list(result_fields or [])
-    if single and not result_fields and (root / C.FILENAME).is_file():
+    if (
+        single
+        and not result_fields
+        and LK.is_file(
+            root / C.FILENAME,
+            LK.absent("whether a path run writes or reads is there"),
+        )
+    ):
         result_fields = _record.resolved(
             {"single": True, "return_type": return_type},
             C.record_scope(C.load(root), object_name),
@@ -2435,7 +2464,9 @@ def run(
         )
         sys.exit(1)
     cfg_path = root / C.FILENAME
-    if not cfg_path.exists():
+    if not LK.exists(
+        cfg_path, LK.absent("whether a path run writes or reads is there")
+    ):
         print(
             f"error: no {C.FILENAME} found in {root}.\nRun 'just-makeit new' first.",
             file=sys.stderr,
@@ -3041,7 +3072,10 @@ def run(
     else:
         _dest = core_c
     _trees = [root]
-    if author_root and not (author_root / _dest.relative_to(root)).exists():
+    if author_root and not LK.exists(
+        author_root / _dest.relative_to(root),
+        LK.absent("whether a path run writes or reads is there"),
+    ):
         _trees.append(author_root)
 
     def _defined(sym: str) -> bool:
@@ -3293,7 +3327,10 @@ def run(
             CSYM.stem(cfg, object_name), {"name": method_name, "fn": fn}
         )
         _core_h_check = INC.core_h(root, object_name, cfg)
-        if _core_h_check.exists():
+        if LK.exists(
+            _core_h_check,
+            LK.absent("whether a path run writes or reads is there"),
+        ):
             _h_text = _core_h_check.read_text(encoding="utf-8")
             import re as _re
 
@@ -3609,11 +3646,13 @@ def run(
             print(f"  update  {core_h}")
         # gh-2843: the glue re-render asks what `_glue.regenerate_standalone`
         # asks; a file `status_allow` names is kept, as `apply` keeps it.
-        if ext_c.exists() and not C.may_write_module_file(
-            cfg, None, root, ext_c
-        ):
+        if LK.exists(
+            ext_c, LK.absent("whether a path run writes or reads is there")
+        ) and not C.may_write_module_file(cfg, None, root, ext_c):
             kept(ext_c)
-        elif ext_c.exists():
+        elif LK.exists(
+            ext_c, LK.absent("whether a path run writes or reads is there")
+        ):
             _textio.write_text(ext_c, r(R.COMPONENT_EXT_C))
             print(f"  update  {ext_c}")
         # gh-1987: the C benchmark is the AUTHOR's (`_createonly`), so the
@@ -3629,11 +3668,13 @@ def run(
                 r(bench_c_tmpl),
             )
         pyi_path = root / "src" / pkg / f"{object_name}.pyi"
-        if pyi_path.exists() and not C.may_write_module_file(
-            cfg, None, root, pyi_path
-        ):
+        if LK.exists(
+            pyi_path, LK.absent("whether a path run writes or reads is there")
+        ) and not C.may_write_module_file(cfg, None, root, pyi_path):
             kept(pyi_path)
-        elif pyi_path.exists():
+        elif LK.exists(
+            pyi_path, LK.absent("whether a path run writes or reads is there")
+        ):
             old_pyi = pyi_path.read_text(encoding="utf-8")
             new_pyi = R.render_component_pyi(ctx)
             # gh-428: preserve any manual_stub method's hand-written text
@@ -3662,11 +3703,16 @@ def run(
         # methods have no effect on CMakeLists.
         if (
             varargs
-            and obj_cmake.exists()
+            and LK.exists(
+                obj_cmake,
+                LK.absent("whether a path run writes or reads is there"),
+            )
             and not C.may_write_module_file(cfg, None, root, obj_cmake)
         ):
             kept(obj_cmake)
-        elif varargs and obj_cmake.exists():
+        elif varargs and LK.exists(
+            obj_cmake, LK.absent("whether a path run writes or reads is there")
+        ):
             _splice_varargs_source(
                 obj_cmake,
                 object_name,

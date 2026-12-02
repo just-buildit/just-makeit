@@ -288,12 +288,22 @@ def _repair_complex_spelling(root: Path) -> "list[Path]":
     walked: "set[Path]" = set()
     for rel in _COMPLEX_DIRS:
         base = root / rel
-        if not base.is_dir():
+        if not LK.is_dir(
+            base,
+            LK.absent(
+                "whether a path _repair_complex_spelling writes or reads is there"
+            ),
+        ):
             continue
         for path in sorted(
             LK.rglob(base, "*", why=LK.whole("the C an upgrade respells"))
         ):
-            if not path.is_file():
+            if not LK.is_file(
+                path,
+                LK.absent(
+                    "whether a path _repair_complex_spelling writes or reads is there"
+                ),
+            ):
                 continue
             if path.suffix not in (".c", ".h"):
                 continue
@@ -449,7 +459,10 @@ def _build_ctx(cfg: dict) -> dict[str, str]:
 def _apply_step(root: Path, step, ctx: dict[str, str]) -> None:
     if isinstance(step, AddFile):
         dest = root / R.render(step.path, ctx)
-        if dest.exists():
+        if LK.exists(
+            dest,
+            LK.absent("whether a path _apply_step writes or reads is there"),
+        ):
             return
         dest.parent.mkdir(parents=True, exist_ok=True)
         template = getattr(R, step.template_attr)
@@ -466,12 +479,18 @@ def _apply_step(root: Path, step, ctx: dict[str, str]) -> None:
 
     elif isinstance(step, MigrateBenchHistory):
         gitkeep = root / "benchmarks" / "history" / ".gitkeep"
-        if not gitkeep.exists():
+        if not LK.exists(
+            gitkeep,
+            LK.absent("whether a path _apply_step writes or reads is there"),
+        ):
             gitkeep.parent.mkdir(parents=True, exist_ok=True)
             _textio.write_text(gitkeep, "")
             print(f"  create  {gitkeep.relative_to(root).as_posix()}")
         makefile = root / "Makefile"
-        if makefile.exists():
+        if LK.exists(
+            makefile,
+            LK.absent("whether a path _apply_step writes or reads is there"),
+        ):
             old = makefile.read_text(encoding="utf-8")
             new = _rewrite_makefile_bench(old)
             if new != old:
@@ -491,7 +510,12 @@ def _apply_step(root: Path, step, ctx: dict[str, str]) -> None:
         perf = C.is_perf(cfg)
         for comp in C.components(cfg):
             bench_c = INC.native_path(root, "bench", comp, cfg)
-            if not bench_c.exists():
+            if not LK.exists(
+                bench_c,
+                LK.absent(
+                    "whether a path _apply_step writes or reads is there"
+                ),
+            ):
                 continue
             no_step = C.is_no_step(cfg, comp)
             tmpl = R.NO_STEP_BENCH_C if no_step else R.COMPONENT_BENCH_C
@@ -668,7 +692,9 @@ def respell_includes(root: Path, moved: "dict[str, str]") -> "list[str]":
         beside = here.parent / name
         if (
             open_ == '"'
-            and beside.is_file()
+            and LK.is_file(
+                beside, LK.check("whether a path spell asks about is there")
+            )
             and beside.resolve() != INC.resolve(root, name).resolve()
         ):
             return match.group(0)
@@ -721,7 +747,10 @@ def _prefix_headers(root: Path) -> None:
     """
     cfg = C.load(root)
     inc = INC.inc_dir(root)
-    if not inc.is_dir():
+    if not LK.is_dir(
+        inc,
+        LK.absent("whether a path _prefix_headers writes or reads is there"),
+    ):
         return
     pkg = C.project_name(cfg)
     # The spellings of the layout the project is moving TO. The manifest still
@@ -731,9 +760,12 @@ def _prefix_headers(root: Path) -> None:
     # A tree already in the prefixed layout is not moved again, whatever its
     # manifest says: jm's own clib_common.h sits under the package and not at
     # the include root. Moving it would nest it twice (`<pkg>/<pkg>/`).
-    if (
-        INC.path(root, "clib_common.h", to).is_file()
-        and not INC.path(root, "clib_common.h", cfg).is_file()
+    if LK.is_file(
+        INC.path(root, "clib_common.h", to),
+        LK.absent("whether a path _prefix_headers writes or reads is there"),
+    ) and not LK.is_file(
+        INC.path(root, "clib_common.h", cfg),
+        LK.absent("whether a path _prefix_headers writes or reads is there"),
     ):
         print(
             f"  skip    {INC.rel('', to)}  (headers already under the package)"
@@ -744,7 +776,12 @@ def _prefix_headers(root: Path) -> None:
         for p in LK.rglob(
             inc, "*", why=LK.whole("the headers an upgrade moves")
         )
-        if p.is_file()
+        if LK.is_file(
+            p,
+            LK.absent(
+                "whether a path _prefix_headers writes or reads is there"
+            ),
+        )
     }
     # A configured template moves the header it produces, too: doppler's
     # `wfm/wfm_plan_dsp_hash.h.in` becomes `${CMAKE_BINARY_DIR}/native/inc/
@@ -821,7 +858,14 @@ def _where_declared(root: Path, unknown) -> str:
     """
     owner = unknown.where.split(".")[0]
     frag = root / "objects" / f"{owner}.toml"
-    return f"{frag.relative_to(root).as_posix()}: " if frag.exists() else ""
+    return (
+        f"{frag.relative_to(root).as_posix()}: "
+        if LK.exists(
+            frag,
+            LK.check("whether a path _where_declared asks about is there"),
+        )
+        else ""
+    )
 
 
 def _rename_superseded(
@@ -842,7 +886,12 @@ def _rename_superseded(
     from . import _createonly
 
     for old, new in _createonly.superseded(root) if pairs is None else pairs:
-        if (root / new).exists():
+        if LK.exists(
+            root / new,
+            LK.absent(
+                "whether a path _rename_superseded writes or reads is there"
+            ),
+        ):
             print(f"\n{_apply.superseded_advice(root, old, new)}")
             continue
         (root / new).parent.mkdir(parents=True, exist_ok=True)
@@ -979,7 +1028,14 @@ def _report_repairs(root: Path) -> None:
     # so it is still found.
     from . import _incpath as INC
 
-    if not [o for o, _n in INC.relocations(root) if (root / o).is_file()]:
+    if not [
+        o
+        for o, _n in INC.relocations(root)
+        if LK.is_file(
+            root / o,
+            LK.check("whether a path _report_repairs asks about is there"),
+        )
+    ]:
         C.record_applied(root, C.load(root))
     _report_c_prefix(root)
     fixed = _repair_complex_spelling(root)

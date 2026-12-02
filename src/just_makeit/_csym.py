@@ -1094,7 +1094,9 @@ def collisions(root: Path, tree: Path, cfg: dict) -> "list[str]":
             why=LK.check("the C files a derived name could collide in"),
         )
     ):
-        if f.suffix not in _upgrade._C_SUFFIXES or not f.is_file():
+        if f.suffix not in _upgrade._C_SUFFIXES or not LK.is_file(
+            f, LK.check("whether a path collisions asks about is there")
+        ):
             continue
         text = f.read_text(encoding="utf-8", errors="replace")
         for n in declared(text) & new:
@@ -1769,7 +1771,9 @@ def stray_prefixes(root: Path, cfg: dict) -> "dict[str, str]":
     out = {}
     for comp in C.components(cfg):
         h = INC.core_h(root, comp, cfg)
-        if not h.is_file():
+        if not LK.is_file(
+            h, LK.check("whether a path stray_prefixes asks about is there")
+        ):
             continue
         m = _GUARD_LINE.search(h.read_text(encoding="utf-8", errors="replace"))
         if not m:

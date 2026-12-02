@@ -44,6 +44,7 @@ from ._init import (
     declared_return,
 )
 from ._keys import is_set
+from . import _links as LK
 
 
 #: How a property spells an enum, for `T.enum_spelling_hint` (gh-2652): the
@@ -592,12 +593,24 @@ def scaffold_accessor_bodies(
 
     header_only = C.is_header_only(C.load(root), object_name)
     core_c = INC.src_path(root, object_name) / f"{object_name}_core.c"
-    if not header_only and not core_c.exists():
+    if not header_only and not LK.exists(
+        core_c,
+        LK.check(
+            "whether a path scaffold_accessor_bodies asks about is there"
+        ),
+    ):
         return
     for decl in decls:
         name = _PROTO_RE.match(decl.strip())["name"]
         sources = [
-            core_c.read_text(encoding="utf-8") if core_c.exists() else "",
+            core_c.read_text(encoding="utf-8")
+            if LK.exists(
+                core_c,
+                LK.check(
+                    "whether a path scaffold_accessor_bodies asks about is there"
+                ),
+            )
+            else "",
             *component_core_sources(root, object_name),
         ]
         if any(_defines(src, name) for src in sources):
@@ -648,7 +661,9 @@ def run(
     # `level:double` into the sacred header and exited 0.
     C.require_name(prop_name, "property")
     cfg_path = root / C.FILENAME
-    if not cfg_path.exists():
+    if not LK.exists(
+        cfg_path, LK.check("whether a path run asks about is there")
+    ):
         print(
             f"error: no {C.FILENAME} found in {root}.\nRun 'just-makeit new' first.",
             file=sys.stderr,

@@ -34,6 +34,7 @@ from pathlib import Path
 from . import _config as C
 from . import _csym as CSYM
 from . import _glue
+from . import _links as LK
 
 
 def run(
@@ -80,7 +81,9 @@ def run(
     there is a single failure channel, so there is a single translation.
     """
     cfg_path = root / C.FILENAME
-    if not cfg_path.exists():
+    if not LK.exists(
+        cfg_path, LK.check("whether a path run asks about is there")
+    ):
         print(
             f"error: no {C.FILENAME} found in {root}.\n"
             "Run 'just-makeit new' first.",

@@ -56,6 +56,7 @@ from typing import Callable, NamedTuple
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 
 from . import _textio
+from . import _links as LK
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -460,7 +461,13 @@ def ci_plan(root: Path) -> "list[CiPlan]":
 
     Reads only; :func:`sync_ci` writes what this plans.
     """
-    present = [(rel, loc) for rel, loc in CI_FILES if (root / rel).is_file()]
+    present = [
+        (rel, loc)
+        for rel, loc in CI_FILES
+        if LK.is_file(
+            root / rel, LK.check("whether a path ci_plan asks about is there")
+        )
+    ]
     if not present:
         return []
     cp = ci_versions(root)

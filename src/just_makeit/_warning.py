@@ -28,6 +28,7 @@ from pathlib import Path
 from . import _config as C
 from . import _glue
 from ._context._diagnostics import _IDENT
+from . import _links as LK
 
 
 def run(
@@ -70,7 +71,9 @@ def run(
         Passed to ``PyErr_WarnEx``. 1 points at the caller's construction site.
     """
     cfg_path = root / C.FILENAME
-    if not cfg_path.exists():
+    if not LK.exists(
+        cfg_path, LK.check("whether a path run asks about is there")
+    ):
         print(
             f"error: no {C.FILENAME} found in {root}.\n"
             "Run 'just-makeit new' first.",

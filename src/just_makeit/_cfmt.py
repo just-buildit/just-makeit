@@ -111,7 +111,12 @@ def _generated_c_files(root: Path) -> list[Path]:
     Sorted for a stable invocation order (and stable test assertions).
     """
     src = INC.src_root(root)
-    if not src.is_dir():
+    if not LK.is_dir(
+        src,
+        LK.absent(
+            "whether a path _generated_c_files writes or reads is there"
+        ),
+    ):
         return []
     return sorted(
         p

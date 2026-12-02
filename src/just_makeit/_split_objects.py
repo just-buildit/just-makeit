@@ -16,11 +16,14 @@ import sys
 from pathlib import Path
 
 from . import _config as C
+from . import _links as LK
 
 
 def run(root: Path) -> None:
     cfg_path = root / C.FILENAME
-    if not cfg_path.exists():
+    if not LK.exists(
+        cfg_path, LK.absent("whether a path run writes or reads is there")
+    ):
         print(
             f"error: no {C.FILENAME} found in {root}.\n"
             "Run 'just-makeit new' first.",

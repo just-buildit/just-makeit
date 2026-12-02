@@ -301,7 +301,14 @@ def _stale_ext_modules(
         so = root / "src" / pkg / out_pkg / f"{mp.leaf}{suffix}"
     else:
         so = root / "src" / pkg / f"{component}{suffix}"
-    return [so] if so.exists() else []
+    return (
+        [so]
+        if LK.exists(
+            so,
+            LK.check("whether a path _stale_ext_modules asks about is there"),
+        )
+        else []
+    )
 
 
 def _set_links_aside(paths: "list[Path]") -> "list[tuple[Path, str]]":
@@ -315,7 +322,9 @@ def _set_links_aside(paths: "list[Path]") -> "list[tuple[Path, str]]":
     """
     found: "list[Path]" = []
     for p in paths:
-        if p.is_dir():
+        if LK.is_dir(
+            p, LK.check("whether a path _set_links_aside asks about is there")
+        ):
             found += [
                 Path(base) / n
                 for base, _dirs, names in os.walk(
@@ -366,7 +375,9 @@ def run(
         fragments.
     """
     cfg_path = root / C.FILENAME
-    if not cfg_path.exists():
+    if not LK.exists(
+        cfg_path, LK.absent("whether a path run writes or reads is there")
+    ):
         print(
             f"error: no {C.FILENAME} found in {root}.\n"
             "Run 'just-makeit new' first.",
@@ -393,7 +404,9 @@ def run(
     paths = [
         p
         for p in _object_paths(root, cfg, pkg, component, module)
-        if p.exists()
+        if LK.exists(
+            p, LK.absent("whether a path run writes or reads is there")
+        )
     ]
     # gh-965: a module object's binding lives in a per-object fragment
     # (`<mod>_ext_<obj>.c`, gh-729), and that fragment was not in the set this
@@ -428,7 +441,11 @@ def run(
     # into this core", as it is for the link-check table.
     if discard and module and not keep_bindings:
         paths += [
-            p for p in binding_sources(root, cfg, component) if p.exists()
+            p
+            for p in binding_sources(root, cfg, component)
+            if LK.exists(
+                p, LK.absent("whether a path run writes or reads is there")
+            )
         ]
 
     # gh-1867: before anything is deleted. `_undo` would put the files back
@@ -453,10 +470,18 @@ def run(
     # (`carry_module_core`) instead of going with the object's share.
     collocated = bool(module) and C.collocated_object(cfg, module) == component
     old_core_h = (
-        core_h.read_text(encoding="utf-8") if core_h.exists() else None
+        core_h.read_text(encoding="utf-8")
+        if LK.exists(
+            core_h, LK.absent("whether a path run writes or reads is there")
+        )
+        else None
     )
     old_core_c = (
-        core_c.read_text(encoding="utf-8") if core_c.exists() else None
+        core_c.read_text(encoding="utf-8")
+        if LK.exists(
+            core_c, LK.absent("whether a path run writes or reads is there")
+        )
+        else None
     )
     if collocated and not discard:
         # gh-2918: its fragments call the core this rebuilds, so a rebuild
@@ -464,7 +489,13 @@ def run(
         # as `jm add` does -- rather than leave them for `apply` to warn on.
         keep_bindings = True
     if collocated:
-        paths += [p for p in (core_h, core_c) if p.exists()]
+        paths += [
+            p
+            for p in (core_h, core_c)
+            if LK.exists(
+                p, LK.absent("whether a path run writes or reads is there")
+            )
+        ]
         # Its binding fragments too: they were
         # rebuilt with the module directory before, and a state change
         # moves the constructor's kwlist (gh-965), so a kept fragment calls
@@ -477,7 +508,10 @@ def run(
             paths += [
                 p
                 for p in binding_sources(root, cfg, component)
-                if p.exists() and p not in paths
+                if LK.exists(
+                    p, LK.absent("whether a path run writes or reads is there")
+                )
+                and p not in paths
             ]
     preserved_h: dict[str, str] = {}
     preserved_c: dict[str, str] = {}
@@ -489,7 +523,9 @@ def run(
     # never covered it either — this is its declaration-level peer.
     preserved_max_out: dict[str, str] = {}
     if not discard:
-        if core_h.exists():
+        if LK.exists(
+            core_h, LK.absent("whether a path run writes or reads is there")
+        ):
             _h_text = core_h.read_text(encoding="utf-8")
             preserved_max_out = max_out_prototypes(
                 _h_text, C.max_out_symbols(cfg, component)
@@ -497,7 +533,9 @@ def run(
             preserved_h = _extract_c_function_bodies(
                 _h_text, require_static=False
             )
-        if core_c.exists():
+        if LK.exists(
+            core_c, LK.absent("whether a path run writes or reads is there")
+        ):
             preserved_c = _extract_c_function_bodies(
                 core_c.read_text(encoding="utf-8"), require_static=False
             )
@@ -519,10 +557,14 @@ def run(
                     why=LK.writes("the files a rebuild deletes and rewrites"),
                 )
             )
-            if p.is_dir()
+            if LK.is_dir(
+                p, LK.absent("whether a path run writes or reads is there")
+            )
             else [p]
         )
-        if f.is_file()
+        if LK.is_file(
+            f, LK.absent("whether a path run writes or reads is there")
+        )
         and f not in (core_h, core_c)
         and not C.may_write_module_file(cfg, module, root, f)
     }
@@ -532,7 +574,9 @@ def run(
             f"deleted and rebuilt from {C.FILENAME}:"
         )
         for p in paths:
-            print(f"  {p}{'/' if p.is_dir() else ''}")
+            print(
+                f"  {p}{'/' if LK.is_dir(p, LK.absent('whether a path run writes or reads is there')) else ''}"
+            )
         print()
         if discard:
             print(
@@ -594,7 +638,9 @@ def run(
         # precedent: a second apply when the header changed under it).
         _apply.run(root)
 
-    if preserved_h and core_h.exists():
+    if preserved_h and LK.exists(
+        core_h, LK.absent("whether a path run writes or reads is there")
+    ):
         restored = _restore_c_function_bodies(
             core_h.read_text(encoding="utf-8"),
             preserved_h,
@@ -602,7 +648,9 @@ def run(
         )
         _textio.write_text(core_h, restored)
         print(f"  restore hand-written bodies in {core_h}")
-    if preserved_c and core_c.exists():
+    if preserved_c and LK.exists(
+        core_c, LK.absent("whether a path run writes or reads is there")
+    ):
         restored = _restore_c_function_bodies(
             core_c.read_text(encoding="utf-8"),
             preserved_c,
@@ -620,7 +668,10 @@ def run(
         lost = [
             f"{path.name}: {line}"
             for path, old in ((core_h, old_core_h), (core_c, old_core_c))
-            if old is not None and path.exists()
+            if old is not None
+            and LK.exists(
+                path, LK.absent("whether a path run writes or reads is there")
+            )
             for line in lost_conditionals(
                 old, path.read_text(encoding="utf-8")
             )
@@ -641,7 +692,9 @@ def run(
     # leaves a binding calling the restored prototype with the wrong number of
     # arguments. It runs only when a declaration actually changed, which is
     # never for a project that has not overridden one.
-    if preserved_max_out and core_h.exists():
+    if preserved_max_out and LK.exists(
+        core_h, LK.absent("whether a path run writes or reads is there")
+    ):
         restored, changed = restore_max_out_prototypes(
             core_h.read_text(encoding="utf-8"), preserved_max_out
         )
@@ -658,7 +711,12 @@ def run(
         for f, data in held.items():
             f.parent.mkdir(parents=True, exist_ok=True)
             # gh-2947: unchanged is no write, through a link or not.
-            if not (f.is_file() and f.read_bytes() == data):
+            if not (
+                LK.is_file(
+                    f, LK.absent("whether a path run writes or reads is there")
+                )
+                and f.read_bytes() == data
+            ):
                 f.write_bytes(data)
             kept(f)
         # The link-check table is derived from the binding, which may be

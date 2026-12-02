@@ -74,7 +74,12 @@ def _resolve_includes(root: Path, includes: list[str]) -> list[Path]:
             matches = sorted(root.glob(entry))
         else:
             matches = [root / entry]
-            if not matches[0].exists():
+            if not LK.exists(
+                matches[0],
+                LK.check(
+                    "whether a path _resolve_includes asks about is there"
+                ),
+            ):
                 raise FileNotFoundError(
                     f"include not found: {entry} (relative to {root})"
                 )
@@ -82,10 +87,20 @@ def _resolve_includes(root: Path, includes: list[str]) -> list[Path]:
             if p not in seen:
                 # A link to a directory matches `objects/*.toml` as any
                 # name does, and reading it ends in `IsADirectoryError`.
-                if p.is_dir():
+                if LK.is_dir(
+                    p,
+                    LK.check(
+                        "whether a path _resolve_includes asks about is there"
+                    ),
+                ):
                     what = (
                         "a symlink to a directory"
-                        if p.is_symlink()
+                        if LK.is_symlink(
+                            p,
+                            LK.check(
+                                "whether a path _resolve_includes asks about is there"
+                            ),
+                        )
                         else "a directory"
                     )
                     _refuse(
@@ -110,7 +125,9 @@ def manifest_files(root: Path) -> list[Path]:
     (gh-2299). A missing ``just-makeit.toml`` is left out, not an error.
     """
     main = root / FILENAME
-    if not main.is_file():
+    if not LK.is_file(
+        main, LK.check("whether a path manifest_files asks about is there")
+    ):
         return []
     raw = load_manifest(root)
     return [main, *_resolve_includes(root, raw.get("include") or [])]
@@ -172,7 +189,9 @@ def load_manifest(root: Path) -> dict:
     need to inspect or modify the manifest itself; consumers wanting the
     merged project should call `load`."""
     path = root / FILENAME
-    if not path.exists():
+    if not LK.exists(
+        path, LK.check("whether a path load_manifest asks about is there")
+    ):
         return {}
     with path.open("rb") as f:
         return tomllib.load(f)
@@ -1418,7 +1437,10 @@ def _provenance(
     owners: dict[str, Path] = {}
     module_owners: dict[str, Path] = {}
     manifest_path = root / FILENAME
-    if not manifest_path.exists():
+    if not LK.exists(
+        manifest_path,
+        LK.check("whether a path _provenance asks about is there"),
+    ):
         return owners, module_owners, []
     with manifest_path.open("rb") as f:
         manifest = tomllib.load(f)
@@ -2262,7 +2284,9 @@ def _write_doc(path: Path, cfg: dict, include_list: list[str] | None) -> None:
     there is nothing to preserve, and the whole test suite pins that text.
     """
 
-    if not path.exists():
+    if not LK.exists(
+        path, LK.absent("whether a path _write_doc writes or reads is there")
+    ):
         text = _dump(cfg)
         if include_list:
             text = f"include = {_toml_string_array(include_list)}\n\n" + text
@@ -2550,7 +2574,10 @@ def save(root: Path, cfg: dict) -> None:
     # very first save has to reach disk or every replay step after it exits
     # with "no just-makeit.toml found". That write is the bootstrap one; the
     # hundreds that follow are what this exists to collapse.
-    if _DEFERRED is not None and (root / FILENAME).exists():
+    if _DEFERRED is not None and LK.exists(
+        root / FILENAME,
+        LK.absent("whether a path save writes or reads is there"),
+    ):
         _DEFERRED[_deferral_key(root)] = _copy.deepcopy(cfg)
         return
     manifest_path = root / FILENAME
@@ -2636,7 +2663,15 @@ def save(root: Path, cfg: dict) -> None:
                 # gh-2947: nothing is deleted through a link; the fragment
                 # is emptied, so nothing declares the sections any more.
                 # One outside the project is refused by that write.
-                if fragment_path.is_file() and fragment_path.read_bytes():
+                if (
+                    LK.is_file(
+                        fragment_path,
+                        LK.absent(
+                            "whether a path save writes or reads is there"
+                        ),
+                    )
+                    and fragment_path.read_bytes()
+                ):
                     _textio.write_text(fragment_path, "")
                     print(
                         f"  empty   {fragment_path}  (behind a symlink;"
@@ -4823,7 +4858,12 @@ def declined_python_benches(root: Path, cfg: dict) -> "list[str]":
         if not is_no_python_bench(cfg, comp):
             continue
         f = python_bench_file(root, cfg, comp)
-        if f.is_file():
+        if LK.is_file(
+            f,
+            LK.check(
+                "whether a path declined_python_benches asks about is there"
+            ),
+        ):
             out.append(f.relative_to(root).as_posix())
     return out
 
@@ -5120,7 +5160,16 @@ def may_write_module_file(
     """
     if module is not None and is_no_generate_module(cfg, module):
         return False
-    if root is None or path is None or not path.is_file():
+    if (
+        root is None
+        or path is None
+        or not LK.is_file(
+            path,
+            LK.check(
+                "whether a path may_write_module_file asks about is there"
+            ),
+        )
+    ):
         return True
     from ._links import name_in
 

@@ -36,6 +36,7 @@ from . import _types as T
 from ._keys import is_set
 from ._docstring import struct_member_doc
 from ._keys import truthy
+from . import _links as LK
 
 
 class RecordField(NamedTuple):
@@ -1683,7 +1684,9 @@ def record_defined(root: "Path", header: "Path", record: str) -> bool:
     from ._docstring import extract_struct_member_docs
     from ._object import _included_member_docs
 
-    if not header.is_file():
+    if not LK.is_file(
+        header, LK.check("whether a path record_defined asks about is there")
+    ):
         return False
     text = header.read_text(encoding="utf-8")
     if record in extract_struct_member_docs(text):

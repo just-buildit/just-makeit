@@ -588,15 +588,28 @@ def write(root: Path, cfg: dict, comp: str, pkg: str) -> bool:
         if C.is_header_only(cfg, comp)
         else INC.src_path(root, comp, cfg) / f"{comp}_core.c"
     )
-    core_c = core.read_text(encoding="utf-8") if core.exists() else ""
+    core_c = (
+        core.read_text(encoding="utf-8")
+        if LK.exists(
+            core, LK.absent("whether a path write writes or reads is there")
+        )
+        else ""
+    )
     text = render(cfg, comp, pkg, found, core_c, root)
     out = file_for(root, cfg, comp, C.module_of(cfg, comp))
     if not text:
-        if out.exists():
+        if LK.exists(
+            out, LK.absent("whether a path write writes or reads is there")
+        ):
             LK.remove(out)
             return True
         return False
-    if out.exists() and out.read_text(encoding="utf-8") == text:
+    if (
+        LK.exists(
+            out, LK.absent("whether a path write writes or reads is there")
+        )
+        and out.read_text(encoding="utf-8") == text
+    ):
         return False
     out.parent.mkdir(parents=True, exist_ok=True)
     _textio.write_text(out, text)
@@ -613,7 +626,9 @@ def sync(root: Path, cfg: dict, comp: str, pkg: str) -> None:
     whichever command did it (gh-1984).
     """
     out = file_for(root, cfg, comp, C.module_of(cfg, comp))
-    existed = out.exists()
+    existed = LK.exists(
+        out, LK.absent("whether a path sync writes or reads is there")
+    )
     # gh-2906: through the one write guard, as `apply` writes it; a kept
     # file is announced by the guard, so nothing is printed here for it.
     from ._apply import held_writes
@@ -623,9 +638,16 @@ def sync(root: Path, cfg: dict, comp: str, pkg: str) -> None:
         lambda: write(root, cfg, comp, pkg),
         module=C.module_of(cfg, comp),
     )  # fmt: skip
-    if not changed and not (existed and not out.exists()):
+    if not changed and not (
+        existed
+        and not LK.exists(
+            out, LK.absent("whether a path sync writes or reads is there")
+        )
+    ):
         return
-    if not out.exists():
+    if not LK.exists(
+        out, LK.absent("whether a path sync writes or reads is there")
+    ):
         verb = "remove"
     else:
         verb = "update" if existed else "create"

@@ -357,7 +357,10 @@ def _changed_report(
             continue
         seen.add(rel)
         real = root / rel
-        if not real.is_file():
+        if not LK.is_file(
+            real,
+            LK.check("whether a path _changed_report asks about is there"),
+        ):
             continue
         now = _digests(real.read_bytes())
         if rel not in before:
@@ -376,7 +379,10 @@ def superseded_advice(root: Path, old: str, new: str) -> str:
     old file exists; once both do, jm cannot tell which holds the author's
     edits, so merging them is the author's.
     """
-    if (root / new).is_file():
+    if LK.is_file(
+        root / new,
+        LK.check("whether a path superseded_advice asks about is there"),
+    ):
         return (
             f"{old} is superseded by {new}, which is the file jm maintains."
             f" Merge anything you added to {old} into {new}, then delete"
@@ -739,7 +745,11 @@ def refuse_stale_hooks(root: Path) -> None:
             "*.c",
             why=LK.check("a hook that defines an enum table"),
         )
-        if p.name.endswith(_extrahook.HOOK_SUFFIXES) and p.is_file()
+        if p.name.endswith(_extrahook.HOOK_SUFFIXES)
+        and LK.is_file(
+            p,
+            LK.check("whether a path refuse_stale_hooks asks about is there"),
+        )
     ]
     if any(
         "_enum" in p.read_text(encoding="utf-8", errors="replace")
@@ -786,9 +796,12 @@ def enum_fragment_errors(cfg: dict, project_root: Path) -> None:
                 cname, ctx.get("frag_id", ctx["component"])
             )
             frag = ext_dir / name
-            if not frag.is_file() or (
-                ctx.get("fragment_kind") == C.FRAGMENT_GENERATED
-            ):
+            if not LK.is_file(
+                frag,
+                LK.absent(
+                    "whether a path enum_fragment_errors writes or reads is there"
+                ),
+            ) or (ctx.get("fragment_kind") == C.FRAGMENT_GENERATED):
                 continue
             if not C.may_write_module_file(cfg, mod, kept, frag):
                 continue
@@ -840,7 +853,16 @@ def _refuse_unverified_moves(
     """
     by_name = INC.relocations_by_name(root)
     pending = {
-        n: [p for p in pairs if (root / p[0]).is_file()]
+        n: [
+            p
+            for p in pairs
+            if LK.is_file(
+                root / p[0],
+                LK.absent(
+                    "whether a path _refuse_unverified_moves writes or reads is there"
+                ),
+            )
+        ]
         for n, pairs in by_name.items()
     }
     pending = {n: v for n, v in pending.items() if v}
@@ -869,7 +891,12 @@ def _refuse_unverified_moves(
         if n not in unplaced
         and n not in hand
         and INC.src_dir(n, applied_cfg) != INC.src_dir(n, cfg)
-        and (d := INC.src_path(root, n, applied_cfg)).is_dir()
+        and LK.is_dir(
+            d := INC.src_path(root, n, applied_cfg),
+            LK.absent(
+                "whether a path _refuse_unverified_moves writes or reads is there"
+            ),
+        )
         and LK.files(
             d,
             "*",
@@ -888,7 +915,12 @@ def _refuse_unverified_moves(
                 replay_project(owner, t2, root, prefix_checks=False)
                 for name in suspect:
                     rel = INC.src_rel(name, "CMakeLists.txt", owner)
-                    if (t2 / rel).is_file():
+                    if LK.is_file(
+                        t2 / rel,
+                        LK.absent(
+                            "whether a path _refuse_unverified_moves writes or reads is there"
+                        ),
+                    ):
                         renders[name].append(
                             (t2 / rel).read_text(encoding="utf-8")
                         )
@@ -896,7 +928,16 @@ def _refuse_unverified_moves(
         for name in suspect:
             rel = INC.src_rel(name, "CMakeLists.txt", applied_cfg)
             real = root / rel
-            text = real.read_text(encoding="utf-8") if real.is_file() else ""
+            text = (
+                real.read_text(encoding="utf-8")
+                if LK.is_file(
+                    real,
+                    LK.absent(
+                        "whether a path _refuse_unverified_moves writes or reads is there"
+                    ),
+                )
+                else ""
+            )
             if any(
                 _cmake_is_jms(text, r, name, applied_cfg)
                 for r in renders[name]
@@ -992,10 +1033,14 @@ def _never_placed(
         first = INC.core_h(root, name, cfg)
     else:
         first = INC.src_path(root, name, cfg) / f"{name}_core.c"
-    if first.is_file():
+    if LK.is_file(
+        first, LK.check("whether a path _never_placed asks about is there")
+    ):
         return False
     top = root / "CMakeLists.txt"
-    if not top.is_file():
+    if not LK.is_file(
+        top, LK.check("whether a path _never_placed asks about is there")
+    ):
         return True
     line = INC.subdir_line(name, cfg).rstrip("\n")
     # jm's own wiring is the run under its sentinels; the same line the
@@ -1027,7 +1072,12 @@ def _new_places(
     landing: "dict[str, set[Path]]" = {}
     for n, pairs in by_name.items():
         for o, dest in pairs:
-            if (root / o).is_file():
+            if LK.is_file(
+                root / o,
+                LK.absent(
+                    "whether a path _new_places writes or reads is there"
+                ),
+            ):
                 landing.setdefault(n, set()).add((root / dest).parent)
     hand = {
         C.module_paths(m).cname
@@ -1056,7 +1106,12 @@ def _new_places(
             dirs = sorted(own)
         files: "list[tuple[str, bytes]]" = []
         for d in dirs:
-            if d.is_dir():
+            if LK.is_dir(
+                d,
+                LK.absent(
+                    "whether a path _new_places writes or reads is there"
+                ),
+            ):
                 files += [
                     (f.relative_to(root).as_posix(), f.read_bytes())
                     for f in LK.files(
@@ -1107,13 +1162,28 @@ def _refuse_unowned_new_places(
         # Unknown placement with a CMakeLists there: it must be jm's
         # render. With none, nothing of jm's is there to show, and the
         # place is asked as a new one, below.
-        if unknown and (root / rel).is_file():
+        if unknown and LK.is_file(
+            root / rel,
+            LK.check(
+                "whether a path _refuse_unowned_new_places asks about is there"
+            ),
+        ):
             if temp_root is None:
                 continue
             real, mine = root / rel, temp_root / rel
             if (
-                real.is_file()
-                and mine.is_file()
+                LK.is_file(
+                    real,
+                    LK.check(
+                        "whether a path _refuse_unowned_new_places asks about is there"
+                    ),
+                )
+                and LK.is_file(
+                    mine,
+                    LK.check(
+                        "whether a path _refuse_unowned_new_places asks about is there"
+                    ),
+                )
                 and _cmake_is_jms(
                     real.read_text(encoding="utf-8"),
                     mine.read_text(encoding="utf-8"),
@@ -1159,17 +1229,32 @@ def _refuse_unowned_new_places(
             # core header, or one jm renders there, is asked of it.
             # A kind module's directories hold the author's backing beside
             # jm's binding by design: only what jm renders there is asked.
-            if name in kinds and not mine.is_file():
+            if name in kinds and not LK.is_file(
+                mine,
+                LK.check(
+                    "whether a path _refuse_unowned_new_places asks about is there"
+                ),
+            ):
                 continue
             if (
                 rel.startswith(headers)
-                and not mine.is_file()
+                and not LK.is_file(
+                    mine,
+                    LK.check(
+                        "whether a path _refuse_unowned_new_places asks about is there"
+                    ),
+                )
                 and rel not in sacred
             ):
                 continue
             if (
                 (rel in sacred and name not in kinds)
-                or not mine.is_file()
+                or not LK.is_file(
+                    mine,
+                    LK.check(
+                        "whether a path _refuse_unowned_new_places asks about is there"
+                    ),
+                )
                 or mine.read_bytes() != data
             ):
                 bad.append(rel)
@@ -1372,7 +1457,10 @@ def _replay(cfg: dict, temp_root: Path, project_root: Path) -> None:
     for cname in [C.module_paths(m).cname for m in mods] + list(standalone):
         src_dir = INC.src_path(project_root, cname, cfg)
         dst_dir = INC.src_path(temp_root, cname, cfg)
-        if src_dir.is_dir():
+        if LK.is_dir(
+            src_dir,
+            LK.absent("whether a path _replay writes or reads is there"),
+        ):
             dst_dir.mkdir(parents=True, exist_ok=True)
             for extra in LK.files(
                 src_dir,
@@ -1937,7 +2025,12 @@ def _patch_step_impls(root: Path, cfg: dict) -> list[Path]:
         if impl_body is None:
             continue
         h_path = INC.core_h(root, comp, cfg)
-        if not h_path.exists():
+        if not LK.exists(
+            h_path,
+            LK.absent(
+                "whether a path _patch_step_impls writes or reads is there"
+            ),
+        ):
             continue
         original = h_path.read_text(encoding="utf-8")
         marker = _impl_marker(comp, root)
@@ -2018,7 +2111,12 @@ def _patch_destroy_signatures(root: Path, cfg: dict) -> list[Path]:
         void_decl = re.compile(rf"\bvoid(\s+){csym}_destroy\b")
 
         h_path = INC.core_h(root, comp, cfg)
-        if h_path.exists():
+        if LK.exists(
+            h_path,
+            LK.absent(
+                "whether a path _patch_destroy_signatures writes or reads is there"
+            ),
+        ):
             text = h_path.read_text(encoding="utf-8")
             new = void_decl.sub(rf"int\g<1>{csym}_destroy", text)
             if new != text:
@@ -2026,7 +2124,12 @@ def _patch_destroy_signatures(root: Path, cfg: dict) -> list[Path]:
                 patched.append(h_path)
 
         c_path = INC.src_path(root, comp, cfg) / f"{comp}_core.c"
-        if not c_path.exists():
+        if not LK.exists(
+            c_path,
+            LK.absent(
+                "whether a path _patch_destroy_signatures writes or reads is there"
+            ),
+        ):
             continue
         text = c_path.read_text(encoding="utf-8")
         new = void_decl.sub(rf"int\g<1>{csym}_destroy", text)
@@ -2117,7 +2220,20 @@ def _refuse_owned_that_would_lose(
     blocked: list = []
     for rel in sorted(owned):
         dst, src = root / rel, temp_root / rel
-        if not (dst.is_file() and src.is_file()):
+        if not (
+            LK.is_file(
+                dst,
+                LK.check(
+                    "whether a path _refuse_owned_that_would_lose asks about is there"
+                ),
+            )
+            and LK.is_file(
+                src,
+                LK.check(
+                    "whether a path _refuse_owned_that_would_lose asks about is there"
+                ),
+            )
+        ):
             continue
         existing = dst.read_text(encoding="utf-8")
         if is_owned_render(existing, dst.name):
@@ -2204,9 +2320,12 @@ def _owned_scaffolds(temp_root: Path, root: Path) -> set:
         for src in temp_root.glob(pattern):
             rel = src.relative_to(temp_root)
             dst = root / rel
-            if dst.is_file() and is_owned_render(
-                dst.read_text(encoding="utf-8"), dst.name
-            ):
+            if LK.is_file(
+                dst,
+                LK.check(
+                    "whether a path _owned_scaffolds asks about is there"
+                ),
+            ) and is_owned_render(dst.read_text(encoding="utf-8"), dst.name):
                 out.add(rel)
     return out
 
@@ -2232,7 +2351,16 @@ def _other_backend_makefile(cfg: dict, project_root: Path) -> "str | None":
         troot = Path(tmp)
         replay_project(flipped, troot, project_root)
         mf = troot / "Makefile"
-        return mf.read_text(encoding="utf-8") if mf.is_file() else None
+        return (
+            mf.read_text(encoding="utf-8")
+            if LK.is_file(
+                mf,
+                LK.check(
+                    "whether a path _other_backend_makefile asks about is there"
+                ),
+            )
+            else None
+        )
 
 
 def reconcile_backend_makefile(
@@ -2249,7 +2377,12 @@ def reconcile_backend_makefile(
     from . import _new
 
     mf = temp_root / "Makefile"
-    if not mf.is_file():
+    if not LK.is_file(
+        mf,
+        LK.absent(
+            "whether a path reconcile_backend_makefile writes or reads is there"
+        ),
+    ):
         return None
     current = mf.read_text(encoding="utf-8")
     other = _new.other_backend(cfg)
@@ -2301,12 +2434,32 @@ def _relocate_native(root: Path) -> "list[Path]":
     from . import _upgrade
 
     moves = INC.relocations(root)
-    pending = [(o, n) for o, n in moves if (root / o).is_file()]
+    pending = [
+        (o, n)
+        for o, n in moves
+        if LK.is_file(
+            root / o,
+            LK.absent(
+                "whether a path _relocate_native writes or reads is there"
+            ),
+        )
+    ]
     _upgrade._rename_superseded(root, pending)
     landed = [
         (o, n)
         for o, n in moves
-        if (root / n).is_file() and not (root / o).exists()
+        if LK.is_file(
+            root / n,
+            LK.absent(
+                "whether a path _relocate_native writes or reads is there"
+            ),
+        )
+        and not LK.exists(
+            root / o,
+            LK.absent(
+                "whether a path _relocate_native writes or reads is there"
+            ),
+        )
     ]
     # Switching back to flat empties the mirrored directories, and a move out
     # of the nested layout the module's directories above them: an empty one
@@ -2315,7 +2468,21 @@ def _relocate_native(root: Path) -> "list[Path]":
     for old, _new in landed:
         d = (root / old).parent
         while d not in tops and root in d.parents:
-            if d.is_symlink() or not d.is_dir() or any(d.iterdir()):
+            if (
+                LK.is_symlink(
+                    d,
+                    LK.absent(
+                        "whether a path _relocate_native writes or reads is there"
+                    ),
+                )
+                or not LK.is_dir(
+                    d,
+                    LK.absent(
+                        "whether a path _relocate_native writes or reads is there"
+                    ),
+                )
+                or any(d.iterdir())
+            ):
                 break
             d.rmdir()
             d = d.parent
@@ -2347,7 +2514,12 @@ def _relocate_native(root: Path) -> "list[Path]":
         *_libwiring.with_hooks(INC.src_cmakelists(root, C.load(root))),
     ]
     for path in build_files:
-        if not path.is_file():
+        if not LK.is_file(
+            path,
+            LK.absent(
+                "whether a path _relocate_native writes or reads is there"
+            ),
+        ):
             continue
         text = path.read_text(encoding="utf-8")
         new = text
@@ -2422,7 +2594,10 @@ def _include_left_dirs(
     inserts: "dict[int, list[str]]" = {}
     for old, new in landed:
         left = Path(old).parent.as_posix()
-        if not (root / left).is_dir():
+        if not LK.is_dir(
+            root / left,
+            LK.check("whether a path _include_left_dirs asks about is there"),
+        ):
             continue
         want = f"${{CMAKE_SOURCE_DIR}}/{left}"
         for call, _s, end in spans:
@@ -2483,16 +2658,27 @@ def _sync_missing(
         ),
         key=lambda q: q.as_posix(),
     ):
-        if not src.is_file():
+        if not LK.is_file(
+            src,
+            LK.absent("whether a path _sync_missing writes or reads is there"),
+        ):
             continue
         rel = src.relative_to(temp_root)
         if is_skipped(rel) or rel in renamed_to:
             continue
         dst = root / rel
-        if dst.exists() and not (owned and rel in owned):
+        if LK.exists(
+            dst,
+            LK.absent("whether a path _sync_missing writes or reads is there"),
+        ) and not (owned and rel in owned):
             continue
         if (
-            dst.exists()
+            LK.exists(
+                dst,
+                LK.absent(
+                    "whether a path _sync_missing writes or reads is there"
+                ),
+            )
             and honor
             and cfg is not None
             and not C.may_write_module_file(cfg, None, root, dst)
@@ -3039,12 +3225,23 @@ def holding(
     from ._object import kept
 
     held: "dict[Path, tuple[bytes, os.stat_result] | None]" = {
-        p: ((p.read_bytes(), p.stat()) if p.is_file() else None)
+        p: (
+            (p.read_bytes(), p.stat())
+            if LK.is_file(
+                p, LK.absent("whether a path holding writes or reads is there")
+            )
+            else None
+        )
         for p in paths
         if honor and not C.may_write_module_file(cfg, module, root, p)
     }
     before = {
-        p: p.read_bytes() for p in paths if p.is_file() and p not in held
+        p: p.read_bytes()
+        for p in paths
+        if LK.is_file(
+            p, LK.absent("whether a path holding writes or reads is there")
+        )
+        and p not in held
     }
     out = Held()
     try:
@@ -3054,21 +3251,47 @@ def holding(
             if p in held:
                 snap = held[p]
                 if snap is None:
-                    if p.is_file():
+                    if LK.is_file(
+                        p,
+                        LK.absent(
+                            "whether a path holding writes or reads is there"
+                        ),
+                    ):
                         # gh-2947: through a dangling link, what was
                         # created is its target; the link stays.
-                        if not p.is_symlink():
+                        if not LK.is_symlink(
+                            p,
+                            LK.absent(
+                                "whether a path holding writes or reads is there"
+                            ),
+                        ):
                             p.unlink()
                         elif LK.created(p):
                             p.resolve().unlink()
                     continue
                 data, st = snap
-                if not p.is_file() or p.read_bytes() != data:
+                if (
+                    not LK.is_file(
+                        p,
+                        LK.absent(
+                            "whether a path holding writes or reads is there"
+                        ),
+                    )
+                    or p.read_bytes() != data
+                ):
                     p.parent.mkdir(parents=True, exist_ok=True)
                     p.write_bytes(data)
                     os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))
                     kept(p)
-            elif p.is_file() and before.get(p) != p.read_bytes():
+            elif (
+                LK.is_file(
+                    p,
+                    LK.absent(
+                        "whether a path holding writes or reads is there"
+                    ),
+                )
+                and before.get(p) != p.read_bytes()
+            ):
                 out.changed.append(p)
 
 
@@ -3112,7 +3335,17 @@ def _overwrite_if_changed(
     ALLOWED rather than OK, and gh-426 dropped-symbol detection must see
     them too) instead of silently matching by never having written it.
     """
-    if not real.exists() or not temp.exists():
+    if not LK.exists(
+        real,
+        LK.absent(
+            "whether a path _overwrite_if_changed writes or reads is there"
+        ),
+    ) or not LK.exists(
+        temp,
+        LK.absent(
+            "whether a path _overwrite_if_changed writes or reads is there"
+        ),
+    ):
         return False
     # gh-2906: the one question every writer asks (`C.may_write_module_file`).
     # *rel* names *real* from the project root, so the root is that many
@@ -3287,7 +3520,10 @@ def _warn_dropped_cmake(
     # package, so it is read off the path, not rebuilt from its name.
     src = real.parent.as_posix()
     for parent in real.parents:
-        if (parent / "just-makeit.toml").is_file():
+        if LK.is_file(
+            parent / "just-makeit.toml",
+            LK.check("whether a path _warn_dropped_cmake asks about is there"),
+        ):
             src = real.parent.relative_to(parent).as_posix()
             break
     _report.warn(
@@ -3338,7 +3574,17 @@ def _reconcile_object_core_cmake(
     Returns True if the file changed. What it writes is
     :func:`_reconciled_object_core_cmake`'s, which `apply`'s gh-1840
     refusal reads before anything is written."""
-    if not real.exists() or not temp.exists():
+    if not LK.exists(
+        real,
+        LK.absent(
+            "whether a path _reconcile_object_core_cmake writes or reads is there"
+        ),
+    ) or not LK.exists(
+        temp,
+        LK.absent(
+            "whether a path _reconcile_object_core_cmake writes or reads is there"
+        ),
+    ):
         return False
     original = real.read_text(encoding="utf-8")
     new = _reconciled_object_core_cmake(
@@ -3451,9 +3697,12 @@ def _refuse_cmake_that_would_lose(
         d = temp.parent.name
         rel = temp.relative_to(temp_root).as_posix()
         real = root / rel
-        if not real.is_file() or not C.may_write_module_file(
-            cfg, None, root, real
-        ):
+        if not LK.is_file(
+            real,
+            LK.absent(
+                "whether a path _refuse_cmake_that_would_lose writes or reads is there"
+            ),
+        ) or not C.may_write_module_file(cfg, None, root, real):
             continue
         original = real.read_text(encoding="utf-8")
         written = temp.read_text(encoding="utf-8")
@@ -3533,7 +3782,12 @@ def ask_before_rewriting_cmake(
     _report.Refusal
         When *text* would erase an OBJECT library *real* declares.
     """
-    if not real.is_file():
+    if not LK.is_file(
+        real,
+        LK.absent(
+            "whether a path ask_before_rewriting_cmake writes or reads is there"
+        ),
+    ):
         return
     original = real.read_text(encoding="utf-8")
     if original == text:
@@ -3585,11 +3839,17 @@ def _refresh_core_h_decls(
     inside a header the author owns. See :func:`_refresh_family_invocation`.
 
     Returns True if the real header changed."""
-    if not temp.exists():
+    if not LK.exists(
+        temp,
+        LK.check("whether a path _refresh_core_h_decls asks about is there"),
+    ):
         return False
     from ._init import _core_h_decl_lines, _inject_decls_into_core_h
 
-    if not real.exists():
+    if not LK.exists(
+        real,
+        LK.check("whether a path _refresh_core_h_decls asks about is there"),
+    ):
         # Nothing to merge into — _sync_missing copies the temp header.
         return False
     decls = _core_h_decl_lines(temp.read_text(encoding="utf-8"))
@@ -3708,7 +3968,12 @@ def family_invocation_problems(
     for comp in C.components(cfg):
         fam = C.core_family(cfg, comp)
         path = INC.core_h(root, comp, cfg)
-        if fam is None or not path.is_file():
+        if fam is None or not LK.is_file(
+            path,
+            LK.check(
+                "whether a path family_invocation_problems asks about is there"
+            ),
+        ):
             continue
         _, problem = _family_invocations(path.read_text(encoding="utf-8"), fam)
         if problem:
@@ -3727,7 +3992,12 @@ def missing_family_headers(root: Path, cfg: dict) -> "list[tuple[str, str]]":
     out = []
     for comp in C.components(cfg):
         fam = C.core_family(cfg, comp)
-        if fam and not INC.resolve(root, fam.header).is_file():
+        if fam and not LK.is_file(
+            INC.resolve(root, fam.header),
+            LK.check(
+                "whether a path missing_family_headers asks about is there"
+            ),
+        ):
             out.append((comp, fam.header))
     return out
 
@@ -3840,7 +4110,13 @@ def _sync_aggregates(
     # gh-2906: every write below asks `C.may_write_module_file` through
     # `held_writes`, as the module loop's glue does through
     # `_overwrite_if_changed`.
-    if real_cmake.exists() and temp_cmake.exists():
+    if LK.exists(
+        real_cmake,
+        LK.absent("whether a path _sync_aggregates writes or reads is there"),
+    ) and LK.exists(
+        temp_cmake,
+        LK.absent("whether a path _sync_aggregates writes or reads is there"),
+    ):
         if only_comp is not None:
             if held_writes(
                 cfg,
@@ -3862,7 +4138,10 @@ def _sync_aggregates(
             ):
                 updated.append(real_cmake)
     # Maintain the external-deps sentinel block regardless of --only.
-    if real_cmake.exists():
+    if LK.exists(
+        real_cmake,
+        LK.absent("whether a path _sync_aggregates writes or reads is there"),
+    ):
         if held_writes(
             cfg,
             root,
@@ -3873,7 +4152,13 @@ def _sync_aggregates(
             if real_cmake not in updated:
                 updated.append(real_cmake)
     # gh-1589: and the managed install block, likewise.
-    if real_cmake.exists() and temp_cmake.exists():
+    if LK.exists(
+        real_cmake,
+        LK.absent("whether a path _sync_aggregates writes or reads is there"),
+    ) and LK.exists(
+        temp_cmake,
+        LK.absent("whether a path _sync_aggregates writes or reads is there"),
+    ):
         if held_writes(
             cfg,
             root,
@@ -3887,7 +4172,17 @@ def _sync_aggregates(
     umbrella = INC.path(root, f"{pkg}.h")
     temp_umbrella = INC.path(temp_root, f"{pkg}.h")
     if only_comp is not None:
-        if umbrella.exists() and temp_umbrella.exists():
+        if LK.exists(
+            umbrella,
+            LK.absent(
+                "whether a path _sync_aggregates writes or reads is there"
+            ),
+        ) and LK.exists(
+            temp_umbrella,
+            LK.absent(
+                "whether a path _sync_aggregates writes or reads is there"
+            ),
+        ):
             if held_writes(
                 cfg,
                 root,
@@ -3901,7 +4196,12 @@ def _sync_aggregates(
     else:
         # gh-1985: the replay's umbrella in the one include order, from the
         # REAL manifest, as `_splice_cmake_components` orders the CMakeLists.
-        if temp_umbrella.exists():
+        if LK.exists(
+            temp_umbrella,
+            LK.absent(
+                "whether a path _sync_aggregates writes or reads is there"
+            ),
+        ):
             from ._init import order_umbrella_includes
 
             _textio.write_text(
@@ -3921,7 +4221,13 @@ def _sync_aggregates(
 
     pkg_init = root / "src" / pkg / "__init__.py"
     temp_pkg_init = temp_root / "src" / pkg / "__init__.py"
-    if pkg_init.exists() and temp_pkg_init.exists():
+    if LK.exists(
+        pkg_init,
+        LK.absent("whether a path _sync_aggregates writes or reads is there"),
+    ) and LK.exists(
+        temp_pkg_init,
+        LK.absent("whether a path _sync_aggregates writes or reads is there"),
+    ):
         if held_writes(
             cfg,
             root,
@@ -4002,7 +4308,17 @@ def _sync_aggregates(
 
         mod_init = root / "src" / pkg / out_pkg / "__init__.py"
         temp_mod_init = temp_root / "src" / pkg / out_pkg / "__init__.py"
-        if mod_init.exists() and temp_mod_init.exists():
+        if LK.exists(
+            mod_init,
+            LK.absent(
+                "whether a path _sync_aggregates writes or reads is there"
+            ),
+        ) and LK.exists(
+            temp_mod_init,
+            LK.absent(
+                "whether a path _sync_aggregates writes or reads is there"
+            ),
+        ):
             if held_writes(
                 cfg,
                 root,
@@ -4165,7 +4481,12 @@ def _sync_aggregates(
             ),
         ):
             _dst = temp_root / _rel
-            if _dst.exists():
+            if LK.exists(
+                _dst,
+                LK.absent(
+                    "whether a path _sync_aggregates writes or reads is there"
+                ),
+            ):
                 _textio.write_text(_dst, _render(_ctx))
         # Glue — pure boilerplate, no user content. Overwrite from the
         # freshly-rendered scaffold so manifest edits reach the binding,
@@ -4232,7 +4553,12 @@ def _sync_aggregates(
         if C.hand_written_module(cfg, comp) is not None:
             continue
         core_h = INC.core_h(root, comp, cfg)
-        if not core_h.exists():
+        if not LK.exists(
+            core_h,
+            LK.absent(
+                "whether a path _sync_aggregates writes or reads is there"
+            ),
+        ):
             continue
         # gh-1310: a macro-family member takes the FULL reconcile a standalone
         # header gets. The measured reason the loop below is additive -- years
@@ -4338,7 +4664,12 @@ def _reconcile_procglobal_headers(
             if comp not in C.module_objects(cfg, only_mod):
                 continue
         rel = INC.rel(_procglobal.header_name(comp, cfg), root)
-        if not (temp_root / rel).is_file():
+        if not LK.is_file(
+            temp_root / rel,
+            LK.absent(
+                "whether a path _reconcile_procglobal_headers writes or reads is there"
+            ),
+        ):
             continue
         if _overwrite_if_changed(
             root / rel,
@@ -4371,7 +4702,10 @@ def _declared_method_decls(cfg: dict, comp: str, temp_root: Path) -> list[str]:
     sibling `_max_out`, and it is as undeclared as its method.
     """
     temp_h = INC.core_h(temp_root, comp, cfg)
-    if not temp_h.exists():
+    if not LK.exists(
+        temp_h,
+        LK.check("whether a path _declared_method_decls asks about is there"),
+    ):
         return []
     from ._init import _core_h_decl_lines
 
@@ -4596,7 +4930,10 @@ def component_core_sources(root: Path, comp: str) -> "list[str]":
         if p.name != f"{comp}_core.c"
     ]
     hdr = INC.core_h(root, comp)
-    if hdr.is_file():
+    if LK.is_file(
+        hdr,
+        LK.check("whether a path component_core_sources asks about is there"),
+    ):
         out.append(hdr.read_text(encoding="utf-8"))
     return out
 
@@ -4643,7 +4980,11 @@ def _undefined(
         real_dir = INC.src_path(root, comp, cfg)
         core_c = real_dir / f"{comp}_core.c"
         temp_c = INC.src_path(ref_root, comp, cfg) / f"{comp}_core.c"
-        if not core_c.exists() or not temp_c.exists():
+        if not LK.exists(
+            core_c, LK.check("whether a path _undefined asks about is there")
+        ) or not LK.exists(
+            temp_c, LK.check("whether a path _undefined asks about is there")
+        ):
             continue
         missing = [
             n
@@ -4659,7 +5000,10 @@ def _undefined(
         cmake = real_dir / "CMakeLists.txt"
         listed = (
             _object_core_extra_sources(cmake.read_text(encoding="utf-8"), comp)
-            if cmake.exists()
+            if LK.exists(
+                cmake,
+                LK.check("whether a path _undefined asks about is there"),
+            )
             else []
         )
         # gh-2942: a listed source that is a plain file in the project is
@@ -4719,7 +5063,13 @@ def _listed_source(root: Path, comp_dir: Path, src: str) -> "Path | None":
             return None
     except OSError:
         return None
-    return path if path.is_file() else None
+    return (
+        path
+        if LK.is_file(
+            path, LK.check("whether a path _listed_source asks about is there")
+        )
+        else None
+    )
 
 
 def undefined_beside_extra_sources(
@@ -4840,7 +5190,12 @@ def _reconcile_bench_cmake(root: Path, cfg: dict) -> list[Path]:
     updated: list[Path] = []
     for comp in C.components(cfg):
         cmake_path = INC.src_path(root, comp, cfg) / "CMakeLists.txt"
-        if not cmake_path.exists():
+        if not LK.exists(
+            cmake_path,
+            LK.absent(
+                "whether a path _reconcile_bench_cmake writes or reads is there"
+            ),
+        ):
             continue
         text = cmake_path.read_text(encoding="utf-8")
         if f"bench_{comp}_core" in text:
@@ -4906,7 +5261,10 @@ def _compose_fragment(root: Path, fragment_path: Path) -> Path:
     into `[module.X].objects`, in whichever file declares the module, so
     `_replay` routes it to the
     module directory instead of generating standalone files."""
-    if not fragment_path.exists():
+    if not LK.exists(
+        fragment_path,
+        LK.absent("whether a path _compose_fragment writes or reads is there"),
+    ):
         raise FileNotFoundError(f"fragment not found: {fragment_path}")
 
     with fragment_path.open("rb") as f:
@@ -4958,7 +5316,12 @@ def _compose_fragment(root: Path, fragment_path: Path) -> Path:
     dest = objects_dir / fragment_path.name
     src_resolved = fragment_path.resolve()
     if dest.resolve() != src_resolved:
-        if dest.exists():
+        if LK.exists(
+            dest,
+            LK.absent(
+                "whether a path _compose_fragment writes or reads is there"
+            ),
+        ):
             raise FileExistsError(
                 f"{dest} already exists. Move or rename the incoming "
                 f"fragment, or `jm remove` the object first."
@@ -5027,7 +5390,12 @@ def _dangling_object_fragments(root: Path, cfg: dict) -> list[str]:
         if comp in module_owned:
             continue
         cml = INC.src_path(root, comp, cfg) / "CMakeLists.txt"
-        if not cml.exists():
+        if not LK.exists(
+            cml,
+            LK.check(
+                "whether a path _dangling_object_fragments asks about is there"
+            ),
+        ):
             continue
         text = cml.read_text(encoding="utf-8")
         if not re.search(
@@ -5074,7 +5442,9 @@ def run(
     _report.reset()
 
     cfg_path = root / C.FILENAME
-    if not cfg_path.exists():
+    if not LK.exists(
+        cfg_path, LK.check("whether a path run asks about is there")
+    ):
         print(
             f"error: no {C.FILENAME} found in {root}.\n"
             "Run 'just-makeit new' first, or author a manifest to apply.",
@@ -5338,13 +5708,32 @@ def _apply_manifest(
     # A sacred core already at a new place needs no render to be foreign:
     # refused before anything moves next to it.
     _refuse_unowned_new_places(root, None, cfg, _new_place_files)
-    _moves = [(o, n) for o, n in INC.relocations(root) if (root / o).is_file()]
+    _moves = [
+        (o, n)
+        for o, n in INC.relocations(root)
+        if LK.is_file(
+            root / o,
+            LK.absent(
+                "whether a path _apply_manifest writes or reads is there"
+            ),
+        )
+    ]
     relocated = _relocate_native(root)
     # A moved file is the same file at a new path: it carries its "before"
     # digest along, so the report says what changed in it, not `create`
     # (gh-2427; a rename prints its own `renamed` line).
     for _old, _new in _moves:
-        if (root / _new).is_file() and not (root / _old).exists():
+        if LK.is_file(
+            root / _new,
+            LK.absent(
+                "whether a path _apply_manifest writes or reads is there"
+            ),
+        ) and not LK.exists(
+            root / _old,
+            LK.absent(
+                "whether a path _apply_manifest writes or reads is there"
+            ),
+        ):
             _before.setdefault(_new, _before.get(_old))
             _before.pop(_old, None)
     if any(p.name.endswith(".toml") for p in relocated):
@@ -5406,8 +5795,22 @@ def _apply_manifest(
 
         real_cf = root / ".clang-format"
         temp_cf = temp_root / ".clang-format"
-        rendered_cf = temp_cf.read_bytes() if temp_cf.is_file() else None
-        if C.c_formatting_on(cfg) and real_cf.is_file():
+        rendered_cf = (
+            temp_cf.read_bytes()
+            if LK.is_file(
+                temp_cf,
+                LK.absent(
+                    "whether a path _apply_manifest writes or reads is there"
+                ),
+            )
+            else None
+        )
+        if C.c_formatting_on(cfg) and LK.is_file(
+            real_cf,
+            LK.absent(
+                "whether a path _apply_manifest writes or reads is there"
+            ),
+        ):
             shutil.copy2(real_cf, temp_cf)
         _cfmt.format_project(temp_root, cfg, quiet=True)
         if rendered_cf is not None:

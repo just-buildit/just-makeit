@@ -34,6 +34,7 @@ import re
 from pathlib import Path
 
 from . import _config as C
+from . import _links as LK
 
 #: ``add_executable(<name> ...)`` at the start of a line. Deliberately
 #: lexical and deliberately narrow: this asks "is this exact name spelled
@@ -113,7 +114,9 @@ def declared_in_cmake(root: Path) -> frozenset[str]:
     []
     """
     cmake = root / "CMakeLists.txt"
-    if not cmake.exists():
+    if not LK.exists(
+        cmake, LK.check("whether a path declared_in_cmake asks about is there")
+    ):
         return frozenset()
     text = _without_jm_app_block(cmake.read_text(encoding="utf-8"))
     return frozenset(_ADD_EXECUTABLE_RE.findall(text))

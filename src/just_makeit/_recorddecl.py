@@ -41,6 +41,7 @@ from . import _record
 from . import _report
 from . import _script
 from . import _types as T
+from . import _links as LK
 
 
 def parse_field(spec: str) -> dict:
@@ -272,7 +273,9 @@ def run(
     then one spelling rather than two.
     """
     cfg_path = root / C.FILENAME
-    if not cfg_path.exists():
+    if not LK.exists(
+        cfg_path, LK.check("whether a path run asks about is there")
+    ):
         print(
             f"error: no {C.FILENAME} found in {root}.\n"
             "Run 'just-makeit new' first.",

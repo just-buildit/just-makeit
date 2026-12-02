@@ -40,6 +40,7 @@ from ._libwiring import (  # noqa: F401
     order_sections,
     splice_cmake_component,
 )
+from . import _links as LK
 
 
 def append_component_body(
@@ -144,7 +145,12 @@ def standalone_extra_include(
     slot existed.
     """
     extra = f"{component}_ext_extra.c"
-    if extra_methods or (INC.src_path(root, component) / extra).exists():
+    if extra_methods or LK.exists(
+        INC.src_path(root, component) / extra,
+        LK.check(
+            "whether a path standalone_extra_include asks about is there"
+        ),
+    ):
         return (
             f'#include "{extra}"  /* hand-written — jm never modifies */\n\n'
         )
@@ -347,7 +353,12 @@ def ensure_parent_packages(
     )
     for depth in range(1, len(parents) + 1):
         init = base.joinpath(*parents[:depth]) / "__init__.py"
-        if not init.exists():
+        if not LK.exists(
+            init,
+            LK.absent(
+                "whether a path ensure_parent_packages writes or reads is there"
+            ),
+        ):
             _write(init, R.SUBPACKAGE_INIT_PY)
             created.append(init)
     return created
@@ -785,7 +796,12 @@ def _inject_decls_into_core_h(
     ``TypeError`` rather than a header that happens to compile.
 
     Returns True if the header changed."""
-    if not path.exists():
+    if not LK.exists(
+        path,
+        LK.absent(
+            "whether a path _inject_decls_into_core_h writes or reads is there"
+        ),
+    ):
         return False
     if family is not None:
         from ._context._state import family_declarations
@@ -978,11 +994,17 @@ def _core_h_includes(
     """
     out: "list[tuple[str, str]]" = []
     for name in C.dep_names(C.shipped_deps(entries)):
-        if INC.core_h(root, name).exists():
+        if LK.exists(
+            INC.core_h(root, name),
+            LK.check("whether a path _core_h_includes asks about is there"),
+        ):
             inc = INC.core_include(name, root)
             out.append((inc, f'#include "{inc}" /* {DEP_MARK} {name} */'))
     for h in extra:
-        if INC.resolve(root, h).exists() and h not in dict(out):
+        if LK.exists(
+            INC.resolve(root, h),
+            LK.check("whether a path _core_h_includes asks about is there"),
+        ) and h not in dict(out):
             out.append((h, f'#include "{h}"'))
     return out
 
@@ -1050,7 +1072,10 @@ def unlinked_includes(
         if C.hand_written_module(cfg, comp) is not None:
             continue
         path = INC.core_h(root, comp, cfg)
-        if not path.is_file():
+        if not LK.is_file(
+            path,
+            LK.check("whether a path unlinked_includes asks about is there"),
+        ):
             continue
         shipped = {_dep_stem(n) for n in C.depends_on(cfg, comp)}
         test_only = {
@@ -1107,7 +1132,12 @@ def _inject_includes_into_core_h(
     removed (:func:`_drop_dep_includes`). The sacred struct and inline
     ``step()`` body are never touched. Returns True if changed.
     """
-    if not path.exists():
+    if not LK.exists(
+        path,
+        LK.absent(
+            "whether a path _inject_includes_into_core_h writes or reads is there"
+        ),
+    ):
         return False
     original = path.read_text(encoding="utf-8")
     text, gone = _drop_dep_includes(original, entries, extra, owner=root)
@@ -1145,7 +1175,12 @@ def _inject_struct_field(path: Path, comp: str, field_decl: str) -> bool:
     ``reset`` wiring (it is set via the property setter, not the constructor),
     so it can be added without rebuilding the sacred lifecycle.  Returns True
     if the header changed."""
-    if not path.exists():
+    if not LK.exists(
+        path,
+        LK.absent(
+            "whether a path _inject_struct_field writes or reads is there"
+        ),
+    ):
         return False
     text = path.read_text(encoding="utf-8")
     if field_decl.strip() in text:
@@ -1326,20 +1361,35 @@ def settle_aggregate_order(root: "Path") -> "list[Path]":
     cfg = C.load(root)
     changed = []
     cmake = root / "CMakeLists.txt"
-    if cmake.is_file():
+    if LK.is_file(
+        cmake,
+        LK.absent(
+            "whether a path settle_aggregate_order writes or reads is there"
+        ),
+    ):
         with tempfile.TemporaryDirectory(prefix="jm-settle-") as tmp:
             temp_root = Path(tmp) / C.project_name(cfg)
             _apply.replay_project(cfg, temp_root, root)
             temp_cmake = temp_root / "CMakeLists.txt"
             # gh-2906: through the one write guard, as `apply` splices it.
-            if temp_cmake.is_file():
+            if LK.is_file(
+                temp_cmake,
+                LK.absent(
+                    "whether a path settle_aggregate_order writes or reads is there"
+                ),
+            ):
                 with _apply.holding(cfg, root, [cmake]) as _h:
                     _apply._splice_cmake_components(cmake, temp_cmake, cfg)
                 changed += _h.changed
     for path, order in (
         (INC.path(root, f"{C.project_name(cfg)}.h"), order_umbrella_includes),
     ):
-        if not path.is_file():
+        if not LK.is_file(
+            path,
+            LK.absent(
+                "whether a path settle_aggregate_order writes or reads is there"
+            ),
+        ):
             continue
         text = path.read_text(encoding="utf-8")
         new = order(text, cfg)
@@ -1386,7 +1436,12 @@ def insert_umbrella_include(root: "Path", comp: str) -> bool:
     """
     cfg = C.load(root)
     umbrella = INC.path(root, f"{C.project_name(cfg)}.h")
-    if not umbrella.exists():
+    if not LK.exists(
+        umbrella,
+        LK.absent(
+            "whether a path insert_umbrella_include writes or reads is there"
+        ),
+    ):
         return False
     text = umbrella.read_text(encoding="utf-8")
     include_line = f'#include "{INC.core_include(comp, cfg)}"\n'
@@ -1707,7 +1762,9 @@ def run(
     require_param_names(f"object '{component}'", init_params)
 
     cfg_path = root / C.FILENAME
-    if not cfg_path.exists():
+    if not LK.exists(
+        cfg_path, LK.absent("whether a path run writes or reads is there")
+    ):
         print(
             f"error: no {C.FILENAME} found in {root}.\nRun 'just-makeit new' first.",
             file=sys.stderr,
@@ -2113,10 +2170,14 @@ def run(
 
     if perf:
         perf_h = INC.path(root, "jm_perf.h")
-        if not perf_h.exists():
+        if not LK.exists(
+            perf_h, LK.absent("whether a path run writes or reads is there")
+        ):
             _write(perf_h, r(R.JM_PERF_H))
         simd_h = INC.path(root, "jm_simd.h")
-        if not simd_h.exists():
+        if not LK.exists(
+            simd_h, LK.absent("whether a path run writes or reads is there")
+        ):
             _write(simd_h, R.JM_SIMD_H)
 
     core_h_tmpl = R.COMPONENT_CORE_H
@@ -2154,7 +2215,12 @@ def run(
     _write(
         core_h_path,
         r(core_h_tmpl),
-        "update" if core_h_path.exists() else "create",
+        "update"
+        if LK.exists(
+            core_h_path,
+            LK.absent("whether a path run writes or reads is there"),
+        )
+        else "create",
     )
     if impl_body is not None and not no_step:
         from . import _impl as I
@@ -2179,7 +2245,12 @@ def run(
         _write(
             core_c_path,
             r(core_c_tmpl),
-            "update" if core_c_path.exists() else "create",
+            "update"
+            if LK.exists(
+                core_c_path,
+                LK.absent("whether a path run writes or reads is there"),
+            )
+            else "create",
         )
     _write(INC.src_path(root, comp, cfg) / f"{comp}_ext.c", r(ext_c_tmpl))
 
@@ -2222,19 +2293,25 @@ def run(
     # jm_bench.h beside the benchmarks. Create-only -- `apply` never rewrites
     # it, so a project may extend it.
     jm_test_h = root / INC.harness_rel(INC.TESTS_DIR)
-    if not jm_test_h.exists():
+    if not LK.exists(
+        jm_test_h, LK.absent("whether a path run writes or reads is there")
+    ):
         # Rendered: its #include of clib_common.h is spelled by the layout.
         _write(jm_test_h, r(R.JM_TEST_H))
 
     # C benchmark
     _write(INC.native_path(root, "bench", comp, cfg), r(bench_c_tmpl))
     jm_bench_h = root / INC.harness_rel(INC.BENCH_DIR)
-    if not jm_bench_h.exists():
+    if not LK.exists(
+        jm_bench_h, LK.absent("whether a path run writes or reads is there")
+    ):
         _write(jm_bench_h, R.JM_BENCH_H)
 
     # Python package — create __init__.py on first component; splice on subsequent ones
     init_py = root / "src" / pkg / "__init__.py"
-    if not init_py.exists():
+    if not LK.exists(
+        init_py, LK.absent("whether a path run writes or reads is there")
+    ):
         from ._object import sort_reexports, wrap_all
 
         # In jm's form from the first write: a long name wraps (gh-2514).
@@ -2267,7 +2344,10 @@ def run(
 
     # Python benchmark
     benchmarks_init = root / "src" / pkg / C.PY_BENCH_DIR / "__init__.py"
-    if not benchmarks_init.exists():
+    if not LK.exists(
+        benchmarks_init,
+        LK.absent("whether a path run writes or reads is there"),
+    ):
         _write(benchmarks_init, "")
     # gh-1528: born owned too -- it constructs the object, so it goes stale
     # with the constructor exactly as the test did. gh-2316: unless the
@@ -2282,13 +2362,17 @@ def run(
 
     # Benchmark history dir — dated snapshots committed to git
     gitkeep = root / "benchmarks" / "history" / ".gitkeep"
-    if not gitkeep.exists():
+    if not LK.exists(
+        gitkeep, LK.absent("whether a path run writes or reads is there")
+    ):
         _write(gitkeep, "")
 
     if build == "cmake":
         # Write cmake/pkg.pc.in if the project predates v0.4
         pc_in = root / "cmake" / f"{pkg}.pc.in"
-        if not pc_in.exists():
+        if not LK.exists(
+            pc_in, LK.absent("whether a path run writes or reads is there")
+        ):
             _write(
                 pc_in,
                 R.owned_packaging(R.render(R.CMAKE_PC_IN, ctx), pc_in.name),
@@ -2297,7 +2381,9 @@ def run(
         # The umbrella header. Its include line, and the root CMakeLists
         # wiring, are written after the manifest is saved below (gh-1985).
         umbrella = INC.path(root, f"{pkg}.h")
-        if not umbrella.exists():
+        if not LK.exists(
+            umbrella, LK.absent("whether a path run writes or reads is there")
+        ):
             _write(umbrella, R.render(R.UMBRELLA_H, ctx))
     else:
         # Patch TARGETS and C_TESTS lists, insert compile rules into Makefile

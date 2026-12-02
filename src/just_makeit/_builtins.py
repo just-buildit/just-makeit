@@ -43,6 +43,7 @@ from . import _incpath as INC
 
 from . import _outbuf
 from ._types import _CTYPE_META
+from . import _links as LK
 
 __all__ = [
     "absorbable_members",
@@ -361,7 +362,12 @@ def withdraw_overridden_builtin(
         return False, ""  # names the built-in rather than replacing it
 
     core_c = INC.src_path(root, component, cfg) / f"{component}_core.c"
-    if not core_c.is_file():
+    if not LK.is_file(
+        core_c,
+        LK.absent(
+            "whether a path withdraw_overridden_builtin writes or reads is there"
+        ),
+    ):
         return False, ""
     text = core_c.read_text(encoding="utf-8")
     body = "".join(ctx.get(s, "") for s in slots)
@@ -444,7 +450,10 @@ def _refresh_c_test(root, cfg, component: str, name: str, ctx: dict) -> str:
 
     calls = builtin_test_calls(name, ctx)
     path = INC.native_path(root, "test", component, cfg)
-    if not calls or not path.is_file():
+    if not calls or not LK.is_file(
+        path,
+        LK.absent("whether a path _refresh_c_test writes or reads is there"),
+    ):
         return ""
     text = path.read_text(encoding="utf-8")
     from . import _config as C
@@ -653,7 +662,10 @@ def _tree_keeps_builtin(
     return any(
         want & shapes(path.read_text(encoding="utf-8"), "def")
         for path in (core_c, INC.core_h(root, component))
-        if path.is_file()
+        if LK.is_file(
+            path,
+            LK.check("whether a path _tree_keeps_builtin asks about is there"),
+        )
     )
 
 

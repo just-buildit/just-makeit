@@ -7,6 +7,7 @@ from pathlib import Path
 
 from . import _borrow
 from ._report import Refusal
+from . import _links as LK
 
 
 def _required_after_default_ok(
@@ -327,7 +328,10 @@ def run(args: list[str]) -> None:
 
     _scope = (
         C.record_scope(C.load(Path.cwd()), "")
-        if (Path.cwd() / C.FILENAME).is_file()
+        if LK.is_file(
+            Path.cwd() / C.FILENAME,
+            LK.absent("whether a path run writes or reads is there"),
+        )
         else []
     )
     _single_err = _record.single_why_not(

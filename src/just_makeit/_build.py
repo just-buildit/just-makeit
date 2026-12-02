@@ -110,7 +110,10 @@ def _cmake_build(root: Path, build_dir: Path) -> None:
 
 
 def _ensure_built(root: Path, build_dir: Path) -> None:
-    if not (build_dir / "CMakeCache.txt").exists():
+    if not LK.exists(
+        build_dir / "CMakeCache.txt",
+        LK.check("whether a path _ensure_built asks about is there"),
+    ):
         _cmake_configure(root, build_dir)
     _cmake_build(root, build_dir)
 
@@ -245,7 +248,12 @@ def run_generated_pytest(proj: Path) -> bool:
         True when the suite passed, or there is no built project to test.
     """
     src_dir = proj / "src"
-    if not src_dir.is_dir():
+    if not LK.is_dir(
+        src_dir,
+        LK.absent(
+            "whether a path run_generated_pytest writes or reads is there"
+        ),
+    ):
         return True
     if not (
         list(
@@ -319,7 +327,9 @@ def cmd_dry_run() -> None:
     root = Path.cwd()
 
     pyproject = root / "pyproject.toml"
-    if not pyproject.exists():
+    if not LK.exists(
+        pyproject, LK.check("whether a path cmd_dry_run asks about is there")
+    ):
         print(
             "error: no pyproject.toml found in current directory.",
             file=sys.stderr,
@@ -331,7 +341,9 @@ def cmd_dry_run() -> None:
 
     # C sources
     native = INC.src_root(root)
-    if native.is_dir():
+    if LK.is_dir(
+        native, LK.check("whether a path cmd_dry_run asks about is there")
+    ):
         c_files = sorted(
             LK.rglob(
                 native,
@@ -352,7 +364,9 @@ def cmd_dry_run() -> None:
 
     # Python package
     src = root / "src"
-    if src.is_dir():
+    if LK.is_dir(
+        src, LK.check("whether a path cmd_dry_run asks about is there")
+    ):
         py_files = sorted(
             LK.rglob(
                 src,

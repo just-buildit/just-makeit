@@ -315,7 +315,9 @@ def _build_files(root: Path) -> list[tuple[str, str]] | None:
         # A wildcard in the hook stands the scan down like any other build
         # file's, which is the point of reading it through this list.
         hook = cml.parent / R.extra_cmake_name(cml.parent.name)
-        if hook.is_file():
+        if LK.is_file(
+            hook, LK.check("whether a path _build_files asks about is there")
+        ):
             try:
                 files.append(
                     (
@@ -329,7 +331,9 @@ def _build_files(root: Path) -> list[tuple[str, str]] | None:
     # C_TESTS list instead, so the same question has a second place to look.
     for extra in ("Makefile", "local.mk"):
         path = root / extra
-        if path.is_file():
+        if LK.is_file(
+            path, LK.check("whether a path _build_files asks about is there")
+        ):
             try:
                 files.append((extra, path.read_text(encoding="utf-8")))
             except OSError:
@@ -518,7 +522,10 @@ def _own_build_file(root: Path, rel: str) -> bool:
     if any(p.startswith(".") for p in parts):
         return False
     return not any(
-        (root.joinpath(*parts[:i]) / C.FILENAME).is_file()
+        LK.is_file(
+            root.joinpath(*parts[:i]) / C.FILENAME,
+            LK.check("whether a path _own_build_file asks about is there"),
+        )
         for i in range(1, len(parts) + 1)
     )
 
@@ -653,7 +660,9 @@ def silent_benches(root: Path, cfg: dict) -> list[SilentBench]:
     # key order, `module_objects` follows the `objects = [...]` array.
     for comp in C.components(cfg):
         src = INC.native_path(root, "bench", comp, cfg)
-        if not src.is_file():
+        if not LK.is_file(
+            src, LK.check("whether a path silent_benches asks about is there")
+        ):
             continue
         try:
             body = src.read_text(encoding="utf-8")
@@ -678,7 +687,9 @@ def silent_benches(root: Path, cfg: dict) -> list[SilentBench]:
             continue
         cname = C.module_paths(mod).cname
         src = INC.native_path(root, "bench", cname, cfg)
-        if not src.is_file():
+        if not LK.is_file(
+            src, LK.check("whether a path silent_benches asks about is there")
+        ):
             continue
         try:
             body = src.read_text(encoding="utf-8")

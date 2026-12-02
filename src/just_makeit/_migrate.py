@@ -34,6 +34,7 @@ import sys
 from pathlib import Path
 
 from . import _config as C
+from . import _links as LK
 
 #: Printed once after a migration that moved anything (gh-2440). A project
 #: script that parsed ``just-makeit.toml`` with ``tomllib`` read every table
@@ -49,7 +50,9 @@ READER_NOTE = (
 
 def run(root: Path) -> None:
     cfg_path = root / C.FILENAME
-    if not cfg_path.exists():
+    if not LK.exists(
+        cfg_path, LK.absent("whether a path run writes or reads is there")
+    ):
         print(
             f"error: no {C.FILENAME} found in {root}.\n"
             "Run 'just-makeit new' first.",

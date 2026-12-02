@@ -41,6 +41,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 from typing import Callable, NamedTuple, Optional
+from . import _links as LK
 
 
 class Call(NamedTuple):
@@ -507,7 +508,9 @@ def missing(root: Path) -> "list[Fix]":
     backend has none), and never includes a row whose ``applies`` is false.
     """
     path = root / "CMakeLists.txt"
-    if not path.is_file():
+    if not LK.is_file(
+        path, LK.check("whether a path missing asks about is there")
+    ):
         return []
     r = parse(path.read_text(encoding="utf-8", errors="replace"))
     return [f for f in FIXES if f.applies(r) and not f.present(r)]

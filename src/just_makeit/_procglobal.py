@@ -42,6 +42,7 @@ from . import _config as C
 from . import _incpath as INC
 from . import _csym as CSYM
 from ._report import Refusal
+from . import _links as LK
 
 
 class SharedCore(NamedTuple):
@@ -498,7 +499,10 @@ def orphan_headers(root: Path, cfg: dict) -> "list[str]":
         rel
         for comp in C.components(cfg)
         if not is_process_global(cfg, comp)
-        and (root / (rel := INC.rel(header_name(comp, cfg), root))).is_file()
+        and LK.is_file(
+            root / (rel := INC.rel(header_name(comp, cfg), root)),
+            LK.check("whether a path orphan_headers asks about is there"),
+        )
     ]
 
 

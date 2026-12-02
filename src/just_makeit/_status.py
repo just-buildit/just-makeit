@@ -167,7 +167,9 @@ def _changed_since(live: Path, read: "bytes | None") -> bool:
     >>> [_changed_since(f, r) for r in (b"a", b"b", None)]
     [False, True, True]
     """
-    if not live.is_file():
+    if not LK.is_file(
+        live, LK.check("whether a path _changed_since asks about is there")
+    ):
         return read is not None
     return read is None or live.read_bytes() != read
 
@@ -183,7 +185,9 @@ def _walk_managed(base: Path) -> list[Path]:
         LK.rglob(base, "*", why=LK.check("the files status compares")),
         key=lambda q: q.as_posix(),
     ):
-        if not p.is_file():
+        if not LK.is_file(
+            p, LK.check("whether a path _walk_managed asks about is there")
+        ):
             continue
         rel = p.relative_to(base)
         if _apply.is_skipped(rel):
@@ -286,7 +290,12 @@ def _unreconciled_glue(root: Path, cfg: dict) -> "set[str]":
             rel = Path(
                 INC.src_rel(cname, INC.fragment_name(cname, frag_id), cfg)
             )
-            if (root / rel).is_file():
+            if LK.is_file(
+                root / rel,
+                LK.check(
+                    "whether a path _unreconciled_glue asks about is there"
+                ),
+            ):
                 out.add(rel.as_posix())
     return out
 
@@ -428,7 +437,9 @@ def run(
     appeared", and the measurement is what says otherwise: the one line that
     mattered would have been one of dozens from very early on."""
     cfg_path = root / C.FILENAME
-    if not cfg_path.exists():
+    if not LK.exists(
+        cfg_path, LK.absent("whether a path run writes or reads is there")
+    ):
         print(
             f"error: no {C.FILENAME} found in {root}.\n"
             "Run 'just-makeit new' first.",
@@ -820,7 +831,9 @@ def run(
         _backend = None
         _cur_mf = replay_root / "Makefile"
         _other = _new_mod.other_backend(cfg)
-        if _cur_mf.is_file() and _new_mod.is_other_backend_makefile(
+        if LK.is_file(
+            _cur_mf, LK.absent("whether a path run writes or reads is there")
+        ) and _new_mod.is_other_backend_makefile(
             snap,
             _cur_mf.read_text(encoding="utf-8").replace("\r\n", "\n"),
             _other,
@@ -912,7 +925,14 @@ def run(
         # project's, managed blocks included -- the text `--diff` offers.
         if show_diff and root_fixes:
             _rr = replay_root / "CMakeLists.txt"
-            root_render = _rr.read_bytes() if _rr.is_file() else None
+            root_render = (
+                _rr.read_bytes()
+                if LK.is_file(
+                    _rr,
+                    LK.absent("whether a path run writes or reads is there"),
+                )
+                else None
+            )
 
         # gh-2299: what jm OWNS is what its replay renders, and the manifest
         # it renders from (a fragment is read, never rendered). The scratch
@@ -940,7 +960,14 @@ def run(
             # matches none of them can be named below.
             managed_paths.append(rel_posix)
             dropped: frozenset = frozenset()
-            before = real.read_bytes() if real.is_file() else None
+            before = (
+                real.read_bytes()
+                if LK.is_file(
+                    real,
+                    LK.absent("whether a path run writes or reads is there"),
+                )
+                else None
+            )
             # gh-2488: a file the replay changed is a finding about the
             # live project only while the live file is still what was read.
             # One written since -- by the build, an editor, a test run --

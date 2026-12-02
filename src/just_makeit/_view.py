@@ -46,6 +46,7 @@ from ._object import (
     _view_frag_id,
     refuse_stale_fragment,
 )
+from . import _links as LK
 
 
 def _fail(msg: str) -> None:
@@ -124,7 +125,12 @@ def stranded_ctors(root: Path, cfg: dict) -> "list[str]":
             )
             for fn, _params in ctors_of(cfg, parent, v):
                 for f in files:
-                    if not f.is_file():
+                    if not LK.is_file(
+                        f,
+                        LK.check(
+                            "whether a path stranded_ctors asks about is there"
+                        ),
+                    ):
                         continue
                     text = f.read_text(encoding="utf-8", errors="replace")
                     # A declaration or definition, never a mention: headers
@@ -167,7 +173,9 @@ def run(
     if _msg:
         _fail(_msg)
     cfg_path = root / C.FILENAME
-    if not cfg_path.exists():
+    if not LK.exists(
+        cfg_path, LK.check("whether a path run asks about is there")
+    ):
         _fail(
             f"no {C.FILENAME} found in {root}.\nRun 'just-makeit new' first."
         )
@@ -442,7 +450,13 @@ def run(
         print(f"  update  {core_h}")
 
     core_c = INC.src_path(root, home, cfg) / f"{home}_core.c"
-    for fn, params in ctors if core_c.exists() else []:
+    for fn, params in (
+        ctors
+        if LK.exists(
+            core_c, LK.check("whether a path run asks about is there")
+        )
+        else []
+    ):
         core_text = core_c.read_text(encoding="utf-8")
         # Idempotent: _append_to_core_c blindly appends, so only add the
         # stub when this constructor is not already defined (re-run / apply

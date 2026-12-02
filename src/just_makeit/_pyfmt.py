@@ -845,7 +845,12 @@ def generated_py_files(root: Path) -> list[Path]:
     Sorted for a stable invocation order.
     """
     src = root / "src"
-    if not src.is_dir():
+    if not LK.is_dir(
+        src,
+        LK.absent(
+            "whether a path generated_py_files writes or reads is there"
+        ),
+    ):
         return []
     return sorted(
         [

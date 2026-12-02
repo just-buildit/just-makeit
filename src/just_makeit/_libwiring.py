@@ -190,7 +190,9 @@ def with_hooks(cmakes: "list[Path]") -> "list[Path]":
     for cmake in cmakes:
         out.append(cmake)
         hook = cmake.parent / extra_cmake_name(cmake.parent.name)
-        if hook.is_file():
+        if LK.is_file(
+            hook, LK.check("whether a path with_hooks asks about is there")
+        ):
             out.append(hook)
     return out
 
@@ -216,7 +218,10 @@ def component_core_libs(
     build backend, or a component not yet written).
     """
     path = INC.src_path(root, comp, owner) / "CMakeLists.txt"
-    if not path.exists():
+    if not LK.exists(
+        path,
+        LK.check("whether a path component_core_libs asks about is there"),
+    ):
         return []
     return object_libraries(path.read_text(encoding="utf-8"))
 
@@ -232,7 +237,9 @@ def declared_cores(root: Path) -> dict[str, str]:
     """
     found: dict[str, str] = {}
     src = INC.src_root(root)
-    if not src.is_dir():
+    if not LK.is_dir(
+        src, LK.check("whether a path declared_cores asks about is there")
+    ):
         return found
     # gh-988: every depth, not just `native/src/*/`. A hand-owned `c_dep` is
     # free to nest, and a core this misses is one whose correct wiring `apply`
@@ -289,7 +296,10 @@ def _shipped_pairs(root: Path) -> "set[tuple[str, str]]":
     WHETHER a core ships; gh-1600's exclusivity rule asks WHICH library."""
     pairs: set[tuple[str, str]] = set()
     files = [root / "CMakeLists.txt"]
-    if (root / "native").is_dir():
+    if LK.is_dir(
+        root / "native",
+        LK.check("whether a path _shipped_pairs asks about is there"),
+    ):
         files += with_hooks(
             sorted(
                 LK.rglob(
@@ -300,7 +310,9 @@ def _shipped_pairs(root: Path) -> "set[tuple[str, str]]":
             )
         )
     for path in files:
-        if not path.is_file():
+        if not LK.is_file(
+            path, LK.check("whether a path _shipped_pairs asks about is there")
+        ):
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
         for m in _DECLARES_SHIPPED_LIB.finditer(text):
@@ -321,7 +333,9 @@ def wired_pairs(root: Path) -> "set[tuple[str, str]]":
     pairs: set[tuple[str, str]] = set()
     files = [root / "CMakeLists.txt"]
     native = root / "native"
-    if native.is_dir():
+    if LK.is_dir(
+        native, LK.check("whether a path wired_pairs asks about is there")
+    ):
         # gh-1840: the hooks too -- a core folded in from one is wired.
         files += with_hooks(
             sorted(
@@ -333,7 +347,9 @@ def wired_pairs(root: Path) -> "set[tuple[str, str]]":
             )
         )
     for path in files:
-        if path.is_file():
+        if LK.is_file(
+            path, LK.check("whether a path wired_pairs asks about is there")
+        ):
             pairs |= set(_WIRING_ANY.findall(path.read_text(encoding="utf-8")))
     return pairs
 
@@ -365,7 +381,10 @@ def externally_wired(root: Path) -> "set[str]":
     """
     root_cmake = root / "CMakeLists.txt"
     root_pairs: set[tuple[str, str]] = set()
-    if root_cmake.is_file():
+    if LK.is_file(
+        root_cmake,
+        LK.check("whether a path externally_wired asks about is there"),
+    ):
         root_pairs = set(
             _WIRING_ANY.findall(root_cmake.read_text(encoding="utf-8"))
         )
@@ -625,7 +644,9 @@ def _jm_wired_pairs(root: Path) -> "set[tuple[str, str]]":
     """The ``(target, core)`` pairs jm's own root wiring states -- which the
     next `apply` rewrites, so they are not the project's claim on a core."""
     path = root / "CMakeLists.txt"
-    if not path.is_file():
+    if not LK.is_file(
+        path, LK.check("whether a path _jm_wired_pairs asks about is there")
+    ):
         return set()
     cfg = C.load(root)
     runs = "".join(
@@ -902,7 +923,12 @@ def splice_cmake_component(
     a *c_dep* by its fixed place (`_incpath.c_dep_line`).
     """
     cmake_path = root / "CMakeLists.txt"
-    if not cmake_path.exists():
+    if not LK.exists(
+        cmake_path,
+        LK.absent(
+            "whether a path splice_cmake_component writes or reads is there"
+        ),
+    ):
         return
     text = cmake_path.read_text(encoding="utf-8")
     original = text
@@ -984,7 +1010,9 @@ def unwired(root: Path, cfg: dict) -> list[Unwired]:
     care which file said so.
     """
     cmake_path = root / "CMakeLists.txt"
-    if not cmake_path.exists():
+    if not LK.exists(
+        cmake_path, LK.check("whether a path unwired asks about is there")
+    ):
         return []
     text = cmake_path.read_text(encoding="utf-8")
     targets = lib_targets(text, C.project_name(cfg))
@@ -1016,7 +1044,9 @@ def dangling(root: Path, cfg: dict) -> list[Dangling]:
     cmake to phrase.
     """
     cmake_path = root / "CMakeLists.txt"
-    if not cmake_path.exists():
+    if not LK.exists(
+        cmake_path, LK.check("whether a path dangling asks about is there")
+    ):
         return []
     text = cmake_path.read_text(encoding="utf-8")
     cores = declared_cores(root)
