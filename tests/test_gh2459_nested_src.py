@@ -1247,6 +1247,11 @@ def test_a_removed_member_declared_again_is_checked_again(tmp_path):
     root = _scaffold(tmp_path, "nested")
     frag = (root / "objects" / "fir.toml").read_text("utf-8")
     below = INC.src_below("fir", root)
+    # gh-2962: `gain` links `fir`, so its entry goes before `fir` does.
+    cfg = C.load(root)
+    cfg["gain"].pop("depends_on")
+    C.save(root, cfg)
+    _jm(root, "apply")
     _jm(root, "remove", "object", "fir", "--force")
     assert "fir" not in C.load(root)["module"][_MODULE].get(
         INC.APPLIED_OBJECTS, []

@@ -322,7 +322,11 @@ def test_a_param_header_keeps_the_line(declared: Path) -> None:
     C.save(declared, cfg)
     _declare(declared, TEST_ONLY, "mix")
     _jm(declared, "apply")
-    assert _includes_lo(declared, "mix") == [_tagged(declared)]
+    # gh-2962: a param names the header, so the param's tag wins the line.
+    inc = INC.core_include("lo", declared)
+    assert _includes_lo(declared, "mix") == [
+        f'#include "{inc}" /* jm:header {inc} */'
+    ]
 
 
 @pytest.mark.parametrize("obj", OBJECTS)

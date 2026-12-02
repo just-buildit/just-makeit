@@ -2492,3 +2492,107 @@ def warn_unknown_keys(cfg: dict, stream=None) -> list:
         if _report.warn(text, gates=False, stream=stream, once=True):
             out.append(text)
     return out
+
+
+#: gh-2962: every manifest key whose value names a FILE of the project, and
+#: how. ``"include"`` is a header spelled as ``#include "<value>"`` finds it
+#: (a method's or init param's `header`, a view's, a composer field's, a
+#: serializer's, a module's or generator's `header`, a header-only core's
+#: `core_header`); ``"root"`` is a path relative to the project root, with an
+#: optional ``::function`` after it (every `*_impl_file`). The ONE list
+#: `jm remove` reads to refuse deleting a file something still names, and
+#: `status` reads to know a param header is still named.
+#: `tests/test_gh2962_remove_referrers.py` holds it to every key this module
+#: and `_config` register: a key whose name suggests a path and is in
+#: neither this table nor `FILE_KEYS_NOT_FILES` fails there.
+FILE_KEYS = {
+    "header": "include",
+    "core_header": "include",
+    "impl_file": "root",
+    "create_impl_file": "root",
+    "reset_impl_file": "root",
+    "destroy_impl_file": "root",
+}
+#: Keys that look like paths and are not a file a remove can delete, and why.
+FILE_KEYS_NOT_FILES = {
+    "header_only": "a flag",
+    "impl": "an inline C body",
+    "create_impl": "an inline C body",
+    "reset_impl": "an inline C body",
+    "destroy_impl": "an inline C body",
+    "extra_include_dirs": "directories the build searches, not files",
+    "include_dir": "a directory the build searches",
+    "include": "the name of a table, not a path",
+    "source": "the name of a table, not a path",
+    "sources": "a struct member's name",
+    "sources_member": "a struct member's name",
+    "flat_sources": "a struct member's name",
+    "from_file_fn": "a C function's name",
+    "from_file_why": "a C function's name",
+}
+
+
+def file_refs(table: str, node: object) -> "list[tuple[str, str, str, str]]":
+    """Every :data:`FILE_KEYS` entry under *node*, at any depth, as
+    ``(where, key, how, value)``.
+
+    *where* names the member holding it: ``[[fir.methods]] push, param t``,
+    ``[module.dsp]``. *value* is as written, except that a ``root`` path
+    loses its ``::function``.
+
+    >>> t = {"methods": [{"name": "push", "params": [
+    ...     {"name": "t", "header": "x/y.h"}]}], "impl_file": "a.h::f"}
+    >>> for r in file_refs("fir", t):
+    ...     print(r)
+    ('[[fir.methods]] push, param t', 'header', 'include', 'x/y.h')
+    ('[fir]', 'impl_file', 'root', 'a.h')
+    """
+    out: "list[tuple[str, str, str, str]]" = []
+
+    def label(trail: "list[tuple[str, str]]") -> str:
+        if not trail:
+            return f"[{table}]"
+        first, name = trail[0]
+        text = f"[[{table}.{first}]] {name}"
+        for key, nm in trail[1:]:
+            text += f", {key.removesuffix('s')} {nm}"
+        return text
+
+    def walk(n: object, trail: "list[tuple[str, str]]") -> None:
+        if isinstance(n, dict):
+            for key, value in n.items():
+                how = FILE_KEYS.get(key)
+                if how and isinstance(value, str) and value:
+                    if how == "root":
+                        value = value.partition("::")[0]
+                    out.append((label(trail), key, how, value))
+                elif isinstance(value, list):
+                    for item in value:
+                        if isinstance(item, dict):
+                            name = str(
+                                item.get("name")
+                                or item.get("class_name")
+                                or "?"
+                            )
+                            walk(item, [*trail, (key, name)])
+                        else:
+                            walk(item, trail)
+                else:
+                    walk(value, trail)
+        elif isinstance(n, (list, tuple)):
+            for item in n:
+                walk(item, trail)
+
+    walk(node, [])
+    return out
+
+
+def header_values(node: object) -> "list[str]":
+    """Every header path (a :data:`FILE_KEYS` ``"include"`` key) under *node*.
+
+    >>> header_values({"a": [{"header": "x/y.h", "n": 1}], "core_header": "z"})
+    ['x/y.h', 'z']
+    >>> header_values(None)
+    []
+    """
+    return [v for _w, _k, how, v in file_refs("", node) if how == "include"]
