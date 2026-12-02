@@ -43,6 +43,7 @@ import pytest
 from _jmrun import run_cli
 from just_makeit import _cli
 from just_makeit import _config as C
+from just_makeit import _links
 from just_makeit._apply import walk
 
 _SRC = Path(_cli.__file__).parent
@@ -60,7 +61,7 @@ def _snap(root: Path) -> "dict[str, str]":
         (base / n).relative_to(root).as_posix(): hashlib.sha1(
             (base / n).read_bytes()
         ).hexdigest()
-        for base, names in walk(root)
+        for base, names in walk(root, why=_links.record("a test"))
         for n in names
     }
 

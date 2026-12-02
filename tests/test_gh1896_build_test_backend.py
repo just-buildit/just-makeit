@@ -33,6 +33,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 
 from _jmrun import run_cli  # noqa: E402
+from _norepair import no_repair  # noqa: E402
 
 
 @pytest.fixture
@@ -53,17 +54,10 @@ def _make_project(tmp_path: Path, name: str, *args: str) -> Path:
     """Scaffold *name* under *tmp_path* with ``just-makeit new``."""
     r = run_cli("new", name, *args, cwd=tmp_path)
     assert r.returncode == 0, r.stderr
-    # The wheel's repair step (auditwheel / delvewheel) is not under test here,
-    # and a CI image without patchelf dies in it. Turning it off keeps these
-    # tests about the build backend, and makes them run on any box.
+    # The wheel's repair step is not under test here: these tests are about
+    # the build backend, and run on a box with no patchelf.
     proj = tmp_path / name
-    pp = proj / "pyproject.toml"
-    body = pp.read_text(encoding="utf-8")
-    old_tbl = 'command = "make just-build"\n'
-    assert body.count(old_tbl) == 1, "scaffold's [tool.just-buildit] changed"
-    pp.write_text(
-        body.replace(old_tbl, old_tbl + "repair = false\n"), encoding="utf-8"
-    )
+    no_repair(proj)
     return proj
 
 

@@ -358,6 +358,7 @@ def hook_errors(
         One sentence per hook file that spells an older name.
     """
     from . import _config as C
+    from . import _links as LK
     from ._docsync import _code_mask, _file_scope_decls
     from ._extrahook import HOOK_SUFFIXES
 
@@ -367,7 +368,11 @@ def hook_errors(
     texts: "dict[Path, str]" = {}
     # A name a hook, or a file jm may not write, defines stays defined.
     theirs: "set[str]" = set()
-    for p in sorted(directory.glob("*.c")):
+    for p in LK.files(
+        directory,
+        "*.c",
+        why=LK.check("the enum tables the author's C defines"),
+    ):
         hook = p.name.endswith(HOOK_SUFFIXES)
         if not hook and C.may_write_module_file(cfg, None, root, p):
             continue

@@ -57,6 +57,7 @@ from . import _stubs
 from . import _textio
 from . import _types as T
 from ._docstring import STUB_TARGET_WIDTH, class_import_path, docstring_literal
+from . import _links as LK
 
 #: Function flags that change the Python call's shape or its result, so a
 #: contract written for the plain form would not describe this wrapper.
@@ -450,5 +451,5 @@ def sync(root: Path, cfg: dict, module: str) -> None:
         _textio.write_text(path, R.owned_scaffold(text, fname))
         print(f"  write   {path}")
     elif owned:
-        path.unlink()
+        LK.remove(path)
         print(f"  delete  {path}")

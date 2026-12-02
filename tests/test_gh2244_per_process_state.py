@@ -102,6 +102,12 @@ _NOT_PER_PROCESS = {
     ("_object", "_DEFERRED_REGEN"): SCOPED,
     ("_undo", "_active"): SCOPED,
     ("_undo", "_awaiting_root"): SCOPED,
+    ("_links", "_root"): SCOPED,
+    ("_links", "_made"): SCOPED,
+    ("_links", "_hooked"): (
+        "the interpreter's audit hook is installed: Python cannot remove "
+        "one, so forgetting it would install a second (gh-2947)"
+    ),
     ("__init__", "globals()"): (
         "the lazy `__version__` and re-exports: jm's install, the same in "
         "every process, and a failed version lookup is not kept (gh-1166)"

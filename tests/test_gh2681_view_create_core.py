@@ -39,6 +39,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 from _compilers import default_cc  # noqa: E402
 from _jmrun import run_cli  # noqa: E402
+from _norepair import no_repair  # noqa: E402
 from just_makeit import _config as C  # noqa: E402
 from just_makeit import _ctorsig, _linkcheck  # noqa: E402
 from just_makeit._new import run as new_run  # noqa: E402
@@ -252,13 +253,7 @@ def test_the_view_builds_and_constructs_through_acqs_core(
     tests.mkdir(parents=True, exist_ok=True)
     (tests / "__init__.py").write_text("", encoding="utf-8")
     (tests / "test_gh2681_view.py").write_text(_PRODUCT_TEST, encoding="utf-8")
-    pp = root / "pyproject.toml"
-    body = pp.read_text(encoding="utf-8")
-    old = 'command = "make just-build"\n'
-    assert body.count(old) == 1
-    pp.write_text(
-        body.replace(old, old + "repair = false\n"), encoding="utf-8"
-    )
+    no_repair(root)
     built = run_cli("build", cwd=root)
     assert built.returncode == 0, built.stdout + built.stderr
     ran = run_cli("test", cwd=root)
