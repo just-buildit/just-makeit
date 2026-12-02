@@ -2193,7 +2193,15 @@ The `.pyi` annotates the param `object | None` (`object` under
 `required = true`, below). The `header` key injects
 `#include "path/hdr.h"` into the object's `_core.h` alongside the gh-170
 `depends_on` includes (skipped when the file doesn't exist under
-`native/inc`). `status_return = true` binds the C `int` status as
+`native/inc`). jm tags the line it writes
+`/* jm:header path/hdr.h */`; `jm remove`, `jm apply` and `jm status` never
+remove it (gh-2962), because they cannot prove nothing in your C still uses
+the header (`jm regenerate` without `--discard` can: gh-3019). Once no
+param, view or dependency names the header, `jm status` lists the line as an
+advisory `UNLINKED INCLUDE` and `jm remove method` / `jm remove view` name it;
+delete it by hand when nothing uses the header. `jm remove object` refuses
+while a key or an `#include` that stays still names a file it would delete
+([`jm remove`](commands/extend.md)). `status_return = true` binds the C `int` status as
 `-> None`, raising `ValueError` on non-zero — the same contract as the
 `serializable` `set_state` glue. Either can name the exception per status:
 `status_errors` rows on the method, `set_state_status_errors` rows on the
