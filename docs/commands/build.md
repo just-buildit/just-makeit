@@ -475,7 +475,9 @@ keep nothing you wrote there: every body goes too. On a module object `--discard
 rebuilds the binding fragments that call into its core, its own
 `<module>_ext_<obj>.c` and each view's, so a constructor change reaches all
 of them (gh-965, gh-2073); a hand-written `*_extra.c` is kept. `jm add` and
-`jm remove state` rebuild this way (gh-3026). Either way, `git stash` or
+`jm remove state` do neither: they merge their change into the core,
+keeping what you wrote (gh-3026), except on the object named for its
+module, where they still discard (gh-3030). Either way, `git stash` or
 commit first. A single
 confirmation guards the deletion; `--force` skips it.
 

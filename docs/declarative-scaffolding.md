@@ -792,8 +792,7 @@ declarations. But the struct and inline `step()` stay sacred. If you change a
 **signature** in TOML or add a **state field**, that's *structural* — the
 glue and declarations update on `apply`, but the sacred `_core.c` body is
 left as you wrote it. Rebuild it from the manifest with `jm regenerate` (or
-`jm add`, which regenerates with `--discard` behaviour: `<obj>_core.c` **and** `<obj>_core.h` are written fresh from the manifest: every function body, `#include`, `#define`, typedef, struct member, helper and comment you wrote in either file is lost, so
-keep bodies in `impl`/`create_impl`, or `git stash` first; gh-3026). A new method or computed
+`jm add`, for which the change is **merged** into `<obj>_core.c` and `<obj>_core.h`: what you wrote there (bodies, `#include`, `#define`, helpers, comments) stays where it is, what jm rendered and you left follows the change (an untouched `reset()` resets the new field too), and an edit the change rewrites as well (an edited `create()` that gains the new parameter) is refused, naming it, with nothing changed (gh-3026)). A new method or computed
 property is additive instead: `jm method` / `jm property`, or a TOML row plus
 `jm apply`, inject a declaration and append a stub.
 

@@ -159,8 +159,7 @@ keep.
 **Fix:** for a new method or computed property, the additive verb (`jm method`,
 `jm property`) injects a declaration and appends a fresh stub for you to fill
 in. A signature change or a new state field is structural — rebuild from the
-manifest with `jm regenerate` (or `jm add` for state, which always does a
-discarding rebuild: `<obj>_core.c` **and** `<obj>_core.h` are written fresh from the manifest: every function body, `#include`, `#define`, typedef, struct member, helper and comment you wrote in either file is lost, gh-3026). By default `jm regenerate` lifts
+manifest with `jm regenerate` (or `jm add` for state, for which the change is **merged** into `<obj>_core.c` and `<obj>_core.h`: what you wrote there (bodies, `#include`, `#define`, helpers, comments) stays where it is, what jm rendered and you left follows the change (an untouched `reset()` resets the new field too), and an edit the change rewrites as well (an edited `create()` that gains the new parameter) is refused, naming it, with nothing changed (gh-3026)). By default `jm regenerate` lifts
 hand-written `_core.c`/`_core.h` function bodies before deleting the files
 and splices each back where the fresh scaffold defines the same function
 with the same signature; anything else you wrote in those files is not kept

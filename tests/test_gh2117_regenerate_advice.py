@@ -57,6 +57,17 @@ UNREACHABLE: "dict[str, str]" = {
     "just_makeit._extrahook.describe": (
         "tells the reader NOT to run it (gh-1216)"
     ),
+    "just_makeit._regenerate._merge_cores": (
+        "the merge of `jm add` / `jm remove state` (gh-3026), reached only"
+        " through `_regenerate.run`, which refuses an object in a"
+        " `no_generate` module before anything else"
+        " (`refuse_hand_written`, gh-2087)"
+    ),
+    "just_makeit._regenerate.run": (
+        "the stale-core refusal of `jm add` / `jm remove state`'s merge"
+        " (gh-3026), after `refuse_hand_written` has refused an object in a"
+        " `no_generate` module (gh-2087)"
+    ),
     "just_makeit._status.run": (
         "names `<component>` among files the replay renders, and the replay"
         " renders none of a `no_generate` module (gh-2116);"

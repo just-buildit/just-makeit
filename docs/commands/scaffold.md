@@ -333,13 +333,20 @@ regenerate path (delete + apply). The new fields reach the struct, the
 constructor, the getter/setter, the reset target, and the Python stub in one
 shot.
 
-Because the rebuild deletes and re-stubs the object's core, everything you
-wrote there is **discarded**: `<obj>_core.c` **and** `<obj>_core.h` are written fresh from the manifest: every function body, `#include`, `#define`, typedef, struct member, helper and comment you wrote in either file is lost, unless a body lives in the TOML
-`impl`/`create_impl` (which the rebuild re-asserts) — keep your algorithm
-there, or `git stash` first (gh-3026). `add` asks once, before it writes
-anything: declining leaves every file as it was and exits 1, and `--force`
-skips the question, which is the one warning. `jm remove state` rebuilds
-the same way. The rows already in the manifest are kept as written, every key on
+The rebuild does not throw the object's core away: the change is **merged** into `<obj>_core.c` and `<obj>_core.h`: what you wrote there (bodies, `#include`, `#define`, helpers, comments) stays where it is, what jm rendered and you left follows the change (an untouched `reset()` resets the new field too), and an edit the change rewrites as well (an edited `create()` that gains the new parameter) is refused, naming it, with nothing changed (gh-3026). The
+object named for its module (`jm module m; jm object m --module m`) still
+takes the discard path, because its core is the module's too and the merge
+does not cover a shared core yet (gh-3030): the bodies of its own functions
+(and trailing comment) are lost; includes, defines and helpers are carried,
+appended after their callers (gh-3031), with the module's own code.
+
+Two cases refuse although you edited nothing, and lose nothing: a row you
+added to the manifest by hand and then `jm apply`ed (`apply` never rewrites
+the core, so its struct and `create()` are still the earlier render, which
+reads as your edit -- run `jm regenerate <obj> --discard` first, which
+discards what you wrote in the core), and a core that was reformatted or
+scaffolded by an older jm, whose items all differ from today's render. `add` asks once, before it writes anything: declining leaves every
+file as it was and exits 1, and `--force` skips the question. `jm remove state` rebuilds the same way. The rows already in the manifest are kept as written, every key on
 them (`doc`, `opaque`, `no_ctor`, ...); the new ones are appended.
 
 A module object's binding fragment (`<mod>_ext_<obj>.c`) is the exception:

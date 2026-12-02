@@ -4674,6 +4674,241 @@ def lost_conditionals(old: str, new: str) -> "list[str]":
     ]
 
 
+class _Placed(NamedTuple):
+    """An item of :func:`_top_level_items` with its key and its span."""
+
+    key: "tuple | None"
+    item: _Item
+    start: int
+    end: int
+
+
+def _placed(text: str) -> "list[_Placed]":
+    """*text*'s file-scope items (:func:`_top_level_items`), each with the
+    key :func:`merge_core` matches it by across three files, and where it
+    lies in *text*.
+
+    The key is the item's kind and the names it declares -- the same
+    function's definition, the same prototype, the same macro -- or, for
+    an item that declares nothing (an ``#include``, a global without a
+    name ``declared`` reads), its code with comments and layout dropped.
+    A second item with the same key is told apart by its count. A frame
+    line (the include guard, the C++ wrapper) has none: it is never
+    jm's to change here.
+    """
+    from ._docsync import _code_mask
+
+    out: "list[_Placed]" = []
+    seen: "dict[tuple, int]" = {}
+    pos = 0
+    for it in _top_level_items(text):
+        at = text.find(it.text, pos)
+        pos = at + len(it.text)
+        if it.kind == "frame":
+            out.append(_Placed(None, it, at, pos))
+            continue
+        base = (
+            (it.kind, it.names)
+            if it.names
+            else (it.kind, " ".join(_code_mask(it.text).split()))
+        )
+        seen[base] = seen.get(base, -1) + 1
+        out.append(_Placed((base, seen[base]), it, at, pos))
+    return out
+
+
+def _label(it: _Item) -> str:
+    """How a refusal names an item: what it declares, or its first line."""
+    if it.names:
+        return ", ".join(sorted(it.names))
+    return _split_lead(it.text)[1].splitlines()[0]
+
+
+def _split_lead(text: str) -> "tuple[str, str]":
+    """An item's text as the comment above it and the code it is.
+
+    >>> _split_lead("/** doc */\\nint f(void);")
+    ('/** doc */\\n', 'int f(void);')
+    """
+    from ._docsync import _code_mask
+
+    mask = _code_mask(text)
+    at = len(mask) - len(mask.lstrip())
+    return text[:at], text[at:]
+
+
+def _same(a: str, b: str) -> bool:
+    """Whether two texts are one, whatever their line endings."""
+    return a.replace("\r\n", "\n") == b.replace("\r\n", "\n")
+
+
+def stale_items(author: str, old: str) -> "list[str]":
+    """The items jm's render of the manifest holds that *author* -- the
+    file on disk -- does not: the tree is not at its manifest, so a merge
+    against that render would read the difference as the author's
+    (gh-3026).
+
+    >>> stale_items("int f(void);\\n", "int f(void);\\nint g(void);\\n")
+    ['g']
+    >>> stale_items("int f(void);\\nint g(void);\\n", "int f(void);\\n")
+    []
+    """
+    have = {p.key for p in _placed(author)}
+    return [
+        _label(p.item) for p in _placed(old) if p.key and p.key not in have
+    ]
+
+
+class CoreMerge(NamedTuple):
+    """What :func:`merge_core` made of one file."""
+
+    text: str
+    #: Each item both the author and the change rewrote, as a sentence.
+    conflicts: "list[str]"
+
+
+def merge_core(author: str, old: str, new: str) -> CoreMerge:
+    r"""Merge a manifest change into a core file the author owns (gh-3026).
+
+    *author* is the file on disk, *old* jm's render of it for the manifest
+    before the change, and *new* jm's render after it. The result is
+    *author*, byte for byte, but where an item -- one of
+    :func:`_top_level_items` -- is jm's: an item equal to its *old* render
+    takes its *new* render, or goes when *new* has none (the accessor of a
+    removed field). An item that differs from *old* is the author's and
+    stays where it is, unless *new* rewrites it too: that is a conflict,
+    named in the result, and the caller refuses. The comment above an item
+    and its code are merged apart, so a note the author put above a
+    function jm rewrites stays above the rewritten function.
+
+    What *new* adds goes after the item that precedes it in *new*. The text
+    between items -- blank lines, a comment above a preprocessor line -- is
+    the author's, but for the file's head and tail, which follow *new*
+    where the author left jm's. A CRLF file gets jm's text in CRLF.
+
+    Before this, `jm add` and `jm remove state` deleted the core and kept
+    nothing of the author's (``discard=True``); without ``discard`` the
+    rebuild kept only function bodies, by name -- and an edited
+    ``create()`` whose signature the change moved went silently (gh-267's
+    skip), while an unedited ``reset()`` kept its old body and stopped
+    covering the new field.
+
+    >>> old = "void r(int *s)\n{\n    s[0] = 0;\n}\n"
+    >>> new = "void r(int *s)\n{\n    s[0] = 0;\n    s[1] = 0;\n}\n"
+    >>> mine = "#include <math.h>\n\n/* mine */\n" + old
+    >>> print(merge_core(mine, old, new).text, end="")
+    #include <math.h>
+    <BLANKLINE>
+    /* mine */
+    void r(int *s)
+    {
+        s[0] = 0;
+        s[1] = 0;
+    }
+    >>> edited = old.replace("= 0;", "= 7;")
+    >>> merge_core(edited, old, new).conflicts
+    ['r: you changed it, and so does this change']
+    """
+    crlf = "\r\n" in author
+    a_pl, old_pl, new_pl = _placed(author), _placed(old), _placed(new)
+    old_at = {p.key: p.item for p in old_pl if p.key}
+    new_at = {p.key: p.item for p in new_pl if p.key}
+    mine = {p.key: p for p in a_pl if p.key}
+
+    def jm(text: str) -> str:
+        text = text.replace("\r\n", "\n")
+        return text.replace("\n", "\r\n") if crlf else text
+
+    def three(a: str, o: str, n: str) -> "str | None":
+        if _same(a, o):
+            return jm(n)
+        if _same(o, n) or _same(a, n):
+            return a
+        return None
+
+    edits: "list[tuple[int, int, str]]" = []
+    conflicts: "list[str]" = []
+    for p in a_pl:
+        if p.key is None:
+            continue
+        o, n = old_at.get(p.key), new_at.get(p.key)
+        if o is None:
+            if n is not None and not _same(p.item.text, n.text):
+                conflicts.append(
+                    f"{_label(p.item)}: you wrote it, and this change"
+                    " renders its own"
+                )
+            continue
+        if n is None:
+            if _same(p.item.text, o.text):
+                # Its whitespace above goes with it.
+                edits.append((len(author[: p.start].rstrip()), p.end, ""))
+            else:
+                conflicts.append(
+                    f"{_label(p.item)}: you changed it, and this change"
+                    " removes it"
+                )
+            continue
+        (al, ac), (ol, oc), (nl, nc) = (
+            _split_lead(t) for t in (p.item.text, o.text, n.text)
+        )
+        lead, code = three(al, ol, nl), three(ac, oc, nc)
+        if lead is None or code is None:
+            what = "the comment above it" if code is not None else "it"
+            conflicts.append(
+                f"{_label(p.item)}: you changed {what}, and so does this"
+                " change"
+            )
+            continue
+        if lead + code != p.item.text:
+            edits.append((p.start, p.end, lead + code))
+
+    # What `new` adds, after the item before it in `new` that the author's
+    # file has -- or, with none, before the first that follows it.
+    pending: "list[tuple[int, str]]" = []
+    for j, p in enumerate(new_pl):
+        if p.key is None or p.key in mine or p.key in old_at:
+            continue
+        gap = new[new_pl[j - 1].end : p.start] if j else ""
+        anchor = next(
+            (q.key for q in reversed(new_pl[:j]) if q.key in mine), None
+        )
+        if anchor is not None:
+            pending.append((mine[anchor].end, jm(gap + p.item.text)))
+            continue
+        after = next((q for q in new_pl[j + 1 :] if q.key in mine), None)
+        if after is None:
+            pending.append((len(author), jm(gap + p.item.text)))
+        else:
+            tail = new[p.end : after.start]
+            pending.append((mine[after.key].start, jm(p.item.text + tail)))
+    edits += [(at, at, text) for at, text in pending]
+
+    # The file's head and tail are jm's where the author left them so.
+    if a_pl and old_pl and new_pl:
+        for a, o, n in (
+            ((0, a_pl[0].start), (0, old_pl[0].start), (0, new_pl[0].start)),
+            (
+                (a_pl[-1].end, len(author)),
+                (old_pl[-1].end, len(old)),
+                (new_pl[-1].end, len(new)),
+            ),
+        ):
+            mid = three(
+                author[a[0] : a[1]], old[o[0] : o[1]], new[n[0] : n[1]]
+            )
+            if mid is not None and mid != author[a[0] : a[1]]:
+                edits.append((a[0], a[1], mid))
+
+    out, cur = [], 0
+    for start, end, text in sorted(edits, key=lambda e: (e[0], e[1])):
+        out.append(author[cur:start])
+        out.append(text)
+        cur = max(cur, end)
+    out.append(author[cur:])
+    return CoreMerge("".join(out), conflicts)
+
+
 def carry_module_core(
     cfg: dict,
     comp: str,

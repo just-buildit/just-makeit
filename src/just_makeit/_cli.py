@@ -442,21 +442,30 @@ Commands:
     --replace old::new          String substitution on --impl body; repeatable.
 
   add [OPTIONS]                 Add state to an object, then rebuild it from
-                                the manifest. State is structural, so
-                                <obj>_core.c AND <obj>_core.h are written
-                                fresh: every function body, #include,
-                                #define, typedef, struct member, helper and
-                                comment you wrote in them is lost (only a
-                                body in impl/create_impl comes back; git
-                                stash first). A module object's binding
-                                fragment is kept and updated in place: its
-                                constructor is re-rendered, the rest of it
-                                stays yours.
+                                the manifest. The change is merged into
+                                <obj>_core.c and <obj>_core.h: what you
+                                wrote there (bodies, #include, #define,
+                                helpers, comments) stays where it is, what
+                                jm rendered and you left follows the
+                                change, and an edit the change rewrites
+                                too (an edited create() that gains the new
+                                parameter) is refused, naming it, with
+                                nothing changed. The object named for its
+                                module (`jm module X; jm object X --module
+                                X`) still takes the discard path: the
+                                bodies of its own functions (and trailing
+                                comment) are lost; includes, defines and
+                                helpers are carried, appended after their
+                                callers (gh-3031). That core is the
+                                module's too, and the merge does not cover
+                                it yet (gh-3030). A module object's
+                                binding fragment is kept and updated in
+                                place: its constructor is re-rendered, the
+                                rest of it stays yours.
     --state name:type[:default] Add a state variable.
     --param name:type[:default] Add a constructor parameter.
     --object name               Object to modify (default: the only object).
-    --force, -f                 Skip the rebuild confirmation -- the one
-                                warning before that loss.
+    --force, -f                 Skip the rebuild confirmation.
 
   remove <kind> <name> [OPTIONS]  Delete a scaffolded object/module/method/etc.
     kind is object|module|state|method|property|warning|error|function|app|view.
@@ -465,11 +474,10 @@ Commands:
     --view ClassName            The view whose own method/property/warning/error
                                 to remove (as `--view` added it). `remove view
                                 <ClassName> --object <obj>` removes the view.
-    --force, -f                 Skip the confirmation prompt. For `remove
-                                state` that prompt is the one warning that
-                                <obj>_core.c and <obj>_core.h are written
-                                fresh and your text in them lost, as for
-                                `add`.
+    --force, -f                 Skip the confirmation prompt. `remove
+                                state` merges into the core as `add` does,
+                                and like `add` still discards for the
+                                object named for its module (gh-3030).
 
   app [OPTIONS]                 Add a shippable standalone application ([[app]] row).
     --target c|console|pep723   Output target (default: c).

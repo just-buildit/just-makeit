@@ -1378,7 +1378,7 @@ def _remove_state(
 
     if not _confirm(
         f"Remove state field '{name}' from '{obj}'? This rebuilds '{obj}' "
-        f"from the manifest. {_regenerate.discard_loss(cfg, obj)} "
+        f"from the manifest. {_regenerate.member_rebuild_says(cfg, obj)} "
         "git stash or commit first.",
         force,
     ):
@@ -1398,6 +1398,8 @@ def _remove_state(
         bound_before = bound_members(
             root, copy.deepcopy(cfg), module, C.project_name(cfg)
         )
+    # gh-3026: the manifest the core was rendered from, for the merge.
+    old_cfg = copy.deepcopy(cfg)
     _drop_named_entry(state, name)
     if not state:
         cfg[obj].pop("state", None)
@@ -1405,10 +1407,9 @@ def _remove_state(
     print(f"  update  {root / C.FILENAME}")
     print()
     # Removing a field is structural (struct + create/reset change): rebuild
-    # from the manifest rather than splicing.  The remove was already
-    # confirmed above, so skip the regenerate prompt.  discard=True: the old
-    # body's signature predates the removed field — see _add.py's identical
-    # reasoning for the opposite (add) direction.
+    # from the manifest, the edit merged into the author's core (gh-3026;
+    # see _add.py, the same call for the opposite direction).  The remove
+    # was already confirmed above, so skip the regenerate prompt.
     # keep_bindings=True: as for `jm add` (gh-2910), a module object's
     # fragments are the author's beyond their constructor, so they are
     # reconciled in place rather than rebuilt (gh-2918).
@@ -1416,9 +1417,10 @@ def _remove_state(
         root,
         obj,
         force=True,
-        discard=True,
+        discard=not _regenerate.member_merges(cfg, obj),
         keep_bindings=True,
         bound_before=bound_before,
+        old_cfg=old_cfg,
     )
     print()
     print(f"Done!  State field '{name}' removed.")

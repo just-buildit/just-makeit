@@ -120,8 +120,8 @@ the generated files?
 `apply` is the safe, additive refresh. `regenerate` is the deliberate
 rebuild — reach for it when a signature change or new state field has to
 re-stub the sacred `_core.c`. [`jm add`](commands/scaffold.md#just-makeit-add) is `regenerate` specialised for state,
-with `--discard`: it keeps nothing you wrote in `_core.c`/`_core.h`
-(gh-3026). `git stash` first either way.
+which merges the change into `_core.c`/`_core.h` and keeps what you wrote
+there (gh-3026). `git stash` first either way.
 
 ______________________________________________________________________
 

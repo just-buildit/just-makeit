@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from _jmrun import run_cli
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
@@ -189,14 +190,12 @@ class TestAddManifestGuarantee:
     longer exists.)
     """
 
-    def test_hand_edited_create_gets_fresh_body_not_stale_splice(
-        self, project
-    ):
-        """gh-267 regression: `jm regenerate`'s default hand-written-body
-        preservation must NOT fire here. `comp_create`'s pre-add signature
-        (one param) is stale the moment a field is added (two params) — if
-        the old body were spliced back under the new signature it would
-        either fail to compile or leave the new field uninitialized."""
+    def test_hand_edited_create_is_refused_not_dropped(self, project):
+        """gh-267 / gh-3026: `comp_create`'s pre-add signature (one param)
+        is stale the moment a field is added (two params), so the old body
+        cannot be spliced back -- and dropping it silently, as the
+        `--discard` rebuild did, lost the author's edit with exit 0. The
+        merge refuses instead, naming it, and changes nothing."""
         core_c = project / "native" / "src" / "comp" / "comp_core.c"
         text = core_c.read_text(encoding="utf-8")
         core_c.write_text(
@@ -206,10 +205,15 @@ class TestAddManifestGuarantee:
             ),
             encoding="utf-8",
         )
-        add_run(project, None, [("order", "int", "4")], force=True)
-        text = core_c.read_text(encoding="utf-8")
-        assert "HAND_EDIT_STALE_SIG" not in text
-        assert "obj->order = order;" in text
+        before = core_c.read_bytes()
+        manifest = (project / "just-makeit.toml").read_bytes()
+        # Through the CLI, whose `_undo` record puts back what the refused
+        # rebuild wrote (gh-1867).
+        r = run_cli("add", "--state", "order:int:4", "--force", cwd=project)
+        assert r.returncode != 0, r.stdout
+        assert "comp_create" in r.stderr, r.stderr
+        assert core_c.read_bytes() == before
+        assert (project / "just-makeit.toml").read_bytes() == manifest
 
     def test_duplicate_add_leaves_manifest_unchanged(self, project):
         cfg_before = load(project)

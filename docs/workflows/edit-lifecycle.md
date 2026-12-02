@@ -87,10 +87,8 @@ what's missing:
     `--functions-in-core`). Existing bodies are never touched. A field-backed
     `jm property --field` injects one struct member directly.
 - `jm add` (adding state) is **structural** — it writes `[[obj.state]]` to the
-    manifest, then rebuilds the object via the regenerate path with a clean
-    reset (`--discard`): `<obj>_core.c` **and** `<obj>_core.h` are written fresh from the manifest: every function body, `#include`, `#define`, typedef, struct member, helper and comment you wrote in either file is lost (gh-3026, see below). Same for
-    `jm remove state <name> --object <obj>`; `--force` on either skips the
-    one warning.
+    manifest, then rebuilds the object via the regenerate path, and the change is **merged** into `<obj>_core.c` and `<obj>_core.h`: what you wrote there (bodies, `#include`, `#define`, helpers, comments) stays where it is, what jm rendered and you left follows the change (an untouched `reset()` resets the new field too), and an edit the change rewrites as well (an edited `create()` that gains the new parameter) is refused, naming it, with nothing changed (gh-3026).
+    Same for `jm remove state <name> --object <obj>`.
 - `jm apply` injects any TOML-declared declaration missing from `_core.h` and
     keeps the struct + `step()` sacred. A state-field change or a signature
     change is structural → `jm regenerate`.

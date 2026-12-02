@@ -2,10 +2,11 @@
 → re-implement → build.
 
 `jm add` is structural: adding state rewrites the state struct and rebuilds
-the object from the manifest, resetting the hand-written step() body to a
-fresh stub. The canonical loop is therefore to add the state, then
-re-implement on top of it. This example demonstrates that loop and verifies
-the rebuilt module computes the right statistics (mean, variance, min, max).
+the object from the manifest, merging the change into the author's core
+(gh-3026), so the hand-written step() body stays. The loop is to add the
+state, then extend the algorithm to use it. This example demonstrates that
+loop and verifies the rebuilt module computes the right statistics (mean,
+variance, min, max).
 
 Called by tests/test_examples.py via run(root).
 Also runnable directly: python3 examples/running_stats/test.py
@@ -88,9 +89,9 @@ def run(root: Path) -> None:
     _cmd(["ctest", "--test-dir", "build", "--output-on-failure"], cwd=proj)
 
     # 4. Add min/max state variables. `jm add` is structural: it rewrites the
-    #    state struct and rebuilds the object from the manifest, which resets
-    #    the hand-written my_stats_running_stats_step() body back to a fresh stub.
-    #    This is the canonical loop — add state, then re-implement on top of it.
+    #    state struct and rebuilds the object from the manifest, merging the
+    #    change into the core, so my_stats_running_stats_step() keeps its
+    #    body (gh-3026). Then extend the algorithm to use the new state.
     jm_add(
         proj,
         "running_stats",

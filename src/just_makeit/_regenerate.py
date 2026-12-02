@@ -47,6 +47,8 @@ from ._object import (
     _restore_c_function_bodies,
     carry_module_core,
     lost_conditionals,
+    merge_core,
+    stale_items,
 )
 from ._remove import _confirm, _object_paths, _rm
 from ._report import Refusal
@@ -223,23 +225,144 @@ def refuse_hand_written_member(
     )
 
 
+#: What `jm add` and `jm remove state` keep of the author's core, in the
+#: words their prompts, the rebuild's listing and the help say it (gh-3026).
+MERGE_KEEPS = (
+    "everything you wrote there stays where it is -- function bodies,"
+    " #include, #define, helpers, comments. What jm rendered and you left"
+    " as it was follows the change. Something you edited that the change"
+    " rewrites too is refused, naming it, and nothing is changed."
+)
+
+
+def member_merges(cfg: dict, component: str) -> bool:
+    """Whether a member verb's rebuild of *component* (`jm add`, `jm remove
+    state`) merges its edit into the author's core (gh-3026), rather than
+    discarding the core as it did before.
+
+    Every object but the one collocated with its module, whose core is the
+    module's and keeps its own route (the carry, gh-2843).
+
+    >>> member_merges({"o": {}}, "o")
+    True
+    >>> member_merges({"module": {"m": {"objects": ["m"]}}, "m": {}}, "m")
+    False
+    """
+    module = C.component_module(cfg, component)
+    return not (module and C.collocated_object(cfg, module) == component)
+
+
+#: Why the object named for its module still loses its text under `jm
+#: add` / `jm remove state`, as their prompt and help say it (gh-3030).
+COLLOCATED_DISCARDS = (
+    "This object is named for its module (`jm module X; jm object X"
+    " --module X`), so `jm add --state/--param` and `jm remove state` still"
+    " take the discard path for it, not the merge every other object gets:"
+    " the bodies of its own functions (and trailing comment) are lost;"
+    " includes, defines and helpers are carried. Its core is the module's"
+    " as well, and the merge does not cover a shared core yet (gh-3030)."
+)
+
+
+def member_rebuild_says(cfg: dict, component: str) -> str:
+    """What a member verb's rebuild of *component* does to the author's
+    core, as its prompt says it: :data:`MERGE_KEEPS`, or for the collocated
+    object, :func:`discard_loss` and :data:`COLLOCATED_DISCARDS`.
+
+    >>> "gh-3030" in member_rebuild_says({"o": {}}, "o")
+    False
+    >>> cfg = {"module": {"m": {"objects": ["m"]}}, "m": {}}
+    >>> "gh-3030" in member_rebuild_says(cfg, "m")
+    True
+    """
+    if member_merges(cfg, component):
+        return f"{component}_core.c and {component}_core.h: {MERGE_KEEPS}"
+    return f"{discard_loss(cfg, component)} {COLLOCATED_DISCARDS}"
+
+
+def _old_render(
+    root: Path, old_cfg: dict, paths: "list[Path]"
+) -> "dict[Path, str]":
+    """jm's render of *paths* -- files of the project at *root* -- for
+    the manifest *old_cfg*, the one before a member verb's edit.
+
+    Rendered through `_apply.replay_project`, the replay `apply` and
+    `status` make, into a scratch tree that goes with the call: the tree
+    at *root* is not touched. A path the render does not hold is absent.
+    """
+    import tempfile
+
+    from ._apply import replay_project
+
+    out: "dict[Path, str]" = {}
+    with tempfile.TemporaryDirectory(prefix="jm-merge-") as tmp:
+        scratch = Path(tmp) / C.project_name(old_cfg)
+        replay_project(old_cfg, scratch, root)
+        for p in paths:
+            q = scratch / p.relative_to(root)
+            if q.is_file():
+                out[p] = q.read_text(encoding="utf-8")
+    return out
+
+
+def _merge_cores(
+    component: str,
+    old_render: "dict[Path, str]",
+    cores: "tuple[tuple[Path, str | None], ...]",
+) -> bool:
+    """Merge the author's text back into each rebuilt core file
+    (:func:`_object.merge_core`, gh-3026); True when a file changed.
+
+    *cores* pairs each file with what it held before the rebuild. Every
+    conflict in either file is refused together, naming each; the
+    command's `_undo` record puts the tree back, the rebuild included, so
+    a refusal leaves it as it was.
+    """
+    merged: "list[tuple[Path, str]]" = []
+    conflicts: "list[str]" = []
+    for path, author in cores:
+        if author is None or path not in old_render or not path.exists():
+            continue
+        new = path.read_text(encoding="utf-8")
+        m = merge_core(author, old_render[path], new)
+        conflicts += [f"{path.name}: {c}" for c in m.conflicts]
+        if m.text != new:
+            merged.append((path, m.text))
+    if conflicts:
+        raise Refusal(
+            f"cannot rebuild '{component}' without losing what you wrote:"
+            f" {'; '.join(conflicts)}. Put the edit in the manifest"
+            " (impl / create_impl / reset_impl / destroy_impl) so jm's"
+            " render carries it, or undo it, then run this again. If it is"
+            " not yours but jm's render of an earlier manifest (a row added"
+            " by hand, then `jm apply`, which never rewrites the core),"
+            f" `jm regenerate {component} --discard` rebuilds the core from"
+            " the manifest first -- and discards what you wrote in it."
+            " Nothing was changed (gh-3026)."
+        )
+    for path, text in merged:
+        _textio.write_text(path, text)
+        print(f"  merge   your text into {path}")
+    return bool(merged)
+
+
 def discard_loss(cfg: dict, component: str) -> str:
     """What a discarding rebuild of *component* destroys, in the words
     every prompt and the help say it (gh-3026).
 
-    A discarding rebuild -- `jm regenerate --discard`, and today `jm add
-    --state/--param` and `jm remove state`, which pass ``discard=True`` --
-    deletes ``<comp>_core.c`` and ``<comp>_core.h`` and has `apply` write
-    them fresh from the manifest, then restores nothing of the author's in
-    them. The prompts used to say it "discards hand-written _core.c
-    bodies", which named neither the header nor anything outside a body,
-    and ``--force`` skips the prompt, so the whole loss was silent. The
-    one exception is the object named for its module: its core is the
-    module's too, and the module's own items in it are carried
-    (:func:`_object.carry_module_core`, gh-2843).
+    A discarding rebuild -- `jm regenerate --discard`, and `jm add` / `jm
+    remove state` on the object collocated with its module -- deletes
+    ``<comp>_core.c`` and ``<comp>_core.h`` and has `apply` write them
+    fresh from the manifest, then restores nothing of the author's in them.
+    The prompts used to say it "discards hand-written _core.c bodies",
+    which named neither the header nor anything outside a body, and
+    ``--force`` skips the prompt. The one exception is the object named
+    for its module: its core is the module's too, and the module's own
+    items in it are carried (:func:`_object.carry_module_core`, gh-2843).
 
-    ``tests/test_gh3026_discard_says_what_it_loses.py`` runs both verbs on a
-    marked project and holds this wording to what is in fact lost.
+    ``tests/test_gh3026_discard_says_what_it_loses.py`` runs ``regenerate
+    --discard`` on a marked project and holds this wording to what is in
+    fact lost.
 
     Examples
     --------
@@ -355,6 +478,7 @@ def run(
     discard: bool = False,
     keep_bindings: bool = False,
     bound_before: "dict[str, frozenset[str]] | None" = None,
+    old_cfg: "dict | None" = None,
 ) -> None:
     """Delete one component's generated files and rebuild them.
 
@@ -384,6 +508,16 @@ def run(
         they no longer bind once the old core is gone -- the header the
         render reads would still declare it -- is cut from the kept
         fragments.
+    old_cfg : dict, optional
+        The manifest before the caller's edit (`jm add`, `jm remove
+        state`). With it, and without *discard*, the object's
+        ``_core.c`` / ``_core.h`` are not rebuilt and spliced: the edit
+        is merged into them (:func:`_object.merge_core`, gh-3026) against
+        jm's render of this manifest and the rebuild's. Every item the
+        author changed stays in place; one the edit rewrites too is
+        refused, naming it, and `_undo` puts the tree back. Not for the
+        object collocated with its module, whose core is carried
+        (gh-2843).
     """
     cfg_path = root / C.FILENAME
     if not cfg_path.exists():
@@ -478,6 +612,46 @@ def run(
     old_core_c = (
         core_c.read_text(encoding="utf-8") if core_c.exists() else None
     )
+    # gh-3026: the member verbs' rebuild merges their edit into the
+    # author's core rather than deleting it -- three ways, against jm's
+    # render of the manifest before the edit (the replay `apply` and
+    # `status` make, `_apply.replay_project`) and the rebuild's own.
+    merge = old_cfg is not None and not discard and not collocated
+    old_render: "dict[Path, str]" = {}
+    # The author's bytes as they are, CRLF included: `read_text` would
+    # translate line endings, and the merge keeps the author's.
+    raw: "dict[Path, str]" = {
+        p: p.read_bytes().decode("utf-8")
+        for p in (core_h, core_c)
+        if merge and p.exists()
+    }
+    # A manifest the replay refuses (a poisoned row elsewhere) is the
+    # rebuild's `apply` to refuse, in its own words, below; the merge only
+    # needs to know it has no old render (asked after that apply).
+    no_old_render: "BaseException | None" = None
+    if merge:
+        try:
+            old_render = _old_render(root, old_cfg, [core_h, core_c])
+        except (ValueError, FileNotFoundError, SystemExit) as exc:
+            no_old_render = exc
+        stale = [
+            f"{path.name} lacks {name}"
+            for path, old in ((core_h, old_core_h), (core_c, old_core_c))
+            if old is not None and path in old_render
+            for name in stale_items(old, old_render[path])
+        ]
+        if stale:
+            raise Refusal(
+                f"cannot rebuild '{component}': its core is not what"
+                f" {C.FILENAME} renders ({'; '.join(stale)}), so jm cannot"
+                " tell your edits from its own. Run `jm status` to see the"
+                " difference and `jm apply` to bring the tree to the"
+                " manifest, then run this again. `jm apply` never rewrites"
+                " the core, so if that does not do it,"
+                f" `jm regenerate {component} --discard` rebuilds the core"
+                " from the manifest -- and discards what you wrote in it."
+                " Nothing was changed (gh-3026)."
+            )
     if collocated and not discard:
         # gh-2918: its fragments call the core this rebuilds, so a rebuild
         # that keeps them must bring their constructors to it -- in place,
@@ -508,7 +682,7 @@ def run(
     # gone. A prototype has no body, so the body-preserving machinery below
     # never covered it either — this is its declaration-level peer.
     preserved_max_out: dict[str, str] = {}
-    if not discard:
+    if not discard and not merge:
         if core_h.exists():
             _h_text = core_h.read_text(encoding="utf-8")
             preserved_max_out = max_out_prototypes(
@@ -543,7 +717,13 @@ def run(
         for p in paths:
             print(f"  {p}{'/' if p.is_dir() else ''}")
         print()
-        if discard:
+        if merge:
+            print(
+                f"{core_c.name} and {core_h.name} are rebuilt with the"
+                f" change merged into what you wrote there (gh-3026):"
+                f" {MERGE_KEEPS}"
+            )
+        elif discard:
             print(
                 f"This discards hand-written text: "
                 f"{discard_loss(cfg, component)}"
@@ -615,6 +795,20 @@ def run(
     from . import _apply
 
     _apply.run(root)
+    if merge and no_old_render is not None:
+        raise Refusal(
+            f"cannot rebuild '{component}': {C.FILENAME} before this change"
+            f" does not render ({no_old_render}), so jm cannot tell your"
+            " text in its core from its own. Nothing was changed (gh-3026)."
+        )
+    if merge and _merge_cores(
+        component,
+        old_render,
+        ((core_h, raw.get(core_h)), (core_c, raw.get(core_c))),
+    ):
+        # What apply derived from the rebuilt header -- the `.pyi`, the
+        # runtime `__doc__` -- is derived again from the merged one.
+        _apply.run(root)
     if collocated and carry_module_core(
         cfg, component, module, core_h, old_core_h, core_c, old_core_c
     ):

@@ -156,6 +156,9 @@ WRITERS = {
     "_projversion.py:sync": "guarded",
     "_pythons.py:sync_ci": "guarded",
     "_regenerate.py:run": _CORE + "; and the held files it puts back",
+    "_regenerate.py:_merge_cores": _CORE
+    + " (the author's text merged back into the core a member verb's"
+    " rebuild just wrote, gh-3026)",
     "_remove.py:_rewire_dependents": "caller:_remove.py:_remove_object",
     "_remove.py:_strip_cmake_object": "guarded",
     "_remove.py:_strip_decl_from_header": _CORE,

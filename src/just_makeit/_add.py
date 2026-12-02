@@ -5,19 +5,20 @@ Author one or more state variables into an existing object's manifest entry,
 then rebuild the object from the manifest.
 
 State is *structural*: a new field changes the sacred ``<obj>_state_t`` struct
-and the ``create()`` / ``reset()`` lifecycle.  Under the sacred/glue contract
-those are never spliced into your files — the object is rebuilt from the
-manifest instead, like ``jm regenerate --discard``: ``_core.c`` and
-``_core.h`` are written fresh, and nothing the author wrote in either comes
-back but a body kept in the TOML (``impl`` / ``create_impl``) --
-:func:`_regenerate.discard_loss` is the one statement of that (gh-3026).
-``git stash`` first.  The confirmation comes before anything is written,
-and declining exits 1 with every file as it was; ``--force`` skips it, and
-with it the only warning.
+and the ``create()`` / ``reset()`` lifecycle.  The object is rebuilt from the
+manifest, and the change is merged into the author's ``_core.c`` and
+``_core.h`` (gh-3026, :func:`_object.merge_core`): what the author wrote
+stays where it is, what jm rendered and the author left follows the change,
+and an item both changed is refused, naming it, with the tree as it was.
+:data:`_regenerate.MERGE_KEEPS` is the one statement of that. The object
+collocated with its module keeps its own route (gh-2843).  The confirmation
+comes before anything is written, and declining exits 1 with every file as
+it was; ``--force`` skips it.
 """
 
 from __future__ import annotations
 
+import copy
 import sys
 from pathlib import Path
 
@@ -142,7 +143,7 @@ def run(
     if not _confirm(
         f"Add {what} ({names}) to '{component}'? This rebuilds "
         f"'{component}' from the manifest. "
-        f"{_regenerate.discard_loss(cfg, component)} A module object's "
+        f"{_regenerate.member_rebuild_says(cfg, component)} A module object's "
         "binding fragment is kept: only its constructor is re-rendered "
         "(gh-2910). git stash or commit first.",
         force,
@@ -154,6 +155,8 @@ def run(
         )
         sys.exit(1)
 
+    # gh-3026: the manifest the core was rendered from, for the merge.
+    old_cfg = copy.deepcopy(cfg)
     # Author: append the new field(s) to the object's manifest entry.  The
     # struct/lifecycle change is materialized by the regenerate below — never
     # by splicing into the sacred source.
@@ -163,12 +166,21 @@ def run(
     C.save(root, cfg)
     print(f"  update  {cfg_path}")
     print()
-    # discard=True: the old body's signature is guaranteed stale (it
-    # predates the new field(s)) — splicing it back in would either not
-    # compile or silently skip initializing the new state.
+    # gh-3026: the edit is merged into the author's core against jm's
+    # render of `old_cfg`, so nothing they wrote is lost: what jm rendered
+    # and they left follows the change (create() takes the new field, and
+    # so does an unedited reset()), and an edit the change rewrites too is
+    # refused. `discard=True` was passed here, and deleted every body,
+    # include and helper with exit 0. The collocated object keeps its
+    # carry (gh-2843), and with it the discard of the object's bodies.
     # keep_bindings=True: a module object's binding fragments are the
     # author's beyond their constructor, so they are reconciled, not
     # rebuilt (gh-2910).
     _regenerate.run(
-        root, component, force=True, discard=True, keep_bindings=True
+        root,
+        component,
+        force=True,
+        discard=not _regenerate.member_merges(cfg, component),
+        keep_bindings=True,
+        old_cfg=old_cfg,
     )

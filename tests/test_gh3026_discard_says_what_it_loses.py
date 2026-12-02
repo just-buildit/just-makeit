@@ -1,22 +1,22 @@
-"""gh-3026: `jm add` and `jm remove state` say what their rebuild destroys.
+"""gh-3026: a discarding rebuild says what it destroys.
 
-Both verbs rebuild the object through `_regenerate.run(..., discard=True)`,
-which deletes ``<obj>_core.c`` and ``<obj>_core.h``, has `apply` write them
-fresh, and restores nothing the author wrote in either. Their confirm
-prompts said the rebuild "discards hand-written _core.c bodies": the header
-went unnamed, and so did every ``#include``, ``#define``, helper and comment,
-all of which went too. ``--force`` skips the prompt, so the whole loss was
-silent, exit 0.
+`jm regenerate --discard` deletes ``<obj>_core.c`` and ``<obj>_core.h``,
+has `apply` write them fresh, and restores nothing the author wrote in
+either. `jm add --state` and `jm remove state` rebuilt the same way, with
+prompts that said only "discards hand-written _core.c bodies": the header
+went unnamed, and so did every ``#include``, ``#define``, helper and
+comment, all of which went too, and ``--force`` skipped even that. Those
+two verbs now merge instead (`tests/test_gh3026_member_verbs_merge.py`);
+``--discard`` is the author's explicit opt-out, and its prompt, listing and
+help say what it gives up through one statement,
+`_regenerate.discard_loss`.
 
-The wording now comes from one place, `_regenerate.discard_loss`, which
-every prompt and the rebuild's own listing print.
-
-GATE: on a project marked in each kind of text the wording names, each verb
-      run with ``n`` prints the wording, which names both files and every
-      kind, and writes nothing; the same verb under ``--force`` still
-      prints it, and every marked kind is in fact gone. A verb that starts keeping
-      a kind (gh-3026's merge) fails here until the wording stops claiming
-      that kind is lost.
+GATE: on a project marked in each kind of text the wording names,
+      ``regenerate --discard`` answered ``n`` prints the wording, which
+      names both files and every kind, and writes nothing; under
+      ``--force`` it still prints it, and every marked kind is in fact
+      gone. A discard that starts keeping a kind fails here until the
+      wording stops claiming it is lost.
 """
 
 from __future__ import annotations
@@ -94,17 +94,11 @@ def _snapshot(root: Path) -> "dict[str, bytes]":
 def _project(tmp_path: Path) -> Path:
     assert run_cli("new", "p", "--object", "g", cwd=tmp_path).returncode == 0
     proj = tmp_path / "p"
-    # `remove state` needs a field the scaffold's own code does not name.
-    r = run_cli("add", "--state", "bias:float", "--force", cwd=proj)
-    assert r.returncode == 0, r.stdout + r.stderr
     _mark(proj)
     return proj
 
 
-_VERBS = {
-    "add": ("add", "--state", "drive:float", "--object", "g"),
-    "remove state": ("remove", "state", "bias", "--object", "g"),
-}
+_VERBS = {"regenerate --discard": ("regenerate", "g", "--discard")}
 
 
 def _wording(proj: Path) -> str:

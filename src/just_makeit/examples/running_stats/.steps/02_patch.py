@@ -6,11 +6,10 @@ inside the installed just-makeit; the README shows how to set it):
     python3 "$STEPS/02_patch.py" 02_step_after.c  # full body (+ min/max)
 
 The implementation file is resolved next to this script. It is applied by
-replacing the generated `my_stats_running_stats_step()` stub in the public header. The
-same script is re-run after `jm add` regenerates the object back to a fresh
-stub — that is the canonical "add state, then re-implement" loop. After adding
-min_val/max_val, pass 02_step_after.c to restore the algorithm on top of the
-new state.
+replacing `my_stats_running_stats_step()` in the public header -- the
+generated stub, or a body this script wrote before. `jm add` keeps the body
+(it merges the new state into the header), so after adding min_val/max_val,
+pass 02_step_after.c to replace the base algorithm with one that uses them.
 """
 
 import pathlib
@@ -22,15 +21,16 @@ impl_name = sys.argv[1] if len(sys.argv) > 1 else "02_base_step.c"
 impl = pathlib.Path(__file__).with_name(impl_name)
 
 stub_re = re.compile(
-    r"static inline float _Complex\s*\n"
-    r"my_stats_running_stats_step\((?:const )?my_stats_running_stats_state_t \*state.*?\n\}",
-    re.DOTALL,
+    r"(?:^//[^\n]*\n)*static inline float _Complex\s+"
+    r"my_stats_running_stats_step\s*\(\s*(?:const )?"
+    r"my_stats_running_stats_state_t \*state.*?\n\}",
+    re.DOTALL | re.MULTILINE,
 )
 
 text = header.read_text(encoding="utf-8")
 if not stub_re.search(text):
     print(
-        "ERROR: stub not found — already patched or file changed",
+        "ERROR: step() not found — the header changed",
         file=sys.stderr,
     )
     sys.exit(1)

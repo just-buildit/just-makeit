@@ -130,6 +130,11 @@ def rows_project(tmp_path):
     frag.write_bytes((head + _ROWS).encode("utf-8"))
     applied = run_cli("apply", cwd=proj)
     assert applied.returncode == 0, applied.stdout + applied.stderr
+    # `apply` never rewrites the sacred core, so the struct and lifecycle
+    # are still the scaffold's: rebuild them from the rows, or `jm add`'s
+    # merge reads them as the author's edits and refuses (gh-3026).
+    rebuilt = run_cli("regenerate", "o", "--discard", "--force", cwd=proj)
+    assert rebuilt.returncode == 0, rebuilt.stdout + rebuilt.stderr
     assert _ROWS in frag.read_text(encoding="utf-8"), (
         "the fixture rows did not survive `jm apply`"
     )

@@ -85,9 +85,10 @@ only as a placeholder.
 The `_core.c` you edit is **sacred** — `jm apply` never overwrites it, and
 the additive verbs (`jm method`, computed `jm property`) only *inject* a new
 declaration and *append* a fresh stub, leaving your existing bodies intact.
-Adding state with `jm add` is the exception: it rebuilds the object's
-`_core.c` and `_core.h` from the manifest and keeps nothing you wrote in
-them (gh-3026), so keep your body in `impl`/`create_impl` so it survives. To
+Adding state with `jm add` is the exception: it rebuilds the object from
+the manifest and merges the change into your `_core.c` and `_core.h`,
+keeping what you wrote and refusing an edit the change rewrites too
+(gh-3026). To
 rebuild a component from the manifest, run `jm regenerate <component>`. It
 splices your hand-written function bodies back in by name where the
 signature is unchanged, and keeps nothing else you wrote in those files;
