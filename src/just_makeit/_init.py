@@ -7,6 +7,7 @@ Called by `just-makeit object` (no --module) and `just-makeit new --object`.
 from __future__ import annotations
 
 from . import _textio
+from . import _keys as K
 
 import re
 import sys
@@ -1153,6 +1154,11 @@ def _inject_decls_into_core_h(
 #: It is how jm knows which line is its own, so it can take that line back
 #: when the entry goes ``test_only`` or is removed, and leave the author's.
 DEP_MARK = "jm:depends_on"
+#: The tag on an ``#include`` jm wrote for a param's ``header`` (gh-2962). It
+#: names the path, so `status` can tell the line jm wrote from the author's
+#: and list it once no param names it. Nothing removes a line so tagged: jm
+#: cannot prove no C still uses the header.
+HEADER_MARK = "jm:header"
 
 # One include line: its delimiters, the path, and whatever follows it.
 _INCLUDE_LINE_RE = re.compile(
@@ -1163,6 +1169,9 @@ _INCLUDE_LINE_RE = re.compile(
 )
 # The tag, and the dependency it names.
 _DEP_TAG = rf"/\*[ \t]*{DEP_MARK}[ \t]+([\w.-]+)[ \t]*\*/"
+# The param-header tag (gh-2962), and the path it names.
+_HEADER_TAG = rf"/\*[ \t]*{HEADER_MARK}[ \t]+([^\s*]+)[ \t]*\*/"
+_HEADER_TAIL_RE = re.compile(rf"[ \t]*{_HEADER_TAG}[ \t]*")
 # What follows the path on a line exactly as jm writes it.
 _DEP_TAIL_RE = re.compile(rf"[ \t]*{_DEP_TAG}[ \t]*")
 
@@ -1222,17 +1231,26 @@ def _core_h_includes(
         Each line is tagged with :data:`DEP_MARK`.
     extra : list, optional
         Method and init params' ``header`` paths (gh-432), written as the
-        author spelled them and untagged; skipped when the file is absent
-        or a dependency's line already includes it.
+        author spelled them and tagged with :data:`HEADER_MARK` (gh-2962);
+        skipped when the file is absent or a dependency's line already
+        includes it.
     """
     out: "list[tuple[str, str]]" = []
     for name in C.dep_names(C.shipped_deps(entries)):
         if INC.core_h(root, name).exists():
             inc = INC.core_include(name, root)
-            out.append((inc, f'#include "{inc}" /* {DEP_MARK} {name} */'))
+            # gh-2962: one line is both a dependency's header and a param's:
+            # while a param names it the param rule wins, so dropping the
+            # dependency keeps a line a param still needs.
+            mark = (
+                f"{HEADER_MARK} {inc}"
+                if inc in extra
+                else (f"{DEP_MARK} {name}")
+            )
+            out.append((inc, f'#include "{inc}" /* {mark} */'))
     for h in extra:
         if INC.resolve(root, h).exists() and h not in dict(out):
-            out.append((h, f'#include "{h}"'))
+            out.append((h, f'#include "{h}" /* {HEADER_MARK} {h} */'))
     return out
 
 
@@ -1280,11 +1298,83 @@ def _drop_dep_includes(
     return text, gone
 
 
+def _retag_includes(
+    text: str, entries: list, extra: "tuple | list", *, owner: "INC.Owner"
+) -> str:
+    """*text* with each include exactly as jm writes it re-tagged for who
+    needs it now (gh-2962).
+
+    A line tagged for a dependency while a param also names its header takes
+    :data:`HEADER_MARK`: the param rule wins, so the line outlives the
+    dependency. A line tagged for a header, once no param names it but a
+    shipped dependency's header is that path, takes :data:`DEP_MARK` back, so
+    gh-2954 works as it does when no param is involved. Only a line jm
+    provably wrote -- quoted, its tag alone after the path, the tag naming
+    that path -- is touched; an edited or untagged line never is.
+    """
+    ships = {
+        INC.core_include(n, owner): n
+        for n in C.dep_names(C.shipped_deps(entries))
+    }
+    for m, path, tail in reversed(_include_lines(text)):
+        quoted = (m.group("open"), m.group("close")) == ('"', '"')
+        if not quoted:
+            continue
+        new = ""
+        if (tag := _DEP_TAIL_RE.fullmatch(tail)) and path in extra:
+            if _names_its_header(m, tag.group(1), owner):
+                new = f" /* {HEADER_MARK} {path} */"
+        elif (tag := _HEADER_TAIL_RE.fullmatch(tail)) and path not in extra:
+            if tag.group(1) == path and path in ships:
+                new = f" /* {DEP_MARK} {ships[path]} */"
+        if new:
+            text = text[: m.start("tail")] + new + text[m.end("tail") :]
+    return text
+
+
+def unneeded_includes(
+    root: Path, cfg: dict, comp: str, only: "set[str] | None" = None
+) -> "list[tuple[int, str]]":
+    """``(line, path)`` for each include in *comp*'s ``_core.h`` that no
+    param, view or dependency names (gh-2962).
+
+    The one reader for `status` and for the note `jm remove` prints. With
+    *only* None these are the lines tagged :data:`HEADER_MARK` (the ones jm
+    wrote for a param); with a set, any include whose path is in it, tagged
+    or not -- an earlier jm wrote none. Includes are read as code, whatever
+    their spelling.
+    """
+    path = INC.core_h(root, comp, cfg)
+    if not path.is_file():
+        return []
+    named = set(C.param_headers(cfg, comp)) | set(
+        K.header_values(cfg.get(comp))
+    )
+    named |= {
+        INC.core_include(n, cfg)
+        for n in C.dep_names(C.shipped_deps(C.depends_on_raw(cfg, comp)))
+    }
+    text = path.read_text(encoding="utf-8")
+    return [
+        (text.count("\n", 0, m.start("hash")) + 1, inc)
+        for m, inc, tail in _include_lines(text)
+        if inc not in named
+        and (re.search(_HEADER_TAG, tail) if only is None else inc in only)
+    ]
+
+
 def unlinked_includes(
     root: Path, cfg: dict
-) -> "list[tuple[str, int, str, str]]":
-    """``(rel, line, dep, why)`` for each dependency include in a public
-    ``_core.h`` that jm will not take out and cannot vouch for (gh-2954).
+) -> "list[tuple[str, int, str, str, str]]":
+    """``(rel, line, dep, why, header)`` for each include in a public
+    ``_core.h`` that jm will not take out and cannot vouch for (gh-2954,
+    gh-2962).
+
+    A param header's include (tagged :data:`HEADER_MARK`) that no param, view
+    or dependency names any more has *header* set and *dep* empty
+    (:func:`unneeded_includes`). jm never removes it -- it cannot prove
+    nothing in the C uses the header -- so it is the author's to delete once
+    nothing does. A dependency's row has *header* empty.
 
     An untagged include of a ``test_only`` dependency's header (what a jm
     before gh-2954 wrote and what an author writes look the same), a tagged
@@ -1308,9 +1398,18 @@ def unlinked_includes(
             if _dep_stem(n) not in shipped
         }
         extra = C.param_headers(cfg, comp)
+        rel = path.relative_to(root).as_posix()
+        for line, inc in unneeded_includes(root, cfg, comp):
+            why = (
+                f"no param, view or dependency names '{inc}' now; delete "
+                "it once nothing in your C uses the header"
+            )
+            found.append((rel, line, "", why, inc))
         text = path.read_text(encoding="utf-8")
         for m, inc, tail in _include_lines(text):
             if inc in extra:
+                continue
+            if re.search(_HEADER_TAG, tail):
                 continue
             tag = re.search(_DEP_TAG, tail)
             if tag:
@@ -1329,7 +1428,7 @@ def unlinked_includes(
                 else f"tagged '{dep}', but not the include jm writes for it"
             )
             line = text.count("\n", 0, m.start()) + 1
-            found.append((path.relative_to(root).as_posix(), line, dep, why))
+            found.append((rel, line, dep, why, ""))
     return found
 
 
@@ -1362,6 +1461,7 @@ def _inject_includes_into_core_h(
     text, gone = _drop_dep_includes(original, entries, extra, owner=root)
     for inc in gone:
         print(f"  note: removed jm's #include of '{inc}' from {path}")
+    text = _retag_includes(text, entries, extra, owner=root)
     missing = [
         line
         for inc, line in _core_h_includes(root, entries, extra)

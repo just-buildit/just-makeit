@@ -1256,8 +1256,9 @@ def run(
     # code: the example is author text jm does not rewrite, so a gating
     # finding would be one the author could clear only by retyping jm's.
     _example_drift = _ctorsig.example_drift(root, cfg)
-    # gh-2954: a public header still including a dependency that does not
-    # ship, in a line jm cannot claim and so will not remove. Advisory.
+    # gh-2954, gh-2962: a public header still including a dependency that
+    # does not ship, or a param header nothing names, in a line jm will not
+    # remove. Advisory.
     from ._init import unlinked_includes
 
     _unlinked = unlinked_includes(root, cfg)
@@ -1621,8 +1622,13 @@ def run(
                     ],
                     # gh-2954: advisory, as `create_example_drift`.
                     "unlinked_includes": [
-                        {"path": p, "line": ln, "dependency": d}
-                        for p, ln, d, _why in _unlinked
+                        {
+                            "path": p,
+                            "line": ln,
+                            "dependency": d or None,
+                            "header": h or None,
+                        }
+                        for p, ln, d, _why, h in _unlinked
                     ],
                     "unparseable_stubs": [
                         {
@@ -2753,17 +2759,19 @@ def run(
     # carry it.
     if _unlinked:
         print(
-            f"UNLINKED INCLUDE ({len(_unlinked)}) — a public header holds a"
-            " dependency include jm will not remove:"
+            f"UNLINKED INCLUDE ({len(_unlinked)}) — a public header holds an"
+            " include jm will not remove:"
         )
-        for p, ln, _dep, why in _unlinked:
+        for p, ln, _dep, why, _hdr in _unlinked:
             print(f"  ~ {p}:{ln}  {why}")
         print(
-            "  Advisory: jm removes only the line exactly as it writes it,"
-            " the dependency's\n"
-            "  header in quotes tagged `/* jm:depends_on <name> */`. If an"
-            " earlier jm wrote this\n"
-            "  line, delete it; if the header needs it, the dependency is not"
+            "  Advisory: jm removes only a dependency's header in quotes"
+            " tagged\n"
+            "  `/* jm:depends_on <name> */`, and never a param header's"
+            " `/* jm:header <path> */`\n"
+            "  (it cannot prove nothing uses it). Delete the line yourself"
+            " once nothing does;\n"
+            "  if the header needs a dependency's, the dependency is not"
             " test_only."
         )
         print(f"  {_report.verdict('UNLINKED INCLUDE')}")

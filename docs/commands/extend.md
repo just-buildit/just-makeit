@@ -1415,6 +1415,54 @@ removed while the app is there (gh-2075): `jm remove` refuses, names each
 such app and its route, `jm remove app <name>`, and changes nothing. Removing
 the component does not silently delete an app you may have shipped.
 
+Nothing else is removed while the manifest still names it (gh-2962):
+`jm remove` refuses, names each entry, and changes nothing. That covers a
+component in another's `depends_on` or `extra_link_libs`, in
+`[project.libraries]`, as an `object` init param's producer or a module's
+`backing` or composer generator; a view or capsule property an `object` param
+resolves to; a method another's `releases` or a view's `exclude_methods`
+names; and a property a view's `exclude_properties` names. Drop the entry and
+run `jm apply`, or remove what holds it, first. `--force` skips the
+confirmation, not a refusal.
+
+A file is a reference too (gh-2962): `jm remove object` and
+`jm remove module` first work out every file and link they delete, then
+refuse while anything that stays still names one, and change nothing:
+
+- a manifest key that names a file: a `header` (a method or init param's, a
+    view's, a serializer's, a module's), a `core_header` or any `*_impl_file`;
+- an `#include` in a C file that stays, hand-written ones too, found as the
+    compiler finds it (beside the including file, in `native/inc`, in
+    `extra_include_dirs`), read as code: one in a comment or a string does not
+    count, one in an `#if 0` does. A link counts by its own name and by the
+    file it points to.
+
+The refusal lists every blocker, the member (`[[fir.methods]] push, param t`)
+or the file and line, and the steps in an order that works: drop each listed
+key and run `jm apply`; delete each listed `#include` line (`apply` would put
+one back while a key still names it); run the remove again. `--force` does
+not override it. The umbrella header and a module's `_ext.c` are not
+blockers (the remove rewrites them); a dependency's own `jm:depends_on` line
+is one until you run `jm apply`, which removes it. The limit: `#include MACRO` cannot be
+read, so it is warned about, with its file and line, and does not refuse; an
+include that finds no file names nothing.
+
+Which commands never remove an include is stated per command, not for all of
+them: `jm remove`, `jm apply` and `jm status` leave a param header's
+`#include` in `_core.h`; `jm regenerate` without `--discard` still can take
+includes out (gh-3019, its own fix). A param header's include is tagged
+`/* jm:header <path> */`; `jm remove method` and `jm remove view` name the
+include they leave (file and line), and `jm status` lists it as an advisory
+`UNLINKED INCLUDE` (JSON `header` field) once no param, view or dependency
+names it. Delete the line yourself when nothing uses the header.
+
+When one include is both a dependency's header and a param's, the param rule
+wins while a param names it: `apply` tags the line `jm:header`, so dropping
+the dependency keeps it. With no param it is gh-2954's `jm:depends_on` line,
+removed with the dependency. Dropping both in one edit before `apply` has
+retagged the line follows the last tag: the limit is that jm cannot know the
+param used it.
+
 ______________________________________________________________________
 
 ## `just-makeit record`
