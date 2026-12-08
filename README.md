@@ -201,4 +201,4 @@ ______________________________________________________________________
 
 ## Authors
 
-Matthew T. Hunter, Ph.D. and [Claude Code](https://claude.ai/code)
+Matthew T. Hunter, Ph.D. and Claude Code et al. (AI Assistance)
