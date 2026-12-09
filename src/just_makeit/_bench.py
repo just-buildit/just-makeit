@@ -503,8 +503,8 @@ def _bench_only_listing(
     A ``TimeoutExpired`` propagates, as `_testrun.pytest` lets it.
     """
     with tempfile.TemporaryDirectory(prefix="jm-bench-only-") as plug:
-        Path(plug, _BENCH_ONLY_NAME + ".py").write_text(
-            _BENCH_ONLY_PLUGIN, encoding="utf-8"
+        _textio.write_text(
+            Path(plug, _BENCH_ONLY_NAME + ".py"), _BENCH_ONLY_PLUGIN
         )
         env = child_pytest_env()
         env["PYTHONPATH"] = os.pathsep.join(
