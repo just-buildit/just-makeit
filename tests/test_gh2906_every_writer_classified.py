@@ -87,6 +87,9 @@ WRITERS = {
     "_apply.py:reconcile_backend_makefile": (
         "caller:_apply.py:_apply_manifest._switch_backend"
     ),
+    "_bench.py:_bench_only_listing": _NEW
+    + " (the listing's pytest plugin, in a temporary directory outside the"
+    " project, removed when the listing returns; gh-3044)",
     "_bench.py:_save_snapshot": _NEW + " (a dated benchmark snapshot)",
     "_bind.py:run": "no manifest: `jm bind` refuses a component the manifest"
     " declares (gh-2072), so there is no status_allow to read",
