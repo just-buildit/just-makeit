@@ -464,35 +464,96 @@ def _has_pytest_benchmark(python: str) -> bool:
 # pyproject carrying them (and overrides one that sets others).
 _PYTHON_BENCH_FILES = "python_files=test_*.py bench_*.py"
 
+#: The name the listing loads `_BENCH_ONLY_PLUGIN` under (``-p <name>``).
+_BENCH_ONLY_NAME = "jm_bench_only"
+
+#: gh-3044. A pytest plugin, as source: keep a collected test only if the
+#: ``benchmark`` fixture is in its fixture closure. ``fixturenames`` is that
+#: closure, so a test reaching ``benchmark`` through a fixture of its own (or
+#: a conftest's) is kept, and it is the test pytest-benchmark's
+#: ``--benchmark-only`` would run. Source rather than a module of this
+#: package because the interpreter that runs it is the PROJECT's, which need
+#: not have just-makeit installed; it imports nothing but what pytest passes.
+_BENCH_ONLY_PLUGIN = """\
+def pytest_collection_modifyitems(config, items):
+    keep = [i for i in items if "benchmark" in getattr(i, "fixturenames", ())]
+    if len(keep) != len(items):
+        drop = [i for i in items if i not in keep]
+        config.hook.pytest_deselected(items=drop)
+        items[:] = keep
+"""
+
+
+def _bench_only_listing(
+    root: Path, python: str, target: str, timeout: "float | None"
+) -> "_testrun.Outcome":
+    """List the benchmarks pytest collects under *target* (gh-3044).
+
+    ``pytest <target> --collect-only -q`` with `_BENCH_ONLY_PLUGIN` loaded,
+    so the listing holds only tests that use the ``benchmark`` fixture. The
+    plugin is written to a temporary directory put first on the child's
+    ``PYTHONPATH`` and loaded by name with ``-p``: pytest asks the project's
+    own interpreter which tests are benchmarks, and nothing is guessed from a
+    file's name or its text.
+
+    Before this, every ``test_*.py`` the pattern matched was listed and each
+    got its own ``--benchmark-only`` run that selected nothing. On doppler
+    that was 417 of 523 launches a pass, 142 s of 885 s.
+
+    A ``TimeoutExpired`` propagates, as `_testrun.pytest` lets it.
+    """
+    with tempfile.TemporaryDirectory(prefix="jm-bench-only-") as plug:
+        Path(plug, _BENCH_ONLY_NAME + ".py").write_text(
+            _BENCH_ONLY_PLUGIN, encoding="utf-8"
+        )
+        env = child_pytest_env()
+        env["PYTHONPATH"] = os.pathsep.join(
+            p for p in (plug, env.get("PYTHONPATH", "")) if p
+        )
+        # gh-1950: nothing collected is a project with no Python benchmarks,
+        # which a project that ships only C benchmarks legitimately is.
+        return _testrun.pytest(
+            [python, "-m"],
+            [
+                target,
+                "--collect-only",
+                "-q",
+                "-p",
+                _BENCH_ONLY_NAME,
+                "-o",
+                _PYTHON_BENCH_FILES,
+            ],
+            empty_passes=True,
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=timeout,
+        )
+
 
 def _python_bench_files(
     root: Path, python: str, timeout: "float | None" = None
 ) -> list[str]:
-    """Return the test modules pytest collects under ``src/``, in order.
+    """Return the modules under ``src/`` that hold a benchmark, in order.
 
     gh-1841. The list is asked of pytest (``--collect-only``), not guessed
     from file names: pytest decides what it collects, so it says what runs.
     Each file is returned once, in the order pytest first reached it.
 
+    gh-3044. Only a file with at least one test using the ``benchmark``
+    fixture is returned (`_bench_only_listing`); a plain test file is not
+    launched at all.
+
     gh-2135. The listing imports every file, so one slow import would hold it
     past any budget. Bounded by *timeout*; when it runs out, the files are the
     ones jm's own ``python_files`` pattern names, each of which then gets its
     own budgeted run. A file that is not a benchmark produces no JSON and is
-    skipped as before, so only the listing's cost changes, not the result.
+    skipped, so on this path alone the plain test files are launched again;
+    only the cost changes, not the result.
     """
     try:
-        # gh-1950: nothing collected is a project with no Python benchmarks,
-        # which a project that ships only C benchmarks legitimately is.
-        listing = _testrun.pytest(
-            [python, "-m"],
-            ["src/", "--collect-only", "-q", "-o", _PYTHON_BENCH_FILES],
-            empty_passes=True,
-            cwd=str(root),
-            capture_output=True,
-            text=True,
-            env=child_pytest_env(),
-            timeout=timeout,
-        )
+        listing = _bench_only_listing(root, python, "src/", timeout)
     except subprocess.TimeoutExpired:
         print(
             "  listing    pytest --collect-only src/ ran over its budget; "
@@ -551,16 +612,7 @@ def _file_nodes(
     """
     try:
         # The ids are read off the listing; a file with none lists none.
-        r = _testrun.pytest(
-            [python, "-m"],
-            [path, "--collect-only", "-q", "-o", _PYTHON_BENCH_FILES],
-            empty_passes=True,
-            cwd=str(root),
-            capture_output=True,
-            text=True,
-            env=child_pytest_env(),
-            timeout=timeout,
-        ).proc
+        r = _bench_only_listing(root, python, path, timeout).proc
     except subprocess.TimeoutExpired:
         return None
     return [
