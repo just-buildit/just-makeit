@@ -11,6 +11,7 @@
 LOCAL_TARGETS = start-here examples-clean install-deps-dev tool-install \
                 conflict-check \
                 complex-spelling-check code-span-check text-encoding-check \
+                windows-shell-check \
                 coverage-subprocess-check coverage-shard \
                 gates-index gates-declared-check \
                 doppler-pin-check consumer-smoke install-history-update \
@@ -138,6 +139,17 @@ lint: code-span-check
 
 code-span-check: ## Fail on a whitespace run inside a Markdown code span
 	@python3 scripts/check_code_spans.py
+
+# just-bashit#269/#270: native Windows is served from PowerShell (get-jb.ps1,
+# a native jbx, install-deps.ps1); Git Bash and MSYS2/UCRT are not a
+# supported way to run the tools. docs/windows.md still sent the reader to
+# `make install-deps` from Git Bash after that decision, so the live docs are
+# held to it here. MinGW is NOT matched -- the docs name it only to say it
+# is retired; why that beats an allow-list: the script's docstring.
+lint: windows-shell-check
+
+windows-shell-check: ## Fail on Git Bash/MSYS2/UCRT guidance in the live docs
+	@python3 scripts/check_windows_shells.py
 
 # gh-2654: a test wrote an em dash with `Path.write_text(text)`, no
 # `encoding=`, and only the Windows leg -- cp1252 -- failed. ruff's PLW1514
