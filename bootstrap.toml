@@ -30,7 +30,8 @@ packages = ["gcc", "clang", "make", "cmake", "pkg-config", "python3-devel", "pyt
 # nothing about its workloads, so vs_requires names what jm needs and
 # install-deps probes for exactly that (vswhere), adding it when absent:
 # the MSVC libraries + Windows SDK + CMake/Ninja (VCTools) and clang-cl
-# (VC.Llvm.Clang). make, uv and Git Bash run jm's own Makefile (gh-2598).
+# (VC.Llvm.Clang). make and uv run jm's own Makefile from PowerShell; Git
+# for Windows supplies the sh.exe make runs its recipes in (gh-2598).
 [dev.winget]
 packages = [
     "Microsoft.VisualStudio.BuildTools",
