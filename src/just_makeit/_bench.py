@@ -664,9 +664,9 @@ def _run_python(
     and the extra work only where the first run timed out.
 
     *files* (the file filter, just-makeit#3047): the benchmark files to run,
-    as `_named_files` returned them, one repo-relative path each. None lists every file that holds a
-    benchmark, as before; a list runs exactly those files and skips the
-    listing, so an empty list runs none.
+    as `_named_files` returned them, one repo-relative path each. None lists
+    every file that holds a benchmark, as before; a list runs exactly those
+    files and skips the listing, so an empty list runs none.
 
     gh-2189. A run that fails -- a benchmark that raised or whose test failed,
     or a run that broke -- is named in *failed*, as the C side names a failed
