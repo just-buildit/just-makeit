@@ -8,13 +8,15 @@ kept telling the reader to run ``make install-deps`` from Git Bash after
 that decision.
 
 ``scripts/check_windows_shells.py`` refuses the words in the pages a user
-reads -- tracked ``docs/**/*.md``, ``README.md``, ``mkdocs.yml`` -- and
-leaves the changelog alone, because it is history. MinGW is not matched:
-the docs name it only to say it is retired. These tests seed each shape,
-then run the script over the real tree.
+reads -- tracked ``docs/**/*.md`` and ``*.txt``, ``README.md``,
+``mkdocs.yml`` and ``bootstrap.toml`` -- and leaves the changelog alone,
+because it is history. MinGW is not matched: the docs name it only to
+say it is retired. These tests seed each shape, then run the script over
+the real tree.
 
-GATE: no live doc (docs/, README.md, mkdocs.yml) names Git Bash, MSYS2 or
-      UCRT -- native Windows is PowerShell (just-bashit#269/#270).
+GATE: no live doc (docs/, README.md, mkdocs.yml, bootstrap.toml) names
+      Git Bash, MSYS2 or UCRT -- native Windows is PowerShell
+      (just-bashit#269/#270).
 """
 
 from __future__ import annotations
@@ -110,6 +112,8 @@ def test_the_scope_is_the_live_docs_only(tmp_path: Path):
         "docs/sub/page.md",
         "README.md",
         "mkdocs.yml",
+        "docs/llms.txt",
+        "bootstrap.toml",
         "CHANGELOG.md",
         "changelog.d/docs/x.md",
         "CONTRIBUTING.md",
@@ -120,7 +124,13 @@ def test_the_scope_is_the_live_docs_only(tmp_path: Path):
     (tmp_path / "docs" / "untracked.md").write_text(bad, encoding="utf-8")
     r = _run(cwd=tmp_path)
     assert r.returncode == 1, r.stdout
-    for hit in ("docs/sub/page.md:1:", "README.md:1:", "mkdocs.yml:1:"):
+    for hit in (
+        "docs/sub/page.md:1:",
+        "README.md:1:",
+        "mkdocs.yml:1:",
+        "docs/llms.txt:1:",
+        "bootstrap.toml:1:",
+    ):
         assert hit in r.stdout, r.stdout
     for miss in ("CHANGELOG", "changelog.d", "CONTRIBUTING", "untracked"):
         assert miss not in r.stdout, r.stdout

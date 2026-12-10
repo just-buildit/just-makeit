@@ -33,7 +33,9 @@ reflows out from under it. Leaving MinGW out costs little, because the
 shell a reader is sent to is what this gate is about, and the shells that
 carry MinGW to a Windows user are MSYS2 and Git Bash, both matched.
 
-Scope: tracked ``docs/**/*.md``, ``README.md`` and ``mkdocs.yml`` -- the
+Scope: tracked ``docs/**/*.md``, ``docs/**/*.txt`` (the site also
+publishes ``llms.txt``), ``README.md``, ``mkdocs.yml`` and
+``bootstrap.toml`` (whose comments windows.md sends a reader to) -- the
 pages a user reads. ``CHANGELOG.md`` and ``changelog.d/`` are history (a
 released note that once mentioned Git Bash is still true of its release),
 so they are outside the scope by construction and refused as arguments too,
@@ -61,7 +63,13 @@ FORBIDDEN = re.compile(r"\bgit[\s-]*bash\b|msys|ucrt", re.IGNORECASE)
 
 #: The pages a user reads (git pathspecs; ``*`` crosses ``/`` in git's
 #: default pathspec, so ``docs/*.md`` is every Markdown file under docs/).
-SCOPE = ("docs/*.md", "README.md", "mkdocs.yml")
+SCOPE = (
+    "docs/*.md",
+    "docs/*.txt",
+    "README.md",
+    "mkdocs.yml",
+    "bootstrap.toml",
+)
 
 #: History, never live guidance (see the docstring).
 HISTORY = ("CHANGELOG.md", "changelog.d/")
