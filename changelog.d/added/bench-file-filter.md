@@ -1,1 +1,0 @@
-- `jm bench <file.py>` runs only the named benchmark file. Names resolve to the project's own paths, so `./`-prefixed and absolute spellings work and a file named twice runs once. A name outside the project, a non-file, or a file with no benchmark exits 1 naming it (#3047).
