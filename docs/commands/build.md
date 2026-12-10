@@ -57,7 +57,15 @@ under `benchmarks/history/` so performance history lives in git.
 just-makeit bench              # everything runnable, both sides, saves a snapshot
 just-makeit bench fir biquad   # only these
 just-makeit bench util         # ...including a non-component benchmark
+just-makeit bench src/pkg/tests/bench_speed.py   # only that file's benchmarks
 ```
+
+A `.py` argument names a benchmark file and runs only that file: its
+pytest-benchmark rows, with the C side off unless components are also named.
+The name may be relative to the project root, `./`-prefixed or absolute, and a
+file named twice runs once. A name that is not a file under the project, or a
+file with no benchmark in it, exits 1 naming it before anything runs.
+`--c-only` cannot be combined with a file.
 
 Each run rebuilds via `cmake`, executes every `bench_<comp>_core` C binary and
 the `pytest-benchmark` suite under `src/`, prints a stats table per side with a

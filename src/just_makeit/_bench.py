@@ -533,8 +533,12 @@ def _bench_only_listing(
 
 
 def _python_bench_files(
-    root: Path, python: str, timeout: "float | None" = None
-) -> list[str]:
+    root: Path,
+    python: str,
+    timeout: "float | None" = None,
+    *,
+    exact: bool = False,
+) -> "list[str] | None":
     """Return the modules under ``src/`` that hold a benchmark, in order.
 
     gh-1841. The list is asked of pytest (``--collect-only``), not guessed
@@ -551,10 +555,16 @@ def _python_bench_files(
     own budgeted run. A file that is not a benchmark produces no JSON and is
     skipped, so on this path alone the plain test files are launched again;
     only the cost changes, not the result.
+
+    gh-3047. ``exact=True`` is for a caller that must know whether a named file
+    holds a benchmark: over its budget the listing returns None, not the
+    pattern guess above, because the guess is not a benchmark answer.
     """
     try:
         listing = _bench_only_listing(root, python, "src/", timeout)
     except subprocess.TimeoutExpired:
+        if exact:
+            return None
         print(
             "  listing    pytest --collect-only src/ ran over its budget; "
             "running each bench_/test_ file under its own",
@@ -628,6 +638,7 @@ def _run_python(
     timeout: "float | None" = C.DEFAULT_BENCH_TIMEOUT,
     timed_out: "list[str] | None" = None,
     failed: "list[str] | None" = None,
+    files: "list[str] | None" = None,
 ) -> dict | None:
     """Run pytest-benchmark over each benchmark file; return one report.
 
@@ -652,6 +663,11 @@ def _run_python(
     the listing itself runs out. The common path is unchanged: one run per file,
     and the extra work only where the first run timed out.
 
+    *files* (the file filter, just-makeit#3047): the benchmark files to run,
+    as `_named_files` returned them, one repo-relative path each. None lists every file that holds a
+    benchmark, as before; a list runs exactly those files and skips the
+    listing, so an empty list runs none.
+
     gh-2189. A run that fails -- a benchmark that raised or whose test failed,
     or a run that broke -- is named in *failed*, as the C side names a failed
     binary, and its JSON is not read. See `_run_one`.
@@ -664,7 +680,10 @@ def _run_python(
         )
         return None
     merged: dict | None = None
-    for path in _python_bench_files(root, python, timeout):
+    paths = (
+        _python_bench_files(root, python, timeout) if files is None else files
+    )
+    for path in paths:
         data = _run_one(
             root, python, [path], timeout, timed_out=None, failed=failed
         )
@@ -713,6 +732,76 @@ def _run_python(
     if merged is not None:
         _qualify_python_names(merged)
     return merged
+
+
+def _named_files(root: Path, files: list[str]) -> list[str]:
+    """Check each named benchmark file and return it as a repo-relative path.
+
+    gh-3047. The file filter: ``jm bench src/x/bench_y.py`` runs that file and
+    no other. A name may be relative to the project root, ``./``-prefixed, or
+    absolute; each is resolved to the repo-relative posix path that pytest's
+    listing prints, so one file named two ways is one file. A name that is not
+    a file under *root* exits 1 naming it, before anything builds. Duplicates
+    are dropped in first-named order, so a file named twice runs once.
+
+    Whether a file holds a benchmark is answered after the build, by
+    `_refuse_unbenched`, because pytest's collection imports the project's
+    extension and cannot run before it.
+    """
+    root = root.resolve()
+    named: list[str] = []
+    for f in files:
+        path = Path(f)
+        path = (path if path.is_absolute() else root / path).resolve()
+        try:
+            rel = path.relative_to(root).as_posix()
+        except ValueError:
+            print(
+                f"error: {f} is outside the project ({root})",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        if not path.is_file():
+            print(f"error: no such benchmark file: {f}", file=sys.stderr)
+            sys.exit(1)
+        if rel not in named:
+            named.append(rel)
+    return named
+
+
+def _refuse_unbenched(
+    root: Path, python: str, files: list[str], timeout: "float | None"
+) -> None:
+    """Exit 1 naming each named file that holds no benchmark (#3047).
+
+    One listing answers for every named file: `_python_bench_files` already
+    asks pytest which files hold a benchmark, so the names are checked against
+    that answer and no file is collected on its own. A file with no benchmark
+    would launch a run that selects nothing and reads as an empty pass, so it
+    is refused, as an unknown name is. A listing over its budget refuses the
+    whole run: a run that could not be checked is not the run that was asked
+    for.
+
+    Cost: the one collection of ``src/`` that a default ``jm bench`` pays
+    before its runs, paid once however many files are named.
+    """
+    known = _python_bench_files(root, python, timeout, exact=True)
+    if known is None:
+        print(
+            "error: pytest --collect-only src/ ran over its budget, so the "
+            "named files cannot be checked for a benchmark",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    empty = [f for f in files if f not in known]
+    for f in empty:
+        print(
+            f"error: {f} holds no benchmark (no test in it uses the benchmark "
+            "fixture)",
+            file=sys.stderr,
+        )
+    if empty:
+        sys.exit(1)
 
 
 #: Returned by `_run_one` when the budget ran out, so a caller can tell it
@@ -1296,6 +1385,7 @@ def run(
     as_json: bool = False,
     allow: tuple[str, ...] = (),
     timeout: float | None = None,
+    files: list[str] | None = None,
 ) -> None:
     """Build, benchmark, and snapshot the project at *root*.
 
@@ -1328,6 +1418,12 @@ def run(
         600 s; `C.bench_timeout` decides. A run past it costs that one
         benchmark: the rest are still run and saved, and the command exits
         1 naming it (gh-1687).
+    files : list[str] or None
+        The file filter (just-makeit#3047): benchmark files, as paths under
+        *root*, to run instead of every file that holds a benchmark. A file
+        names the Python side, so the C side runs only when components are
+        named too; `--c-only` with a file is refused. An unknown file, or one
+        that holds no benchmark, exits 1 before anything is run.
     """
     cfg = C.load(root)
     if not cfg:
@@ -1387,12 +1483,25 @@ def run(
     tag = tag or _tag()
     hdir = _history_dir(root)
     python = _project_python(root)
+    if files:
+        if not do_python:
+            print(
+                "error: a benchmark file names the Python side, so "
+                "--c-only cannot be combined with it",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        files = _named_files(root, files)
+        if not components:
+            do_c = False
 
     # One build covers the C bench binaries and the Python extension. Its
     # output is progress, not the result, when the result is the JSON.
     with _status_to_stderr(as_json and check):
         print("  build      project", flush=True)
         _ensure_built(root, bdir, python)
+    if files:
+        _refuse_unbenched(root, python, files, budget)
 
     if check:
         _run_check(
@@ -1409,6 +1518,7 @@ def run(
             set(allow),
             frozenset(extra),
             budget,
+            files,
         )
         return
 
@@ -1447,6 +1557,7 @@ def run(
             timeout=budget,
             timed_out=py_timed,
             failed=py_failed,
+            files=files,
         )
         timed_out.extend(py_timed)
         failed.extend(py_failed)
@@ -1516,6 +1627,7 @@ def _run_check(
     allow: set[str],
     optional: "frozenset[str]" = frozenset(),
     budget: float | None = C.DEFAULT_BENCH_TIMEOUT,
+    files: list[str] | None = None,
 ) -> None:
     """Compare current benchmarks against a baseline snapshot and exit
     non-zero on regression. Does not save a snapshot (a gate is not a record).
@@ -1554,6 +1666,7 @@ def _run_check(
                 timeout=budget,
                 timed_out=timed_out,
                 failed=failed,
+                files=files,
             )
             if cur and cur.get("benchmarks"):
                 _trim(cur)
