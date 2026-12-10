@@ -105,7 +105,7 @@ def test_a_file_outside_the_project_exits_naming_it(project, capsys):
 
 
 def test_the_same_file_spelled_three_ways_is_one_file(project):
-    """Relative, ``./``-prefixed and absolute all resolve to the listing's form.
+    """Relative, ``./``-prefixed and absolute resolve to the listing's form.
 
     The doppler groups file gives repo-relative paths, so that is the form a
     caller spells; the other two are what a shell or an editor hands over.
