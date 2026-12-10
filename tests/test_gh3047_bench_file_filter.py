@@ -10,6 +10,7 @@ to the listing's own spelling, so one file named two ways runs once.
 
 from __future__ import annotations
 
+import subprocess
 import sys
 
 import pytest
@@ -178,3 +179,21 @@ def test_a_listing_over_budget_refuses_every_file(project, listing, capsys):
         )
     assert exc.value.code == 1
     assert "cannot be checked for a benchmark" in capsys.readouterr().err
+
+
+def test_an_exact_listing_over_budget_is_none(project, monkeypatch):
+    """The real primitive, not the stub: exact=True refuses to guess.
+
+    The default listing falls back to the pattern-matched files when it runs
+    over budget; the file filter must not take that guess as a benchmark
+    answer, so exact=True returns None instead.
+    """
+
+    def over_budget(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd="pytest", timeout=1)
+
+    monkeypatch.setattr(_bench, "_bench_only_listing", over_budget)
+    exact = _bench._python_bench_files(project, sys.executable, 1, exact=True)
+    assert exact is None
+    guess = _bench._python_bench_files(project, sys.executable, 1)
+    assert "src/pkg/tests/bench_speed.py" in guess
