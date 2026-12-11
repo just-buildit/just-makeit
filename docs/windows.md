@@ -55,7 +55,8 @@ Options are environment variables, since `irm | iex` passes no arguments:
 
 `pip install just-makeit` alone is not enough on Windows: pip puts `jm.exe`
 in a Python `Scripts` folder that is usually not on `PATH`, so `jm` is not
-found. From Git Bash, `install.sh` stops and names this line.
+found. In Git Bash, MSYS2 or Cygwin, `install.sh` stops and names this line:
+none of them is where a Windows build happens.
 
 ## What you need
 
@@ -67,10 +68,11 @@ found. From Git Bash, `install.sh` stops and names this line.
 - **Python 3.9+**, x64.
 
 The first two are declared in the project's `bootstrap.toml`, in its
-`[dev.winget]` table, so `make install-deps` from Git Bash installs them
-(gh-2598). It asks `vswhere` for a Visual Studio instance that has both. If
-none does, it installs the Build Tools with them, or adds them to Build Tools
-already installed, raising a UAC prompt when the shell is not elevated.
+`[dev.winget]` table, so `jbx install-deps -Group dev` from PowerShell
+installs them (gh-2598); add `-DryRun` first to see the plan. It asks
+`vswhere` for a Visual Studio instance that has both. If none does, it
+installs the Build Tools with them, or adds them to Build Tools already
+installed, raising a UAC prompt when the shell is not elevated.
 
 **Why clang-cl and not MSVC's `cl.exe`:** jm generates C99 `float _Complex`,
 which `cl.exe` does not have at all; `clib_common.h` stops such a build with
@@ -110,7 +112,15 @@ exists, so `make` and the presets build against one interpreter.
 ## PowerShell
 
 Open a **Developer PowerShell for VS**, so the MSVC environment clang-cl needs
-is loaded, and `cd` into the project:
+is loaded, and `cd` into the project. From a plain PowerShell 7 window,
+canonical's `msvc-env.ps1` loads the same environment into it:
+
+```powershell
+irm https://just-buildit.github.io/scripts/msvc-env.ps1 -OutFile msvc-env.ps1
+./msvc-env.ps1 x64
+```
+
+Then build:
 
 ```powershell
 cmake --preset windows-release
