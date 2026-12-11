@@ -55,8 +55,8 @@ Options are environment variables, since `irm | iex` passes no arguments:
 
 `pip install just-makeit` alone is not enough on Windows: pip puts `jm.exe`
 in a Python `Scripts` folder that is usually not on `PATH`, so `jm` is not
-found. In Git Bash, MSYS2 or Cygwin, `install.sh` stops and names this line:
-none of them is where a Windows build happens.
+found. Run from a bash on Windows, `install.sh` stops and names this line:
+a Windows build happens from PowerShell, not from a bash.
 
 ## What you need
 
