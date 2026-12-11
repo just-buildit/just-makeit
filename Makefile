@@ -674,8 +674,7 @@ endef
 # itself. Edit canonical and re-vendor; never edit these in place.
 # msvc-env.sh replaced ilammy/msvc-dev-cmd (node20, unmaintained) in the
 # Windows jobs; msvc-env.ps1 is its twin for a native-Windows pwsh with no
-# bash (docs/windows.md). dependabot.yml is the org's Actions-pin config,
-# published at github/dependabot.yml (Pages does not serve .github/).
+# bash. dependabot.yml is the org's Actions-pin config, published at
 VENDORED_FILES = scripts/release-watch.sh scripts/msvc-env.sh \
                  scripts/msvc-env.ps1 .github/dependabot.yml
 
