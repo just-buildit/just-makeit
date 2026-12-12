@@ -4,8 +4,11 @@ _script.py — `just-makeit script` command.
 Reads just-makeit.toml in the current directory and emits a shell script
 that would reconstruct the project from scratch via the CLI.
 
-Note: --impl / --replace are not stored in TOML (the lifted body is patched
-directly into the generated files), so they are not reproduced here.
+Note: lifted ``--impl`` bodies are not reproduced here. ``jm object --impl
+create::`` and ``reset::`` record their bodies in TOML as ``create_impl``
+(gh-2959) and ``reset_impl`` (gh-2991), which this command does not yet
+replay (gh-2998). The other ``--impl`` forms are not stored: the body is
+patched directly into the generated files.
 """
 
 from __future__ import annotations
@@ -1161,6 +1164,15 @@ def run(root: Path) -> None:
             listed = ", ".join(f'"{p}"' for p in declared)
             lines.append(
                 f"# NOTE: [module.{mod}] platforms = [{listed}] has no\n"
+                f"# CLI flag — re-add it to just-makeit.toml and run"
+                f" `just-makeit apply`.\n"
+            )
+        # gh-2955: nor has a `test_only` link library, which the flag
+        # would replay as a shipped one.
+        for lib in C.test_only_libs(C.module_link_entries(cfg, mod)):
+            lines.append(
+                f"# NOTE: [module.{mod}] extra_link_libs entry"
+                f' {{ name = "{lib}", test_only = true }} has no\n'
                 f"# CLI flag — re-add it to just-makeit.toml and run"
                 f" `just-makeit apply`.\n"
             )

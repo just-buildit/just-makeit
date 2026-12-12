@@ -57,6 +57,8 @@ def _doc(create_blk=None, *, py_create_args="gain=1.0", init_params=()):
             py_create_args,
             brief="Adaptive widget.",
             create_blk=create_blk,
+            readback_vars=[("gain", "float", "1.0f")],
+            ctor_names=[] if init_params else ["gain"],
         )
     )
 

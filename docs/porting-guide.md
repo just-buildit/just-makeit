@@ -185,6 +185,10 @@ just-makeit object gain \
     --impl destroy::legacy/dsp.c::gain_teardown
 ```
 
+The `create::` and `reset::` bodies are also recorded in the manifest, as
+`create_impl` and `reset_impl`
+([lifecycle impl bodies](configuration.md#component-lifecycle-impl-bodies)).
+
 ### Record in TOML for reproducibility
 
 Instead of passing `--impl` flags on every run, record the lift in

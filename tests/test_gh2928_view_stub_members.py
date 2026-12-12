@@ -298,20 +298,18 @@ def test_the_class_examples_agree(project: Path) -> None:
         assert _doctests(stub) == _doctests(runtime), (name, stub, runtime)
 
 
-def test_a_view_with_its_own_constructor_claims_no_state(
-    project: Path,
-) -> None:
-    """jm did not write that constructor, so it cannot say what it leaves.
+def test_a_view_claims_no_state(project: Path) -> None:
+    """jm did not write a view's constructor, so it cannot say what it leaves.
 
-    A view that inherits the parent's constructor shape keeps the getter
-    lines it always had.
+    Whether the view declares its own ``init_params`` or takes its parent's
+    (gh-2959). The parent, whose constructor jm writes, keeps its lines.
     """
     faces = _faces(project)
-    for name in VIEWS_OWN_CTOR:
+    for name in VIEWS_OWN_CTOR | VIEWS_INHERITING:
         doc = ast.get_docstring(faces[name].cls) or ""
         assert not [ln for ln in _doctests(doc) if ".get_" in ln], (name, doc)
-    inherited = ast.get_docstring(faces["Inh"].cls) or ""
-    assert ">>> obj.get_gain()" in _doctests(inherited), inherited
+    parent = ast.get_docstring(faces["Rc"].cls) or ""
+    assert ">>> obj.get_gain()" in _doctests(parent), parent
 
 
 def test_status_is_clean(project: Path) -> None:

@@ -129,7 +129,7 @@ def run(root: Path) -> None:
     # This is the only bundled composer module, and the -Wall sweep in
     # tests/test_preset_build.py cannot scaffold one (a composer needs a
     # hand-written backing core), so the composer glue is held here: the
-    # `_enum_index` and `_attach_bytes` jm emitted with no caller failed
+    # enum lookup and `_attach_bytes` jm emitted with no caller failed
     # this build. Step 8 reuses these flags for the bridge consumer. Not on
     # Windows, where clang-cl reads `-Wall` as `/Wall` (every warning clang
     # has), which is not the contract a downstream builds to.

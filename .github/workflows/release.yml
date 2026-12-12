@@ -219,7 +219,7 @@ jobs:
         with:
           ref: ${{ needs.resolve.outputs.tag }}
 
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.11"
 
@@ -274,7 +274,7 @@ jobs:
       #
       # Silencing it with `cache-dependency-glob: ""` would keep the same
       # never-invalidating cache and only hide the warning.
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.12"
           enable-cache: false
@@ -350,7 +350,8 @@ jobs:
     with:
       wheel-artifact: dist
       version: ${{ needs.resolve.outputs.tag }}
-    # Read-only: lets `make ci-runner` count the org's idle runners.
+    # Read-only: lets `make ci-runner` read the org's runners and their
+    # backlog (just-buildit.github.io#265).
     secrets:
       JB_RUNNER_READ_TOKEN: ${{ secrets.JB_RUNNER_READ_TOKEN }}
 

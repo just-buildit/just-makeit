@@ -5814,7 +5814,7 @@ def make_enum_tables_ctx(
     references one.
 
     One emission rather than one per consumer: both index the same
-    ``_enum_<Component>_<name>`` symbols (see :func:`_enum_symbols`), so a
+    symbols of its own (see :func:`_enum_symbols`), so a
     second copy would be a duplicate definition in the same TU, not a
     fallback.
 
@@ -5896,7 +5896,7 @@ def _render_enum_tables(
     looked_up: list[str],
     decoded: list[str],
 ) -> str:
-    """The ``_enum_index_<Component>`` helper + one table per enum in *used*.
+    """The ``_enumfind_<Component>`` helper + one table per enum in *used*.
 
     `_enumc.render_tables` in this type's namespace. This was a second copy
     of it -- byte-identical, which is the only reason gh-1450's constant
@@ -5959,7 +5959,7 @@ def _property_lookup_enum(
     """The ``[[enum]]`` a property's SETTER looks a choice up in, or ``""``.
 
     gh-1745. A property's getter only decodes -- it indexes the table -- so
-    the ``_enum_index_<Component>`` lookup has a caller only when the
+    the ``_enumfind_<Component>`` lookup has a caller only when the
     property is writable. This is the one predicate for both halves: the
     setter emits its :func:`_enumc.validate_c` block when it answers a name,
     and :func:`make_enum_tables_ctx` emits the lookup when any property or

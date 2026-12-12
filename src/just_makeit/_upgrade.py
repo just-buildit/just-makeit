@@ -575,7 +575,7 @@ def _apply_step(root: Path, step, ctx: dict[str, str]) -> None:
 #: The files whose ``#include`` lines the header move respells.
 _C_SUFFIXES = {".c", ".h", ".cc", ".cpp", ".cxx", ".hh", ".hpp", ".hxx"}
 _INCLUDE_LINE = re.compile(
-    r'^([ \t]*#[ \t]*include[ \t]*)(["<])([^">\n]+)([">])', re.M
+    r'^([ \t]*#[ \t]*include[ \t]*)(["<])([^">\n]+)([">])([^\n]*)', re.M
 )
 #: A TOML string value -- a manifest's header references (gh-1583). The one
 #: pattern `_csym` also rewrites the C-bearing values with (gh-1653).
@@ -632,10 +632,15 @@ def respell_includes(root: Path, moved: "dict[str, str]") -> "list[str]":
       ``"config.h"``);
     - a quoted string in the manifest or a fragment it includes (``header =
       "wfm/wfm.h"`` and its kin: jm emits them into ``#include`` verbatim).
+
+    A respelled include's ``jm:header`` tag, which names the path it
+    includes (gh-2962), is respelled with it.
     """
 
+    from ._init import HEADER_MARK
+
     def spell(match: "re.Match[str]", here: Path) -> str:
-        lead, open_, name, close = match.groups()
+        lead, open_, name, close, tail = match.groups()
         if name not in moved:
             return match.group(0)
         # The same file -- every header directly in native/inc, the
@@ -648,7 +653,9 @@ def respell_includes(root: Path, moved: "dict[str, str]") -> "list[str]":
             and beside.resolve() != INC.resolve(root, name).resolve()
         ):
             return match.group(0)
-        return f"{lead}{open_}{moved[name]}{close}"
+        tag = rf"({HEADER_MARK}[ \t]+){re.escape(name)}(?=[ \t]*\*/)"
+        tail = re.sub(tag, lambda t: t.group(1) + moved[name], tail)
+        return f"{lead}{open_}{moved[name]}{close}{tail}"
 
     touched: "list[str]" = []
     for f in _project_files(root, lambda p: p.suffix in _C_SUFFIXES):

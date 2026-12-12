@@ -105,7 +105,7 @@ ______________________________________________________________________
 | `make test` runner choice                                 | Shipped wrong once (v0.11.0)                | `TestMakeTestRunner` in `test_new.py` now covers both Makefile variants and both modes |
 | Help text completeness                                    | New flags invisible in `--help`             | `tests/test_cli_flag_docs.py`, derived from the parsers                                |
 | Windows-specific template paths                           | Wrong on Windows only                       | `Examples (windows-latest, clang-cl)` in `ci.yml`, which feeds `CI passed` (gh-1368)   |
-| `--impl` / `--replace`                                    | Intentionally not stored in TOML            | Tested in `TestImplCLI` in `test_cli.py`                                               |
+| `--impl` / `--replace`                                    | Only `create::`/`reset::` stored (gh-2998)  | Tested in `TestImplCLI` in `test_cli.py`                                               |
 
 ______________________________________________________________________
 

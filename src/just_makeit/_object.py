@@ -83,7 +83,7 @@ from ._docstring import (
 from ._context._parse import _build_ml_doc
 from ._context._destroy import PARK_FIELD
 from . import _inflight
-from ._perprocess import per_process
+from ._perprocess import Bounded, per_process
 from ._keys import truthy
 
 # When `jm apply` regenerates glue, it replays the scaffold into a throwaway
@@ -100,6 +100,11 @@ _DOC_ROOT_OVERRIDE: Path | None = None
 # the real project for the duration of its replay; unset, the replay's own
 # root (`_DOC_ROOT_OVERRIDE`) is the project.
 _FRAGMENT_ROOT_OVERRIDE: Path | None = None
+
+# gh-2948: the project's manifest, as the replay loaded it. What jm may write
+# in the real tree (`status_allow`) is the project's to say, and the replay's
+# own manifest does not. Set for the replay, so no render loads a manifest.
+_REPLAYED_CFG: "dict | None" = None
 
 
 # A project-local include: `#include "psd/psd_core.h"`. Angle-bracket includes
@@ -167,6 +172,63 @@ def _resolve_quoted_include(
         if path.is_relative_to(root) and path.is_file():
             return path
     return None
+
+
+#: Every include a header names, either spelling: `-I` makes a project
+#: header reachable as `<pkg/x.h>` as well as `"pkg/x.h"`.
+_ANY_INCLUDE_RE = re.compile(
+    r'^[ \t]*#[ \t]*include[ \t]*(?:"([^"]+)"|<([^>]+)>)', re.M
+)
+
+
+class IncludeClosure(NamedTuple):
+    """What a compile of one header reads: :func:`include_closure`.
+
+    ``files`` maps each project file reached, the first one included, to
+    ``(includer, text)``: who first pulled it in (``None`` for the first)
+    and what it says. ``opaque`` is every include no project file answers
+    (``<stddef.h>``, a vendored library's header, a generated one).
+    """
+
+    files: "dict[Path, tuple[Path | None, str]]"
+    opaque: "frozenset[str]"
+
+
+def include_closure(inc_root: Path, first: Path) -> IncludeClosure:
+    """The project headers *first* reads, found as the compiler finds them.
+
+    The one include follower: a quoted include is looked for beside the
+    including file then under the ``-I`` root (*inc_root*, resolved); an
+    angle one under the root alone. Each file is read once, breadth first,
+    so the ``includer`` chain is the shortest. An unreadable *first* is an
+    empty closure.
+
+    >>> include_closure(Path("/no/inc"), Path("/no/inc/x.h")).files
+    {}
+    """
+    files: "dict[Path, tuple[Path | None, str]]" = {}
+    opaque: "set[str]" = set()
+    todo: "list[tuple[Path, Path | None]]" = [(first.resolve(), None)]
+    at = 0
+    while at < len(todo):
+        path, via = todo[at]
+        at += 1
+        if path in files:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        files[path] = (via, text)
+        for quoted, angled in _ANY_INCLUDE_RE.findall(text):
+            nxt = _resolve_quoted_include(
+                inc_root, path.parent if quoted else None, quoted or angled
+            )
+            if nxt is None:
+                opaque.add(quoted or angled)
+            else:
+                todo.append((nxt, path))
+    return IncludeClosure(files, frozenset(opaque))
 
 
 def _included_member_docs(
@@ -672,6 +734,7 @@ def _make_object_ctx(
     owner: "INC.Owner" = None,
     str_hints: "dict[str, str] | None" = None,
     reset_impl: bool = False,
+    create_impl: bool = False,
     create_why: bool = False,
 ) -> dict:
     """Build the render ctx for an object (or a view — gh-504).
@@ -740,6 +803,7 @@ def _make_object_ctx(
             csym=ctx["csym"],
             str_hints=str_hints,
             reset_impl=reset_impl,
+            create_impl=create_impl,  # gh-2959
         )
     )
     ctx.update(Ctx.make_perf_ctx(perf))
@@ -1631,6 +1695,13 @@ def _extract_c_function_bodies(
 ) -> dict[str, str]:
     """Extract function bodies from C source.
 
+    A pure function of its arguments, so it is answered once per text
+    (gh-2949): `apply`'s fragment reconcile asks it of one fragment for
+    every member, and the scan (`_scan_function_bodies`) is a Python loop
+    over each character -- a command over a large module spent most of its
+    time there. The
+    caller gets its own dict, so mutating it cannot reach the next caller.
+
     Returns ``{function_name: full_function_text}`` for every
     ``static <returntype>\\n<name>(`` function in *source* (or, with
     ``require_static=False``, every ``<returntype>\\n<name>(`` function,
@@ -1658,6 +1729,30 @@ def _extract_c_function_bodies(
     hand-patched body in the fragment. Silent, total, and only visible once
     the code is already gone.
     """
+    key = (source, require_static)
+    if key not in _FUNCTION_BODIES:
+        _FUNCTION_BODIES[key] = _scan_function_bodies(source, require_static)
+    return dict(_FUNCTION_BODIES[key])
+
+
+#: `_extract_c_function_bodies`'s answers, keyed by the text itself and the
+#: flag -- never by a path or an object's identity, so a file rewritten in
+#: place is a different key (gh-2949). For one command: `run_cli` empties
+#: it between commands, and a process is one command. Bounded for a process
+#: that is not (a pytest worker calling this directly): 128 texts, each a
+#: fragment or header of tens of KB, is a few MB at most, and a command's
+#: repeated questions are about the text it has just made, which is never
+#: the one evicted.
+_FUNCTION_BODIES: "dict[tuple[str, bool], tuple[tuple[str, str], ...]]" = (
+    per_process(Bounded(128))
+)
+
+
+def _scan_function_bodies(
+    source: str, require_static: bool
+) -> "tuple[tuple[str, str], ...]":
+    """`_extract_c_function_bodies`'s answer, uncached, as ``(name, text)``
+    pairs in source order."""
     # Match "[static ]<return-type>\n<name>[ ](" for any return type.
     # [^\n]+ stops at the newline so struct/array definitions (which have
     # no "(" after the identifier) are not captured. Only spaces and tabs
@@ -1703,7 +1798,7 @@ def _extract_c_function_bodies(
                     break
             end += 1
         result[fn_name] = source[start:end]
-    return result
+    return tuple(result.items())
 
 
 def _restore_c_function_bodies(
@@ -2087,26 +2182,21 @@ def _make_view_ctx(
         arg_type_,
         return_type_,
         perf=C.is_perf(cfg),
-        array_args=C.array_args(cfg, obj),
-        no_state=C.is_no_state(cfg, obj),
         no_step=C.is_no_step(cfg, obj),
         no_reset=C.is_no_reset(cfg, obj),
         # gh-1882: a view shares its parent's reset().
         reset_impl=bool(Ctx.declared_reset_impl(cfg, obj)),
         mutable=C.is_mutable(cfg, obj),
         step_delegates=C.step_delegates(cfg, obj),
-        init_params=C.view_init_params(cfg, obj, view),
+        # gh-3005: what shapes the constructor, as `_view.ctors_of`, which
+        # declares it, reads it too.
+        **C.view_ctor_inputs(cfg, obj, view),
         # gh-2401: the parent's snippet while the view inherits its parse,
         # else the view's own.
         init_post_parse_impl=C.view_init_post_parse(cfg, obj, view),
         class_name=view["class_name"],
-        create_fn=view["create_fn"],
-        # gh-2552: the view's OWN switch -- its create_fn is its own C
-        # function, so the parent's create_why says nothing about it.
-        create_why=C.view_create_why(view),
         opaque_fields=C.opaque_fields(cfg, obj),
         opaque_state=C.is_opaque_state(cfg, obj),
-        no_ctor_names=C.no_ctor_names(cfg, obj),
         controllable=C.controllable_state_vars(cfg, obj),
         doc_blocks=doc_blocks,
         block_sizes=C.project_bench_block_sizes(cfg),
@@ -2294,7 +2384,7 @@ def _make_view_ctx(
     _doc_args = (
         obj,
         ctx["Component"],
-        S.class_state_vars(_vcfg, _vsynth),
+        C.state_vars(cfg, obj),
         C.is_no_state(cfg, obj),
         _vinit,
         class_import_line(pkg, ctx["Component"], ctx["module_dir"]),
@@ -2311,6 +2401,9 @@ def _make_view_ctx(
         warns=_cls_warns,
         enum_choices=_cls_enums,
         csym=ctx["csym"],
+        readback_vars=S.class_state_vars(_vcfg, _vsynth),
+        ctor_names=ctx["ctor_names"],
+        array_args=C.array_args(cfg, obj),
     )
     ctx["tp_doc_authored"] = S.class_doc_authored(
         *_doc_args, custom_reset=_reset, **_doc_kw
@@ -2548,6 +2641,9 @@ def build_component_ctxs(
             warns=_cls_warns,
             enum_choices=_cls_enums,
             csym=ctx["csym"],
+            readback_vars=S.class_state_vars(cfg, obj),
+            ctor_names=ctx["ctor_names"],
+            array_args=C.array_args(cfg, obj),
         )
         # gh-2401: the one predicate (`_stubs.class_doc_authored`), which
         # `_docsync` reads back from this slot rather than asking again.
@@ -2685,6 +2781,8 @@ def _regenerate_module(
     pkg: str,
     drop_members: "frozenset[str]" = frozenset(),
     released_conditions: "frozenset[str]" = frozenset(),
+    *,
+    report: bool = True,
 ) -> None:
     """Regenerate a module's generated files, or defer under a replay.
 
@@ -2696,6 +2794,12 @@ def _regenerate_module(
     *released_conditions* are the warning conditions `jm remove warning` has
     just dropped (gh-2827): the constructor's warning block under one is jm's
     to drop, where under any other condition it may be the author's.
+
+    *report* False keeps what a kept fragment still lacks unsaid
+    (`_docsync.warn_fragment_drift`): for a caller that applies the
+    manifest next (`_regenerate.run`), whose apply asks the same of the
+    same file and says it once, with the trailer that counts it (gh-3011).
+    A deferred regenerate reports when it is flushed.
     """
     if _DEFERRED_REGEN is not None:
         # Keyed by (root, module) so repeated calls collapse; the value is
@@ -2716,7 +2820,13 @@ def _regenerate_module(
         )
     else:
         _regenerate_module_now(
-            root, cfg, module, pkg, drop_members, released_conditions
+            root,
+            cfg,
+            module,
+            pkg,
+            drop_members,
+            released_conditions,
+            report=report,
         )
     # gh-2516: a view in another module shares this module's object's
     # surface, so its module's binding, stub and link line change with it.
@@ -2738,7 +2848,9 @@ def _regenerate_module(
                 _prev[4] if _prev else frozenset(),
             )
         else:
-            _regenerate_module_now(root, cfg, host, pkg, drop_members)
+            _regenerate_module_now(
+                root, cfg, host, pkg, drop_members, report=report
+            )
 
 
 def _write_module_test_and_bench(
@@ -2829,8 +2941,26 @@ def _module_extra_files(
     return found
 
 
+def module_enum_c(comp_ctxs: "list[dict]") -> str:
+    """The C jm renders that a kept file of a module can name (gh-2948).
+
+    Each object's fragment as *comp_ctxs* renders it: what the module's
+    fragments and hooks have to agree with (`_enumc.migrate`,
+    `_enumc.hook_errors`). The module functions' enum names are not here:
+    the aggregator defines them after every ``#include``, so no kept file
+    can use one.
+
+    >>> module_enum_c([])
+    ''
+    """
+    return "\n".join(R.render_module_ext_fragment(c) for c in comp_ctxs)
+
+
 def _fragment_enum_ctxs(
-    root: Path, cname: str, comp_ctxs: list[dict]
+    root: Path,
+    cname: str,
+    comp_ctxs: list[dict],
+    writable: "Callable[[Path, Path], bool] | None" = None,
 ) -> list[dict]:
     """*comp_ctxs* with each object's enums cut to what its fragment defines.
 
@@ -2848,6 +2978,7 @@ def _fragment_enum_ctxs(
                 cname,
                 ctx.get("frag_id", ctx["component"]),
                 ctx.get("enum_publish_entries") or [],
+                writable,
             ),
         }
         for ctx in comp_ctxs
@@ -2886,7 +3017,15 @@ def render_module_ext_c(
         functions = C.resolved_functions(cfg, module)  # gh-2889
     if extra_files is None:
         extra_files = _module_extra_files(root, mp.cname, comp_ctxs, cfg)
-    comp_ctxs = _fragment_enum_ctxs(root, mp.cname, comp_ctxs)
+    comp_ctxs = _fragment_enum_ctxs(
+        root,
+        mp.cname,
+        comp_ctxs,
+        # gh-2948: a fragment jm may not write keeps its older enum names.
+        lambda real, frag: C.may_write_module_file(
+            _REPLAYED_CFG or cfg, module, real, frag
+        ),
+    )
     module_ctx = Ctx.make_module_ctx(
         module,
         pkg,
@@ -3454,6 +3593,7 @@ def _fragment_in_place(
     fb: str,
     drop_members: "frozenset[str]",
     released_conditions: "frozenset[str]",
+    held: bool = False,
 ) -> str:
     """A member verb's update of a kept fragment, made in place (gh-2918).
 
@@ -3492,6 +3632,8 @@ def _fragment_in_place(
         The members this command removed from the manifest.
     released_conditions : frozenset of str
         The warning conditions this command released (gh-2827).
+    held : bool, optional
+        jm may not write the fragment (`status_allow`).
 
     Returns
     -------
@@ -3534,7 +3676,24 @@ def _fragment_in_place(
         reference,
         fb,
         released_conditions=released_conditions,
+        held=held,
     )
+
+
+def _core_include_dirs(
+    own: "list[str]", module_dirs: "list[str]"
+) -> "list[str]":
+    """The include directories a module object's core is given: its own,
+    then its module's (gh-531).
+
+    gh-2955: one answer for the creation render and the module rebuild. The
+    rebuild wrote a collocated object's core with the module's alone, so the
+    object's own ``extra_include_dirs`` reached no line at all.
+
+    >>> _core_include_dirs(["a", "m"], ["m", "n"])
+    ['a', 'm', 'n']
+    """
+    return list(own) + [d for d in module_dirs if d not in own]
 
 
 def _regenerate_module_now(
@@ -3544,8 +3703,13 @@ def _regenerate_module_now(
     pkg: str,
     drop_members: "frozenset[str]" = frozenset(),
     released_conditions: "frozenset[str]" = frozenset(),
+    *,
+    report: bool = True,
 ) -> None:
-    """Regenerate module_ext.c, module CMakeLists, and subpackage __init__."""
+    """Regenerate module_ext.c, module CMakeLists, and subpackage __init__.
+
+    *report* as in `_regenerate_module`.
+    """
 
     def _put(path: Path, content: str, verb: str = "create") -> None:
         # gh-2116: every file this writes asks the one predicate, "may jm
@@ -3618,6 +3782,28 @@ def _regenerate_module_now(
         # (i.e. it does not yet contain #include lines for fragments).
         first_frag = INC.fragment_name(cname, comp_ctxs[0]["component"])
         if first_frag not in raw:
+            # gh-2948: its bodies land beside the new tables, so they
+            # follow the rename first, as a kept fragment's do.
+            raw, _ = _enumc.migrate(raw, module_enum_c(comp_ctxs))
+            # ...and are refused, or settled, as a kept fragment's are. A
+            # `generated` object's are rendered afresh below.
+            from . import _docsync as _kept
+
+            _unit = module_enum_c(
+                [
+                    c
+                    for c in comp_ctxs
+                    if c.get("fragment_kind") != C.FRAGMENT_GENERATED
+                ]
+            )
+            _blocked = _kept.enum_blockers(raw, _unit)
+            if _blocked:
+                _rel = ext_c_path.relative_to(root).as_posix()
+                C._refuse(
+                    [f"{_rel}: {_b}" for _b in _blocked]
+                    + [_kept.ENUM_KEPT_FIX]
+                )
+            raw = _kept.refresh_enum_tables(raw, _unit)[0]
             monolith_bodies = _extract_c_function_bodies(raw)
 
     _fallback: "dict[str, dict] | None" = None
@@ -3635,6 +3821,19 @@ def _regenerate_module_now(
             else None
         )
         if existing_frag is not None:
+            # gh-2948: the kept file's enum names follow the render before
+            # anything reads it. One jm cannot parse included, since the
+            # aggregator publishes its tables by name; and a `generated`
+            # one, whose older lookups would otherwise be carried over as
+            # hand-added functions.
+            renamed, _names = _enumc.migrate(
+                existing_frag, module_enum_c(comp_ctxs)
+            )
+            if _names and C.may_write_module_file(
+                cfg, module, root, frag_path
+            ):
+                existing_frag = renamed
+                _put(frag_path, renamed, "update")
             preserved = _extract_c_function_bodies(existing_frag)
             # gh-770: an empty extraction is not the same fact as an empty
             # file, and conflating them is what destroyed hand-written C for
@@ -3674,17 +3873,29 @@ def _regenerate_module_now(
                         root, cfg, module, pkg, force_fallback=True
                     )
                 }
+            _reference = frag
             frag = _fragment_in_place(
                 cfg,
                 ctx,
                 frag_path.relative_to(root).as_posix(),
                 existing_frag,
-                frag,
+                _reference,
                 R.render_module_ext_fragment(_fallback[comp]),
                 drop_members,
                 released_conditions,
+                held=not C.may_write_module_file(cfg, module, root, frag_path),
             )
             _put(frag_path, frag, "update")
+            # gh-3011: of the file as it is now -- the author's still,
+            # where `_put` may not write it.
+            if report:
+                from . import _docsync
+
+                _docsync.warn_fragment_drift(
+                    frag_path.relative_to(root).as_posix(),
+                    frag_path.read_text(encoding="utf-8"),
+                    _reference,
+                )
             continue
         if preserved:
             # gh-541 / gh-2055 / gh-2187: functions that are jm's glue for
@@ -3698,6 +3909,24 @@ def _regenerate_module_now(
             _force += tuple(
                 f"{ctx['ComponentW']}_{m}" for m in _reglued_members(cfg, ctx)
             )
+            # gh-2948: nor, in a `generated` fragment, any function naming
+            # an enum. It is what `apply` renders, and an old body (jm's own
+            # lookups among them) reads the new tables with old bounds. A
+            # monolith's bodies are the author's, and were settled above.
+            if ctx.get("fragment_kind") == C.FRAGMENT_GENERATED:
+                from . import _docsync as _ds
+
+                _tables = _enumc.jm_tables(
+                    _ds._file_scope_decls(existing_frag or ""),
+                    _ds._file_scope_decls(frag),
+                )
+                _force += tuple(
+                    fn
+                    for fn, body in preserved.items()
+                    if fn.startswith("_enum")
+                    or _enumc.tables_used(body, _tables)
+                    or "_enum_index" in body
+                )
             frag = _restore_c_function_bodies(
                 frag, preserved, force_regen=_force
             )
@@ -3811,6 +4040,14 @@ def _regenerate_module_now(
     _module_dep_libs = [
         lib for lib in [*libs_parts, *extra_libs] if lib != f"{cname}_core"
     ]
+    # gh-2955: its `test_only` ones, on the test and benchmark alone.
+    # A module with a collocated object has no pair of its own: the object
+    # claims `test_<cname>_core` and `bench_<cname>_core` (`_taken` below),
+    # so those link `_colib_block` and this list reaches no target.
+    _module_test_libs = C.test_only_libs(C.module_link_entries(cfg, module))
+    _module_dep_libs += [
+        lib for lib in _module_test_libs if lib not in _module_dep_libs
+    ]
     object_core_libs = "\n    ".join(libs_parts)
     extra_link_libs_block = (
         "\n    ".join(extra_libs) + "\n    " if extra_libs else ""
@@ -3881,13 +4118,21 @@ def _regenerate_module_now(
             _obj_dep_cores = C.transitive_dep_cores(
                 cfg, C.depends_on_raw(cfg, obj)
             )
+            # gh-2955: and the object's OWN `extra_link_libs`, which
+            # reached the extension alone: its core, test, benchmark and
+            # `lib<pkg>` had the module's and not the object's.
+            _shipped = list(extra_libs)
+            _shipped += [
+                _l
+                for _l in C.component_extra_link_libs(cfg, obj)
+                if _l not in _shipped
+            ]
             _colib: list[str] = []
-            for _l in list(extra_libs) + _obj_dep_cores:
+            for _l in _shipped + _obj_dep_cores:
                 if _l not in _colib:
                     _colib.append(_l)
-            _colib_block = "\n    ".join(_colib) + "\n    " if _colib else ""
             # gh-537: the two consumers below want DIFFERENT sets. test/bench
-            # (_colib_block, above) link every declared dep including test-only
+            # (_colib_block, below) link every declared dep including test-only
             # ones — that is what a test-only dep is for. The core's PUBLIC link
             # must not, or the dependency propagates straight back into the
             # Python extension and ships after all, which is the bug.
@@ -3895,6 +4140,15 @@ def _regenerate_module_now(
                 cfg, C.depends_on_raw(cfg, obj)
             )
             _core_pub = [c for c in _colib if c not in _test_only_cores]
+            # gh-2955: after the public line is taken, so a `test_only`
+            # library of the module's or the object's own reaches the test
+            # and benchmark and nothing else.
+            for _l in _module_test_libs + C.test_only_libs(
+                C.component_link_entries(cfg, obj)
+            ):
+                if _l not in _colib:
+                    _colib.append(_l)
+            _colib_block = "\n    ".join(_colib) + "\n    " if _colib else ""
             # gh-160: also PUBLIC-link them onto the collocated OBJECT lib so
             # the deps propagate transitively to the Python extension. The
             # `jm object` path sets extra_link_on_object_core (run()); apply
@@ -3906,7 +4160,7 @@ def _regenerate_module_now(
             extra_link_on_object_core = R.core_link_c(
                 obj, _core_pub, C.is_header_only(cfg, obj), include=False
             ) + W.combined_link_c(
-                list(extra_libs),
+                _shipped,
                 C.is_header_only(cfg, obj),
                 frozenset(W.declared_cores(_DOC_ROOT_OVERRIDE or root)),
             )
@@ -3915,7 +4169,11 @@ def _regenerate_module_now(
             # so a core whose .c/.h includes a vendored header (cJSON.h) could
             # not compile, and the only way out was reshaping the project. They
             # are PUBLIC so test/bench inherit them transitively too.
-            _coinc = C.extra_include_dirs(cfg, module) if module else []
+            # gh-2955: and the object's own.
+            _coinc = _core_include_dirs(
+                C.component_extra_include_dirs(cfg, obj),
+                C.extra_include_dirs(cfg, module),
+            )
             extra_include_dirs_on_object_core = R.core_link_c(
                 obj, _coinc, C.is_header_only(cfg, obj), include=True
             )
@@ -4637,9 +4895,9 @@ def run(
     # gh-1997: the object's `[[<obj>.extra_methods]]` rows -- manifest-only,
     # so only `jm apply`'s replay passes them, as it passes `destroy`.
     extra_methods: "list[dict] | None" = None,
-    # gh-1882: the manifest's `reset_impl` / `reset_impl_file` as written,
-    # from the replay alone -- see `_init.run`, which takes it too.
-    reset_impl_decl: "dict[str, str] | None" = None,
+    # gh-1882, gh-2959: the manifest's `reset_impl` / `create_impl` keys as
+    # written -- see `_init.run`, which takes it too.
+    impl_decl: "dict[str, str] | None" = None,
     # gh-2215: `jm object --before <obj>` -- place this object ahead of a
     # member in the module's `objects` list (its gh-1985 load order)
     # instead of appending it. Refused before anything is written.
@@ -4823,7 +5081,7 @@ def run(
             doc=doc,
             _hint=_hint and not variable_output,
             extra_methods=extra_methods,  # gh-1997
-            reset_impl_decl=reset_impl_decl,  # gh-1882
+            impl_decl=impl_decl,  # gh-1882, gh-2959
         )
         if variable_output:
             from . import _method as _M
@@ -4931,6 +5189,12 @@ def run(
         # manifest `add_component` below writes it into.
         # gh-1882: this ctx DOES render the reset tests, from the argument.
         reset_impl=reset_impl_body is not None,
+        # gh-2959: and the accessor tests, as the manifest will say.
+        create_impl=bool(
+            Ctx.declared_create_impl(
+                {object_name: impl_decl or {}}, object_name
+            )
+        ),
     )
     ctx.update(
         Ctx.make_methods_ctx(
@@ -5020,7 +5284,10 @@ def run(
     # flatten the closure so an object need only declare its direct deps — jm
     # adds the transitive cores the test/bench link line otherwise lacks.
     _dep_cores = C.transitive_dep_cores(cfg, depends_on)
-    _obj_libs = list(extra_link_libs) + _dep_cores
+    # gh-2955: *extra_link_libs* is the raw list. The test and benchmark
+    # link every entry; what ships leaves the `test_only` rows out.
+    _shipped_libs = C.dep_names(C.shipped_deps(extra_link_libs))
+    _obj_libs = C.every_link_name(extra_link_libs) + _dep_cores
     # gh-132: expose extra_link_libs_block so CMakeLists_object_core.cmake
     # can include the deps in test/bench target_link_libraries.
     ctx["extra_link_libs_block"] = (
@@ -5036,7 +5303,9 @@ def run(
     # is exactly what test_only exists to prevent. They remain on
     # extra_link_libs_block (test/bench) above.
     _test_only = C.test_only_dep_cores(cfg, depends_on)
-    _core_pub_libs = [lib for lib in _obj_libs if lib not in _test_only]
+    _core_pub_libs = [
+        lib for lib in _shipped_libs + _dep_cores if lib not in _test_only
+    ]
     ctx["extra_link_on_object_core"] = R.core_link_c(
         ctx["component"],
         _core_pub_libs,
@@ -5049,7 +5318,7 @@ def run(
         header_only,
         include=False,
     ) + W.combined_link_c(
-        list(extra_link_libs),
+        _shipped_libs,
         header_only,
         frozenset(W.declared_cores(_DOC_ROOT_OVERRIDE or root)),
     )
@@ -5058,10 +5327,10 @@ def run(
     # vendored header its objects' cores generally do as well. Without this the
     # only fix was reshaping the project (doppler moved a private header into
     # native/inc/ to work around it).
-    _mod_incs = C.extra_include_dirs(cfg, module) if module else []
-    _all_incs = list(extra_include_dirs) + [
-        d for d in _mod_incs if d not in extra_include_dirs
-    ]
+    _all_incs = _core_include_dirs(
+        extra_include_dirs,
+        C.extra_include_dirs(cfg, module) if module else [],
+    )
     ctx["extra_include_dirs_on_object_core"] = R.core_link_c(
         ctx["component"],
         _all_incs,
@@ -5361,9 +5630,10 @@ def run(
     # gh-1997: the extra-method rows, before the same re-render, which
     # renders their table rows and the aggregator's prototypes from them.
     C.set_extra_methods(cfg, comp, extra_methods or [])
-    # gh-1882: and the declared reset body, before the same re-render, whose
-    # `.pyi` asks `Ctx.manifest_reset_is_authors` whether to demo reset().
-    cfg[comp].update(reset_impl_decl or {})
+    # gh-1882: and the declared bodies, before the same re-render, whose
+    # `.pyi` asks `Ctx.manifest_reset_is_authors` whether to demo reset()
+    # and `_stubs.class_state_vars` what it may read back (gh-2959).
+    cfg[comp].update(impl_decl or {})
 
     # Regenerate module ext.c + CMakeLists + subpackage __init__
     _regenerate_module(root, cfg, module, pkg)

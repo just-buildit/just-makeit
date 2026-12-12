@@ -838,7 +838,16 @@ class TestInitParamDocs:
         ]
         doc = "\n".join(
             _build_class_docstring(
-                "Thing", [], True, ip, "", "", brief=blk.brief, create_blk=blk
+                "Thing",
+                [],
+                True,
+                ip,
+                "",
+                "",
+                brief=blk.brief,
+                create_blk=blk,
+                readback_vars=[],
+                ctor_names=["sf", "ny", "zz"],
             )
         )
         assert "Chips per segment (>= 1)." in doc  # @param
@@ -852,7 +861,15 @@ class TestInitParamDocs:
         ip = [self._ip("sf", "size_t", "1")]
         doc = "\n".join(
             _build_class_docstring(
-                "Thing", [], True, ip, "", "", create_blk=None
+                "Thing",
+                [],
+                True,
+                ip,
+                "",
+                "",
+                create_blk=None,
+                readback_vars=[],
+                ctor_names=["sf"],
             )
         )
         assert "sf constructor parameter." in doc
@@ -877,7 +894,18 @@ class TestInitParamDocs:
                 "",
             )
         ]
-        doc = "\n".join(_build_class_docstring("Thing", [], True, ip, "", ""))
+        doc = "\n".join(
+            _build_class_docstring(
+                "Thing",
+                [],
+                True,
+                ip,
+                "",
+                "",
+                readback_vars=[],
+                ctor_names=["bank"],
+            )
+        )
         assert "bank : NDArray[np.float64] or None" in doc
 
     def test_nonoptional_param_with_create_fn_stays_plain(self):
@@ -900,6 +928,17 @@ class TestInitParamDocs:
                 "",
             )
         ]
-        doc = "\n".join(_build_class_docstring("Thing", [], True, ip, "", ""))
+        doc = "\n".join(
+            _build_class_docstring(
+                "Thing",
+                [],
+                True,
+                ip,
+                "",
+                "",
+                readback_vars=[],
+                ctor_names=["rate"],
+            )
+        )
         assert "rate : float, default 1.0" in doc
         assert "or None" not in doc

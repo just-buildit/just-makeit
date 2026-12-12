@@ -181,6 +181,15 @@ def _owed(event: str, tested: str, head_ref: str = PLAIN_REF) -> "list[dict]":
     )
 
 
+def _test_legs(
+    event: str, tested: str, head_ref: str = PLAIN_REF
+) -> "list[dict]":
+    """The `test` legs the planner prints: the owed ones, each holding its
+    budget and split into its shards (gh-2949)."""
+    legs = LEGS.with_budgets(_owed(event, tested, head_ref), _declared())
+    return LEGS.sharded(LEGS.budgeted(legs))
+
+
 def _pairs(legs: "list[dict]") -> "set[tuple[str, str]]":
     return {(str(x["os"]), str(x["python-version"])) for x in legs}
 
@@ -199,8 +208,12 @@ def _full() -> "set[tuple[str, str]]":
             for e in m.get("exclude", [])
         )
     }
+    # An include naming no Python (an OS's budget and shards, gh-2949)
+    # merges into that OS's legs and adds none.
     return out | {
-        (i["os"], str(i["python-version"])) for i in m.get("include", [])
+        (i["os"], str(i["python-version"]))
+        for i in m.get("include", [])
+        if "python-version" in i
     }
 
 
@@ -529,19 +542,143 @@ class TestTheWorkflowRunsWhatThePlannerSays:
         for job in ("toolchain", "test"):
             assert f"needs.{job}.result" in owed, (job, owed)
 
-    def test_a_leg_has_room_to_finish(self) -> None:
-        """gh-2125: over 33 PR runs each macOS leg's median was 20-21 min,
-        every version had 3-7 runs past 25, and 30 minutes cancelled #2096's
-        3.12 leg at 85%. A cancel there reads as `CI passed` red with no
-        failing test, so the ceiling sits clear of the measured tail.
 
-        gh-2949: on train #2946 (run 46224704530) ubuntu-latest 3.12 was
-        at 84% after 56 min -- about 67 min whole -- so the floor is that
-        leg's projected length, and the ceiling GitHub honours bounds it.
-        """
-        minutes = _jobs()["test"]["timeout-minutes"]
-        assert minutes >= 67, minutes
-        assert minutes <= 360, minutes
+def _test_steps() -> "list[dict]":
+    return _jobs()["test"]["steps"]
+
+
+def _test_step(name: str) -> dict:
+    (step,) = [x for x in _test_steps() if x.get("name") == name]
+    return step
+
+
+class TestEachLegHasOneBudget:
+    """gh-2949: a leg's budget is its `timeout`, declared once per OS in the
+    `legs` MATRIX; the job's `timeout-minutes` and the margin step read that
+    one value, and the slow OSes run in shards that partition the suite."""
+
+    def test_the_job_and_the_margin_read_the_declared_budget(self) -> None:
+        assert _jobs()["test"]["timeout-minutes"] == "${{ matrix.timeout }}"
+        margin = _test_step("The leg is inside its budget")
+        assert margin["env"]["LEG_BUDGET"] == "${{ matrix.timeout }}"
+        assert margin["run"] == "make -s ci-leg-margin"
+        assert margin["if"] == "always()"
+
+    def test_the_clock_starts_at_the_first_step(self) -> None:
+        first = _test_steps()[0]
+        assert first["name"] == "Start the leg's clock", first
+        assert "LEG_START=$(date +%s)" in first["run"], first["run"]
+        assert "$GITHUB_ENV" in first["run"], first["run"]
+
+    @pytest.mark.parametrize("event, tested", FULL_RUNS)
+    def test_every_leg_carries_a_budget_github_honours(
+        self, event: str, tested: str
+    ) -> None:
+        legs = _test_legs(event, tested)
+        assert legs
+        for leg in legs:
+            assert isinstance(leg["timeout"], int), leg
+            assert 0 < leg["timeout"] <= 360, leg
+
+    def test_a_leg_without_a_budget_is_refused(self) -> None:
+        for leg in ({"os": "x"}, {"os": "x", "timeout": "45"},
+                    {"os": "x", "timeout": 0}):  # fmt: skip
+            with pytest.raises(ValueError, match="has no budget"):
+                LEGS.budgeted([leg])
+
+    def test_a_leg_an_include_appends_gets_its_os_budget(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+    ) -> None:
+        """The pre-release `next` leg is appended by its own include, which
+        GitHub's merge rule leaves without the OS's budget entry; the
+        planner gives it the budget rather than refusing the run."""
+        decl = json.loads(str(_legs_step()["env"]["MATRIX"]))
+        decl["include"].append(
+            {"os": "ubuntu-latest", "python-version": "next",
+             "prerelease": True}
+        )  # fmt: skip
+        env = dict(_legs_step()["env"], MATRIX=json.dumps(decl))
+        for name, value in dict(env, EVENT="schedule", TESTED="").items():
+            monkeypatch.setenv(name, str(value))
+        assert LEGS.main([]) == 0
+        line = capsys.readouterr().out.splitlines()[0]
+        legs = json.loads(line[len("matrix=") :])["include"]
+        pre = [x for x in legs if x.get("prerelease")]
+        budget = [
+            i for i in decl["include"]
+            if i["os"] == "ubuntu-latest" and "timeout" in i
+        ][0]  # fmt: skip
+        assert len(pre) == budget["shards"], pre
+        assert all(x["timeout"] == budget["timeout"] for x in pre), pre
+
+    @pytest.mark.parametrize("n", [0, -1, True, "2"])
+    def test_a_shard_count_below_one_is_refused(self, n) -> None:
+        with pytest.raises(ValueError, match="a whole number from 1 up"):
+            LEGS.sharded([{"os": "x", "shards": n}])
+
+    def test_the_shards_of_a_leg_partition_it(self) -> None:
+        """Each owed leg is one job, or N jobs holding shards 1..N of N."""
+        by_pair: "dict[tuple[str, str], list]" = {}
+        for leg in _test_legs("workflow_dispatch", ""):
+            pair = (leg["os"], str(leg["python-version"]))
+            by_pair.setdefault(pair, []).append(leg.get("shard"))
+        assert set(by_pair) == _full()
+        sharded = 0
+        for pair, shards in by_pair.items():
+            if shards == [None]:
+                continue
+            n = len(shards)
+            assert sorted(shards) == [f"{k}/{n}" for k in range(1, n + 1)], (
+                pair,
+                shards,
+            )
+            sharded += 1
+        assert sharded, "no leg is sharded: the split this file holds is gone"
+
+    def test_a_legs_own_shards_override_its_os(self) -> None:
+        """The verb_gate_full leg declares its own `shards`, after its OS's
+        entry: a later include overrides an earlier one, so the order is
+        what makes the leg's count win."""
+        decl = _declared()["include"]
+        (own,) = [i for i in decl if i.get("verb_gate_full")]
+        assert "shards" in own, own
+        legs = [
+            x for x in _test_legs("workflow_dispatch", "")
+            if x.get("verb_gate_full")
+        ]  # fmt: skip
+        assert len(legs) == own["shards"], legs
+        os_entry = [
+            i for i in decl if i["os"] == own["os"] and "timeout" in i
+        ][0]  # fmt: skip
+        assert own["shards"] != os_entry.get("shards", 1)
+
+    def test_the_suite_step_runs_its_shard(self) -> None:
+        suite = [x for x in _test_steps() if x.get("id") == "suite"][0]
+        assert suite["run"] == "make test"
+        assert suite["env"]["TEST_SHARD"] == "${{ matrix.shard || '' }}"
+
+    @pytest.mark.parametrize(
+        "shard, selects, goldens",
+        [("", None, True), ("1/2", "1/2", True), ("2/2", "2/2", False)],
+        ids=["whole", "first", "second"],
+    )
+    def test_make_test_runs_the_shard_and_the_goldens_once(
+        self, shard: str, selects: "str | None", goldens: bool
+    ) -> None:
+        """Shard K/N reaches the suite; the goldens run in exactly one leg
+        of a sharded pair, and in every unsharded one."""
+        import subprocess
+
+        cmd = subprocess.run(
+            ["make", "-n", "test", f"TEST_SHARD={shard}"],
+            cwd=CI_YML.parents[2],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        got = re.findall(r"--jm-shard=(\S+)", cmd)
+        assert got == ([selects] if selects else []), got
+        assert ('-k "stale_project"' in cmd) is goldens, cmd[-2000:]
 
 
 class TestTheParsersAreArmed:
@@ -590,7 +727,7 @@ class TestTheParsersAreArmed:
         line = capsys.readouterr().out.splitlines()[0]
         assert line.startswith("matrix=")
         got = json.loads(line[len("matrix=") :])["include"]
-        assert got == _owed(event, tested) and got
+        assert got == _test_legs(event, tested) and got
 
         # Nothing trimmed and every OS on a PR: a tested push owes nothing.
         monkeypatch.setenv("TRIM", "")
@@ -873,12 +1010,32 @@ class TestEachMacosLegsRunner:
         legs = plan["matrix"] + plan["examples"]
         assert legs and all(x["runs_on"] == x["os"] for x in legs)
         assert plan["matrix"] == [
-            dict(x, runs_on=x["os"]) for x in _owed(event, "")
+            dict(x, runs_on=x["os"]) for x in _test_legs(event, "")
         ]
 
     def test_an_idle_mac_goes_to_a_test_leg_first(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
     ) -> None:
+        """One idle Mac, nothing queued anywhere, a push's plan: the Mac's
+        legs are where the vendored picker's finish-time rule puts them
+        (just-buildit.github.io#265), not just the first one.
+
+        The plan's own legs fill the hosted queue as they are placed, in
+        hosted legs (a Mac leg costs ``leg_time`` 0.5; 5 hosted slots):
+
+        * test leg 1: Mac 0.5, hosted 1 -- the Mac;
+        * 2 to 6: Mac 1.0, hosted ``ceil((h + 1) / 5)`` = 1 for h = 0..4
+          -- a tie, so hosted;
+        * 7 and 8: Mac 1.0 then 1.5, hosted 2 -- the Mac;
+        * 9 to 13: Mac 2.0, hosted 2 for h = 5..9 -- a tie, so hosted;
+        * 14 and 15: Mac 2.0 then 2.5, hosted 3 -- the Mac;
+        * 16 to 18, then the examples leg: Mac 3.0, hosted 3 for
+          h = 10..13 -- a tie, so hosted. ``max_backlog`` (3.2) is never
+          what decides.
+
+        Idle-only, as the picker was before #265, gave it the first leg
+        alone.
+        """
         plan = _plan(
             _legs_step(),
             "push",
@@ -890,18 +1047,18 @@ class TestEachMacosLegsRunner:
             JB_RUNNER_READ_TOKEN="t",
             GITHUB_TOKEN="g",
         )
-        got = [
-            (job, x["os"], x["runs_on"])
+        macs = [
+            (job, x["runs_on"] == MAC)
             for job in ("matrix", "examples")
             for x in plan[job]
-            if x["runs_on"] == MAC
-        ]
-        assert len(got) == 1 and got[0][:2] == ("matrix", "macos-latest")
-        assert all(
-            x["runs_on"] == "macos-latest"
-            for x in plan["examples"]
             if x["os"] == "macos-latest"
-        )
+        ]
+        # The derivation above is for this plan's shape: six macOS Pythons
+        # in three shards each (gh-2949), then one macOS examples leg. A
+        # matrix change re-derives it.
+        assert [job for job, _ in macs] == ["matrix"] * 18 + ["examples"]
+        on_mac = [n for n, (_, mac) in enumerate(macs, start=1) if mac]
+        assert on_mac == [1, 7, 8, 14, 15]
 
     @pytest.mark.parametrize("quick", [True, False])
     def test_the_smoke_plan_is_the_matrix_it_replaced(

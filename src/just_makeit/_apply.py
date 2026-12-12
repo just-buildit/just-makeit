@@ -47,6 +47,8 @@ from . import _report
 from . import _stubs as S
 from . import _incpath as INC
 from . import _csym as CSYM
+from . import _enumc
+from . import _extrahook
 from ._init import _to_title
 from ._keys import truthy
 
@@ -441,7 +443,7 @@ def _object_kwargs(cfg: dict, comp: str) -> dict:
         # gh-2401: manifest-only too; a module's `.pyi` renders from the
         # replayed manifest, which had no state doc without it.
         "state_docs": C.state_docs(cfg, comp),
-        "extra_link_libs": C.component_extra_link_libs(cfg, comp),
+        "extra_link_libs": C.component_link_entries(cfg, comp),
         "extra_include_dirs": C.component_extra_include_dirs(cfg, comp),
         # gh-541/gh-544: the destructor contract is manifest-only (no CLI
         # flag), so the replay has to carry it explicitly — without this the
@@ -471,8 +473,12 @@ def _object_kwargs(cfg: dict, comp: str) -> dict:
         # later one (a method's `.pyi`, the module aggregate) asks the
         # SCRATCH manifest whether reset() is the author's, and without the
         # declaration there it answered no and demonstrated a reset the
-        # author's body does not do: a doctest that fails.
-        "reset_impl_decl": Ctx.declared_reset_impl(cfg, comp),
+        # author's body does not do: a doctest that fails. gh-2959: the
+        # same for `create_impl` and what a field holds after construction.
+        "impl_decl": {
+            **Ctx.declared_create_impl(cfg, comp),
+            **Ctx.declared_reset_impl(cfg, comp),
+        },
         # gh-2215: `jm object --variable-output` adds a method AS it creates
         # the object, and the manifest holds that method as a
         # `[[<obj>.methods]]` row like any other, which `_replay_method`
@@ -517,6 +523,8 @@ def replay_project(
 
     The scopes, each with its reason at its definition:
 
+    - ``_REPLAYED_CFG`` (gh-2948): the project's manifest, for what jm
+      may write in the real tree.
     - ``_DOC_ROOT_OVERRIDE``: docstrings derive from the REAL project's
       sacred ``_core.h`` (its hand-written Doxygen), not the template
       headers scaffolded into the temp tree.
@@ -532,6 +540,7 @@ def replay_project(
     from . import _object as _obj_mod
 
     _obj_mod._DOC_ROOT_OVERRIDE = project_root
+    _obj_mod._REPLAYED_CFG = cfg
     try:
         # gh-698: the replay runs one mutating command per method, and each
         # rewrites the whole manifest through tomlkit's comment-preserving
@@ -565,8 +574,11 @@ def replay_project(
             _replay(cfg, temp_root, project_root)
     finally:
         _obj_mod._DOC_ROOT_OVERRIDE = None
+        _obj_mod._REPLAYED_CFG = None
     if prefix_checks:
         prefix_errors(cfg, temp_root, project_root)
+    enum_hook_errors(cfg, temp_root, project_root)
+    enum_fragment_errors(cfg, project_root)
 
 
 def prefix_errors(cfg: dict, temp_root: Path, project_root: Path) -> None:
@@ -631,6 +643,101 @@ def prefix_errors(cfg: dict, temp_root: Path, project_root: Path) -> None:
     errors += clash
     if errors:
         C._refuse(errors)
+
+
+def enum_hook_errors(cfg: dict, temp_root: Path, project_root: Path) -> None:
+    """Refuse a hand-written hook spelling an enum name jm renamed (gh-2948).
+
+    Asked of the render :func:`replay_project` just made, as
+    :func:`prefix_errors` is, of every directory that has a generated
+    binding -- a standalone object's, a module's, a handle's or a
+    composer's.
+    """
+    errors: "list[str]" = []
+    for made in INC.src_dirs(temp_root, cfg):
+        unit = "\n".join(
+            p.read_text(encoding="utf-8")
+            for p in sorted(made.glob(f"{made.name}_ext*.c"))
+            if not p.name.endswith(_extrahook.HOOK_SUFFIXES)
+        )
+        errors += _enumc.hook_errors(
+            project_root,
+            cfg,
+            project_root / made.relative_to(temp_root),
+            unit,
+        )
+    if errors:
+        C._refuse(errors)
+
+
+def refuse_stale_hooks(root: Path) -> None:
+    """Refuse the tree a command left if a hook no longer compiles in it.
+
+    gh-2948. `_cli.main` asks this after every command that changes the
+    project, whatever it regenerated -- a module's binding or a standalone
+    object's -- and `_undo` puts the tree back on the refusal.
+    """
+    hooks = [
+        p
+        for p in INC.src_root(root).rglob("*.c")
+        if p.name.endswith(_extrahook.HOOK_SUFFIXES)
+    ]
+    if any(
+        "_enum" in p.read_text(encoding="utf-8", errors="replace")
+        for p in hooks
+    ):
+        enum_hook_errors(C.load(root), root, root)
+
+
+def enum_fragment_errors(cfg: dict, project_root: Path) -> None:
+    """Refuse a kept fragment whose enum bodies cannot follow (gh-2948).
+
+    `_docsync.enum_blockers`, asked before `apply` writes anything and so
+    that `status` reports the same refusal. A member verb meets it in
+    `_docsync.reconcile_fragment`.
+    """
+    from . import _docsync
+    from . import _object as O
+    from . import _render as R
+
+    # `status` replays over a copy with the fragments deleted; the user's
+    # are where it says.
+    kept = Path(O._FRAGMENT_ROOT_OVERRIDE or project_root)
+    errors: "list[str]" = []
+    for mod in C.modules(cfg):
+        if C.is_no_generate_module(cfg, mod):
+            continue
+        cname = C.module_paths(mod).cname
+        ext_dir = INC.src_path(kept, cname, cfg)
+        if not any(
+            "_enum" in p.read_text(encoding="utf-8", errors="replace")
+            for p in ext_dir.glob(f"{cname}_ext_*.c")
+        ):
+            continue
+        ctxs = O.build_component_ctxs(
+            project_root, cfg, mod, C.project_name(cfg)
+        )
+        unit = O.module_enum_c(ctxs)
+        for ctx in ctxs:
+            name = INC.fragment_name(
+                cname, ctx.get("frag_id", ctx["component"])
+            )
+            frag = ext_dir / name
+            if not frag.is_file() or (
+                ctx.get("fragment_kind") == C.FRAGMENT_GENERATED
+            ):
+                continue
+            if not C.may_write_module_file(cfg, mod, kept, frag):
+                continue
+            have, _ = _enumc.migrate(frag.read_text(encoding="utf-8"), unit)
+            errors += [
+                f"{frag.relative_to(kept).as_posix()}: {why}"
+                for why in _docsync.enum_blockers(
+                    have, R.render_module_ext_fragment(ctx)
+                )
+            ]
+    if errors:
+        C._refuse(errors + [_docsync.ENUM_KEPT_FIX])
 
 
 def _cmake_is_jms(real: str, rendered: str, comp: str, cfg: dict) -> bool:
@@ -921,8 +1028,6 @@ def _refuse_unowned_new_places(
     instead -- jm's render there (:func:`_cmake_is_jms`) -- and is recorded
     by this apply; anything else is refused with what to do.
     """
-    from . import _extrahook
-
     kinds = _kind_cnames(cfg)
     errors: "list[str]" = []
     for name, (files, unknown) in new.items():
@@ -1177,7 +1282,7 @@ def _replay(cfg: dict, temp_root: Path, project_root: Path) -> None:
             temp_root,
             mod,
             extra_include_dirs=C.extra_include_dirs(cfg, mod),
-            extra_link_libs=C.extra_link_libs(cfg, mod),
+            extra_link_libs=C.module_link_entries(cfg, mod),
             extra_types=C.extra_types(cfg, mod),
             functions_in_core=C.functions_in_core(cfg, mod),
             package=C.module_package(cfg, mod),
@@ -3867,7 +3972,7 @@ def _sync_aggregates(
                 obj_h,
                 obj,
                 C.depends_on_raw(cfg, obj),
-                extra=C.param_headers(cfg, obj),
+                extra=C.param_header_types(cfg, obj),
                 root=root,
             ):
                 updated.append(obj_h)
@@ -4176,6 +4281,9 @@ def _declared_method_decls(cfg: dict, comp: str, temp_root: Path) -> list[str]:
     Which names to offer comes from the manifest, so an unrelated declaration
     in the temp header is not swept along. `variable_output` methods declare a
     sibling `_max_out`, and it is as undeclared as its method.
+
+    gh-3001: a view's methods are bodies of its parent's core too, and one
+    added by editing the manifest got a call and a stub but no prototype.
     """
     temp_h = INC.core_h(temp_root, comp, cfg)
     if not temp_h.exists():
@@ -4183,8 +4291,12 @@ def _declared_method_decls(cfg: dict, comp: str, temp_root: Path) -> list[str]:
     from ._init import _core_h_decl_lines
 
     want: set = set()
-    for m in C.methods(cfg, comp):
-        stem = CSYM.stem(cfg, comp)
+    stem = CSYM.stem(cfg, comp)
+    rows = list(C.methods(cfg, comp))
+    # gh-3001: what each view renders from its own entries.
+    for v in C.views(cfg, comp):
+        rows += C.resolved_view_methods(cfg, comp, v)
+    for m in rows:
         want.add(C.method_c_symbol(stem, m))
         # gh-2680: the capacity function the binding calls, the NAMED one
         # when the method declares `max_out_fn` -- so a header that already
@@ -4214,29 +4326,41 @@ def _declared_method_decls(cfg: dict, comp: str, temp_root: Path) -> list[str]:
 
 
 def _property_accessor_decls(cfg: dict, comp: str) -> list[str]:
-    """Getter/setter prototypes for *comp*'s plainly-backed properties.
+    """Accessor prototypes for the properties that call into *comp*'s core.
 
-    Only properties with no other backing: a ``field`` lives in the struct, an
-    ``expr`` is inline, a ``buf_field`` is a buffer view, and a container /
-    codec property's accessors are the user's to declare (see
-    ``_property.run``). Those shapes declare nothing here, so offering a
-    prototype for them would be wrong rather than merely redundant.
+    A plainly-backed property's getter and setter, and a container
+    property's count, key and value accessors (gh-3001), the declarations
+    ``jm property`` writes. A ``field`` lives in the struct, an ``expr`` is
+    inline and a ``buf_field`` is a buffer view: those declare nothing here,
+    so offering a prototype for them would be wrong rather than merely
+    redundant.
+
+    gh-3001: *comp*'s views' own properties too, whose accessors are
+    functions of its core. One declaration per name, the object's first: a
+    view overriding a property reads the same function.
     """
     from . import _types as _T
     from ._context._diagnostics import setter_return_type
-    from ._property import buffer_status_decls, plain_accessor_decls
+    from ._property import (
+        buffer_status_decls,
+        container_accessor_decls,
+        plain_accessor_decls,
+    )
 
     out: list[str] = []
-    for p in C.properties(cfg, comp):
+    rows = list(C.properties(cfg, comp))
+    for v in C.views(cfg, comp):
+        rows += C.view_properties(v)
+    for p in rows:
         # gh-2543: a buffer view's status function, the one C call it makes.
         out += buffer_status_decls(p, csym=CSYM.stem(cfg, comp))
+        if _T.is_container_type(p.get("type", "")):
+            out += container_accessor_decls(p, csym=CSYM.stem(cfg, comp))
+            continue
         if (
             truthy(p.get("field"))
             or p.get("expr")
             or p.get("buf_field")
-            or p.get("codec")
-            or p.get("value_fn")
-            or p.get("count_fn")
             # gh-788: a capsule property reads a pointer it already has —
             # pure glue, like expr/buf_field, so nothing is declared.
             or p.get("capsule")
@@ -4246,7 +4370,7 @@ def _property_accessor_decls(cfg: dict, comp: str) -> list[str]:
         # gh-2347: a json property's getter is declared like a plain one,
         # returning the `char *` the binding parses and frees.
         if ctype not in _T._CTYPE_META and not _T.is_json_type(ctype):
-            continue  # dict/list/tuple and friends are declared by the user
+            continue  # any other type's accessors are the user's
         out += plain_accessor_decls(
             comp,
             p["name"],
@@ -4256,7 +4380,10 @@ def _property_accessor_decls(cfg: dict, comp: str) -> list[str]:
             setter_type=setter_return_type(p),  # gh-2182
             getter_status=truthy(p.get("getter_status")),  # gh-2538
         )
-    return out
+    by_name: "dict[str, str]" = {}
+    for decl in out:
+        by_name.setdefault(re.search(r"(\w+)\s*\(", decl).group(1), decl)
+    return list(by_name.values())
 
 
 def _refresh_component_core_h(
@@ -4295,7 +4422,7 @@ def _refresh_component_core_h(
         root / rel,
         comp,
         C.depends_on_raw(cfg, comp),
-        extra=C.param_headers(cfg, comp),
+        extra=C.param_header_types(cfg, comp),
         root=root,
     ):
         changed = True
@@ -4346,11 +4473,17 @@ def _defines(source: str, name: str) -> bool:
 
     So the question is asked the way the compiler asks it, on masked source so
     a mention in a comment or a string cannot answer it: the name, an argument
-    list, and a body brace rather than a `;`.
+    list, and a body brace rather than a `;`. Or a macro of that name.
     """
     from ._docsync import _code_mask
 
     mask = _code_mask(source)
+    # gh-3001: a macro of that name provides it, and a definition written
+    # beside it would be expanded.
+    from ._init import _macro_defined
+
+    if _macro_defined(source, name):
+        return True
     for m in re.finditer(rf"\b{re.escape(name)}\s*\(", mask):
         # The brace must follow THIS argument list. gh-1951: a regex that
         # let any `)` precede it read the call in `if (name(x)) {` as a
@@ -4374,7 +4507,8 @@ def component_core_sources(root: Path, comp: str) -> "list[str]":
 
     Every ``.c`` the component owns except its own ``_core.c`` (gh-275: an
     OBJECT lib may compile sources besides it, so a definition can legitimately
-    live next door) -- **and the sacred ``_core.h``** (gh-1328).
+    live next door) -- **and the sacred ``_core.h``** (gh-1328) -- and, gh-3001, the
+    project headers that includes.
 
     The header is not an afterthought here, it is the case that bit. A
     function may be defined ``static inline`` in the header and never appear
@@ -4403,6 +4537,12 @@ def component_core_sources(root: Path, comp: str) -> "list[str]":
     hdr = INC.core_h(root, comp)
     if hdr.is_file():
         out.append(hdr.read_text(encoding="utf-8"))
+        # gh-3001: and every project header it includes -- a function
+        # defined `static inline` there, or a macro, is as defined as one
+        # in the core header itself.
+        from ._init import reached_texts
+
+        out += reached_texts(hdr)
     return out
 
 

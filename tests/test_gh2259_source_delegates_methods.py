@@ -424,8 +424,8 @@ def test_every_delegated_wrapper_is_bound_to_the_source(applied):
     # An enum parameter's lookup and table, defined before the wrapper that
     # calls them -- in the generator's namespace, as its own file has them.
     for name, (_param, enum) in ENUM_PARAMS.items():
-        table = ext.index(f"static const char *const _enum_Gen_{enum}[]")
-        lookup = ext.index("_enum_index_Gen(const char")
+        table = ext.index(f"static const char *const _enum_3_Gen_{enum}[]")
+        lookup = ext.index("_enumfind_Gen(const char")
         assert max(table, lookup) < ext.index(f"\nSrc_gen_{name}(SrcObject")
 
 

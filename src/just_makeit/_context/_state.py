@@ -1113,13 +1113,14 @@ def _build_no_state_init_ctx(
 
     # ── kwlist / locals / parse format ────────────────────────────────────
 
-    kwlist_items = (
-        [f'"{name}"' for name, _ in _aa]
-        + [f'"{name}"' for _, name in required_entries]
-        + [f'"{name}"' for _, name in optional_entries]
-        + ["NULL"]
-    )
-    init_kwlist = ", ".join(kwlist_items)
+    # gh-2992: the one list of the constructor's keywords, in order. The
+    # kwlist is built from it, and so is the class docstring's `Parameters`.
+    ctor_names = [
+        *(name for name, _ in _aa),
+        *(name for _, name in required_entries),
+        *(name for _, name in optional_entries),
+    ]
+    init_kwlist = ", ".join([*(f'"{n}"' for n in ctor_names), "NULL"])
 
     local_lines: list[str] = [
         f"    PyObject *{name}_obj = NULL;" for name, _ in _aa
@@ -1999,6 +2000,7 @@ def _build_no_state_init_ctx(
         # scaffold declares and stubs one at a time (`_view.ctors_of`).
         "alt_create_params": {fn: c[0] for fn, c in alt_ctors.items()},
         "init_kwlist": init_kwlist,
+        "ctor_names": ctor_names,
         "init_locals": init_locals,
         "init_post_parse": init_post_parse,
         "init_parse_fmt": init_parse_fmt,
@@ -2386,6 +2388,31 @@ def reset_is_authors(
     True
     """
     return bool(reset_impl) or bool(init_params) or bool(no_reset)
+
+
+#: gh-2959: the manifest keys that hand ``<comp>_create()``'s body to the
+#: author. Read by :func:`declared_create_impl` and nowhere else.
+CREATE_IMPL_KEYS = ("create_impl", "create_impl_file")
+
+
+def declared_create_impl(cfg: dict, component: str) -> "dict[str, str]":
+    """The ``create_impl`` / ``create_impl_file`` keys *component* declares.
+
+    gh-2959. With either one, jm does not write the constructor's body, so
+    no generated artefact may say what a field holds after construction:
+    not the class Examples (`_stubs.class_state_vars`), nor the C and Python
+    accessor tests (:func:`make_state_ctx`). Returned as written, for the
+    replay to carry as it carries :func:`declared_reset_impl`'s.
+
+    Examples
+    --------
+    >>> declared_create_impl({"d": {"create_impl": "obj->i = 3;"}}, "d")
+    {'create_impl': 'obj->i = 3;'}
+    >>> declared_create_impl({"d": {}}, "d")
+    {}
+    """
+    section = cfg.get(component, {})
+    return {k: section[k] for k in CREATE_IMPL_KEYS if section.get(k)}
 
 
 def declared_reset_impl(cfg: dict, component: str) -> "dict[str, str]":
@@ -3090,6 +3117,7 @@ def make_state_ctx(
     str_hints: "dict[str, str] | None" = None,
     reset_impl: bool = False,
     create_why: bool = False,
+    create_impl: bool = False,
 ) -> dict[str, str]:
     """Return template context keys derived from the state variable list.
 
@@ -3140,6 +3168,10 @@ def make_state_ctx(
     :func:`reset_is_authors` (gh-1882): when that holds, the generated C and
     Python reset tests only call reset() rather than assert the declared
     defaults it may deliberately not restore.
+
+    create_impl says the constructor's body is the author's (a
+    ``create_impl`` / ``create_impl_file`` key, gh-2959), so the accessor
+    tests assert no field's value after construction.
     """
     _create = CSYM.create_name(csym, create_fn)
     # gh-1882: one answer for both reset tests below and every docstring
@@ -3176,6 +3208,7 @@ def make_state_ctx(
             "destroy_impl": "    /* <<IMPLEMENT: free resources >> */\n",
             "getter_setter_impls": "",
             "init_kwlist": "NULL",
+            "ctor_names": [],
             "init_locals": "",
             "init_post_parse": "",
             "init_parse_fmt": "|",
@@ -3516,12 +3549,13 @@ def make_state_ctx(
 
     # ── EXT_C: init parse block ─────────────────────────────────────────
 
-    kwlist_items = (
-        [f'"{name}"' for name, _ in _aa]
-        + [f'"{name}"' for name, _, __ in ctor_scalars]
-        + ["NULL"]
-    )
-    init_kwlist = ", ".join(kwlist_items)
+    # gh-2992: as in `_build_no_state_init_ctx` -- the kwlist, the stub's
+    # `__init__` and the class docstring's `Parameters` read this one list.
+    ctor_names = [
+        *(name for name, _ in _aa),
+        *(name for name, _, __ in ctor_scalars),
+    ]
+    init_kwlist = ", ".join([*(f'"{n}"' for n in ctor_names), "NULL"])
 
     local_lines = [f"    PyObject *{name}_obj = NULL;" for name, _ in _aa]
     post_lines = []
@@ -3808,9 +3842,16 @@ def make_state_ctx(
     # the numpy dtype. Annotating `np.float64 = 1.0` was both wrong and a mypy
     # error. Arrays keep NDArray[np.<dtype>] below. This matches the module
     # generator (`_stubs._py`) and the runtime.
+    # gh-2992: the `--array-arg`s lead, as they lead the kwlist.
     init_params_pyi = ", ".join(
-        f"{name}: {scalar_py_annotation(ct)} = {_py_default(ct, dflt)}"
-        for name, ct, dflt in ctor_scalars
+        [
+            f"{name}: {T.array_param_annotation(ct + '[]')}"
+            for (name, _), (ct, __) in zip(_aa, _aa_ctypes)
+        ]
+        + [
+            f"{name}: {scalar_py_annotation(ct)} = {_py_default(ct, dflt)}"
+            for name, ct, dflt in ctor_scalars
+        ]
     )
 
     # gh-1488: a header constant is documented by its C name. The signature
@@ -3867,7 +3908,8 @@ def make_state_ctx(
     # the initial value is `test_create`'s business. gh-1882 applied the same
     # reasoning to `test_reset`: reset() returns to the post-create state, so
     # under init_params its declared-default assertions were this guess too.
-    _assert_initial = not init_params
+    # gh-2959: and under `create_impl` the body is not jm's at all.
+    _assert_initial = not (init_params or create_impl)
     for name, ct, dflt in scalar_vars:
         meta = _CTYPE_META[ct]
         iv = _py_default(ct, dflt)
@@ -4059,6 +4101,7 @@ def make_state_ctx(
         "destroy_impl": "",
         "getter_setter_impls": getter_setter_impls,
         "init_kwlist": init_kwlist,
+        "ctor_names": ctor_names,
         "init_locals": init_locals,
         "init_post_parse": init_post_parse,
         "init_parse_fmt": init_parse_fmt,
@@ -4186,6 +4229,7 @@ def make_state_ctx(
             "alt_create_impls",
             "alt_create_params",
             "init_kwlist",
+            "ctor_names",
             "init_locals",
             "init_post_parse",
             "init_parse_fmt",
@@ -4249,7 +4293,10 @@ def make_state_ctx(
             ("reset_test_py_pure", "    "),
         ):
             _v = result.get(_k, "")
-            _stale = f"{_ind}obj = {Component}()"
+            # gh-2992: the state half's line passes its own arguments, the
+            # `--array-arg`s: matching `Obj()` alone left those tests calling
+            # the constructor without its required init-params.
+            _stale = py_new(f"{_ind}obj = {Component}(", py_create_parts)
             if _v.startswith(_stale):
                 result[_k] = (
                     py_new(f"{_ind}obj = {Component}(", _parts)

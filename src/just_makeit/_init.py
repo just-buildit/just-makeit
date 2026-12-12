@@ -7,11 +7,12 @@ Called by `just-makeit object` (no --module) and `just-makeit new --object`.
 from __future__ import annotations
 
 from . import _textio
+from . import _keys as K
 
 import re
 import sys
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, NamedTuple
 
 from . import _borrow
 from . import _config as C
@@ -660,43 +661,292 @@ def _reconcile_decl_doc(text: str, decl: str) -> str:
     fixed = _docstring.reconcile_param_docs(block, decl)
     if fixed == block:
         return text
+    # gh-3018: lines go INSIDE the comment or nowhere. A one-line
+    # `/** doc */` came back with its `@param` lines in front of the `/**`,
+    # which is not a comment: C the author never wrote, in a sacred header.
+    if not (fixed.startswith("/**") and fixed.endswith("*/")):
+        return text
     return before[: m.start(1)] + fixed + m.group(2) + text[at:]
 
 
-def existing_decl(text: str, fn_name: str) -> "re.Pattern[str] | None":
-    """The pattern that finds *text*'s declaration of *fn_name*, or None.
+_TOKEN_RE = re.compile(r"\w+|[^\w\s]")
 
-    The one by-name lookup of a prototype in a sacred header: the
-    replace-or-keep decision in :func:`_inject_decls_into_core_h` and the
-    return-type read of :func:`declared_return` both ask it. A single-line
-    match is tried first, then a multi-line one (gh-137: a prototype
-    wrapped across lines was missed, and the generated declaration appended
-    as a conflicting duplicate). Both require the prototype to end in
-    ``);``, so neither ever matches a definition, which ends in ``{``.
+#: What a prototype's return type and specifiers are made of. A word outside
+#: this set, above a prototype whose return type is being rewritten, may be
+#: the author's own (a macro use, an export or attribute macro).
+_TYPE_WORDS = frozenset(
+    "static inline extern const volatile unsigned signed short long int char"
+    " float double void _Complex _Bool struct union enum restrict".split()
+)
+
+#: What may stand between a declaration's ``)`` and its ``;`` or ``{`` and is
+#: no part of the declaration: attributes, spelled the way C spells them.
+_ATTR_HEAD_RE = re.compile(
+    r"\s*(?:__attribute__|__declspec|__asm__|__asm|asm|_Alignas|alignas"
+    r"|noexcept|throw)\s*\("
+)
+_ATTR_BRACKETS_RE = re.compile(r"\s*\[\[")
+#: An all-capitals word, with or without arguments: an attribute macro
+#: (`JM_COLD`, `JM_NOEXCEPT(x)`). Taken as one only after the parameter list.
+_ATTR_MACRO_RE = re.compile(r"\s*([A-Z_][A-Z0-9_]*)\b")
+_EXTERN_C_RE = re.compile(r'extern\s*"[^"\n]*"\s*\{')
+
+
+def _after_parens(mask: str, at: int) -> int:
+    """Index past the ``)`` that closes the ``(`` just before *at*, or -1."""
+    depth = 1
+    while at < len(mask):
+        depth += {"(": 1, ")": -1}.get(mask[at], 0)
+        at += 1
+        if not depth:
+            return at
+    return -1
+
+
+def _skip_attributes(mask: str, at: int) -> int:
+    """Index past the attributes that start at *at*, or -1 if one is open."""
+    while True:
+        if m := _ATTR_HEAD_RE.match(mask, at):
+            at = _after_parens(mask, m.end())
+        elif m := _ATTR_BRACKETS_RE.match(mask, at):
+            at = mask.find("]]", m.end())
+            at = at if at < 0 else at + 2
+        elif m := _ATTR_MACRO_RE.match(mask, at):
+            at = m.end()
+            if paren := re.compile(r"\s*\(").match(mask, at):
+                at = _after_parens(mask, paren.end())
+        else:
+            return at
+        if at < 0:
+            return -1
+
+
+class _Use(NamedTuple):
+    """One use of a name at file scope, followed by ``(``."""
+
+    kind: str  #: "declaration", "definition" or "unknown"
+    first: int  #: first token of what stands before the name
+    name: int  #: where the name starts
+    close: int  #: past the ``)`` that ends the parameter list
+    end: int  #: past the ``;`` (a declaration); else past the attributes
+
+
+def _file_scope_mask(text: str) -> str:
+    """*text*'s code, for reading declarations: comments and literals
+    blanked, ``#if 0`` regions blanked, preprocessor lines blanked."""
+    from ._ctorsig import _live
+    from ._docsync import _code_mask
+
+    return _PP_LINE_RE.sub(
+        lambda m: re.sub(r"[^\n]", " ", m.group(0)), _live(_code_mask(text))
+    )
+
+
+def _uses(text: str, fn_name: str) -> "list[_Use]":
+    r"""Every use of *fn_name* at file scope that is followed by ``(``.
+
+    Outside every brace but the ``extern "C" {`` that wraps a header: what
+    is inside a body, a struct or an initializer is a call or a member, which
+    is never a declaration. Each use is sorted into exactly one kind:
+
+    * ``declaration``: after the parameter list and any attributes comes
+      ``;``;
+    * ``definition``: ``{`` comes;
+    * ``unknown``: anything else, which jm cannot tell the meaning of (a
+      macro wrapping the declarator, an unknown word after the ``)``).
+
+    A use in a comment, a string, a macro body or a ``#if 0`` region is no
+    use. A use with an ``=`` or ``return`` before it is a call in an
+    initializer, and is not one either.
+
+    >>> h = "int f(int a);\nint f(int a) __attribute__((x));\n"
+    >>> [(u.kind, h[u.first : u.close]) for u in _uses(h, "f")]
+    [('declaration', 'int f(int a)'), ('declaration', 'int f(int a)')]
+    >>> [u.kind for u in _uses("void g(void)\n{\n    f(1);\n}\n", "f")]
+    []
+    >>> [u.kind for u in _uses("EXPORT(int f(int a));\n", "f")]
+    ['unknown']
+    """
+    mask = _file_scope_mask(text)
+    wrappers = {m.end() - 1 for m in _EXTERN_C_RE.finditer(mask)}
+    # Each open brace is pushed with whether it is a wrapper's, so the `}`
+    # that closes a wrapper is skipped as its `{` was. The depth is what is
+    # left once the wrappers are not counted: a `}` that closes `extern "C"`
+    # must not take the depth below the file scope it returns to.
+    stack: "list[bool]" = []
+    depth = 0
+    out: "list[_Use]" = []
+    uses = re.compile(r"\b" + re.escape(fn_name) + r"\s*\(")
+    events = [(m.start(), m.group(0)) for m in re.finditer(r"[{}]", mask)]
+    ev = 0
+    for m in uses.finditer(mask):
+        while ev < len(events) and events[ev][0] < m.start():
+            at, ch = events[ev]
+            if ch == "{":
+                stack.append(at in wrappers)
+                depth += 0 if stack[-1] else 1
+            elif stack:
+                depth -= 0 if stack.pop() else 1
+            ev += 1
+        if depth > 0 or mask[max(0, m.start() - 2) : m.start()].endswith(
+            ("->", ".")
+        ):
+            continue
+        before_at = max(mask.rfind(c, 0, m.start()) for c in ";{}") + 1
+        before = mask[before_at : m.start()]
+        first = before_at + len(before) - len(before.lstrip())
+        if "=" in before or re.match(r"\s*(?:return|else)\b", before):
+            continue
+        close = _after_parens(mask, m.end())
+        tail = close if close < 0 else _skip_attributes(mask, close)
+        nxt = mask[tail : tail + 1] if tail >= 0 else ""
+        if tail < 0 or nxt not in (";", "{"):
+            out.append(_Use("unknown", first, m.start(), close, max(close, 0)))
+        elif nxt == "{":
+            out.append(_Use("definition", first, m.start(), close, tail))
+        else:
+            out.append(_Use("declaration", first, m.start(), close, tail + 1))
+    return out
+
+
+def existing_decl(text: str, fn_name: str) -> "tuple[int, int] | None":
+    """The ``(start, end)`` of *text*'s first declaration of *fn_name*.
+
+    None when it has none. The one by-name lookup of a prototype in a sacred
+    header: the return-type read of :func:`declared_return`, the getter
+    check of `_property` and the replace-or-keep decision in
+    :func:`_inject_decls_into_core_h` (through :func:`_decl_edits`) all ask
+    :func:`_uses`. A prototype wrapped across lines is found (gh-137), and
+    one with attributes before its ``;`` (gh-3018). A definition, which ends
+    in ``{``, is never one.
 
     Examples
     --------
     >>> h = "int acc_set_alpha(acc_state_t *s,\\n    double v);\\n"
-    >>> existing_decl(h, "acc_set_alpha").search(h).group(0).split()[0]
-    'int'
+    >>> a, b = existing_decl(h, "acc_set_alpha")
+    >>> h[a:b].split()[0], h[a:b][-2:]
+    ('int', ');')
     >>> existing_decl("void f(void) { }", "f") is None
     True
     """
-    pat = re.compile(
-        r"^[ \t]*[A-Za-z_][^\n{]*\b"
-        + re.escape(fn_name)
-        + r"\s*\([^\n{]*\);[ \t]*$",
-        re.MULTILINE,
-    )
-    if pat.search(text):
-        return pat
-    pat_ml = re.compile(
-        r"^[ \t]*[A-Za-z_][^{;]*?\b"
-        + re.escape(fn_name)
-        + r"\s*\([^{;]*?\)\s*;",
-        re.MULTILINE,
-    )
-    return pat_ml if pat_ml.search(text) else None
+    for use in _uses(text, fn_name):
+        if use.kind == "declaration":
+            return use.first, use.end
+    return None
+
+
+def _decl_edits(
+    text: str, fn_name: str, want: str, where: str
+) -> "list[tuple[int, int, int, str]] | None":
+    r"""Every edit that makes *text* declare *fn_name* as *want*, or None.
+
+    gh-3018. None when *text* declares it nowhere, so the caller may add it
+    -- unless a use jm cannot read makes that unsafe (`Refusal`, below).
+    Otherwise a list, one entry per declaration the compiler may read (the
+    ones under ``#ifdef`` and ``#else`` are each one; ``#if 0`` is the
+    author's and is left alone), of ``(first, start, end, new)``: replace
+    ``text[start:end]`` with *new*, where the prototype begins at *first*
+    (``start`` or later, its first token and no earlier) and *end* is past
+    the ``)`` of its parameter list. A declaration that already reads as
+    *want* is not in the list, and nothing past its ``)`` is ever touched, so
+    an attribute before the ``;`` stays.
+
+    Only the prototype changes; what stands above it stays:
+
+    * the tokens before the name end with *want*'s (return type and
+      specifiers unchanged): only the name and the parameter list are
+      replaced, and the author's layout of the return type stays;
+    * otherwise the return type is changing, and what stands above the name
+      is replaced as the prototype -- but only if it is made of type words.
+      A word of anything else (a macro use, an export or attribute macro)
+      may be the author's or the prototype's, and jm cannot tell which.
+
+    Raises
+    ------
+    _report.Refusal
+        Naming *where* and each line, before anything is written, when:
+
+        * a declaration's return type must change beneath something that may
+          be the author's;
+        * the declarations that must change differ from each other, which
+          one manifest cannot explain (an author's ``#ifdef`` between two
+          prototypes that are not alike);
+        * the name is used at file scope in a way jm cannot read (`_uses`)
+          and no declaration shows it already declared.
+
+    >>> h = "A(x)\n/** d */\nfloat _Complex f(int a,\n int b) JM_COLD;\n"
+    >>> [(h[:s] + new + h[e:]) for _, s, e, new in
+    ...  _decl_edits(h, "f", "float _Complex f(double a);", "h")]
+    ['A(x)\n/** d */\nfloat _Complex f(double a) JM_COLD;\n']
+    """
+    from ._docsync import _code_mask
+
+    uses = _uses(text, fn_name)
+    decls = [u for u in uses if u.kind == "declaration"]
+
+    def lines(us: "list[_Use]") -> str:
+        return ", ".join(
+            f"{where}:{text.count(chr(10), 0, u.name) + 1}" for u in us
+        )
+
+    if not decls:
+        unknown = [u for u in uses if u.kind == "unknown"]
+        if unknown:
+            raise _report.Refusal(
+                f"{lines(unknown)}: {fn_name}() is used at file scope in a"
+                " way jm cannot read (not a declaration, a definition or a"
+                " call in a body), so it cannot show that the header does not"
+                f" declare it already, and will not add `{want}`. Nothing"
+                " was changed. Declare it yourself, or write the use as a"
+                " plain prototype."
+            )
+        return None
+    at = re.search(r"\b" + re.escape(fn_name) + r"\s*\(", want)
+    if at is None:
+        return None
+    w_close = _after_parens(want, at.end())
+    mask = _code_mask(text)
+    asked = _TOKEN_RE.findall(want[: at.start()])
+    edits = []
+    for u in decls:
+        spans = [m.span() for m in _TOKEN_RE.finditer(mask, u.first, u.name)]
+        have = [mask[a:b] for a, b in spans]
+        if asked and have[len(have) - len(asked) :] == asked:
+            first = spans[len(have) - len(asked)][0]
+            start, new = u.name, want[at.start() : w_close]
+        else:
+            foreign = [
+                t
+                for t in have
+                if t not in _TYPE_WORDS
+                and t not in asked
+                and not t.endswith("_t")
+                and t != "*"
+            ]
+            if foreign:
+                raise _report.Refusal(
+                    f"{lines([u])}: cannot tell where the prototype of"
+                    f" {fn_name}() starts: `{' '.join(have)}` stands above"
+                    " its name and may be the author's own (a macro use, an"
+                    " export or attribute macro) or part of it, and the"
+                    " manifest changes its return type. Nothing was changed."
+                    f" Write the prototype as `{want}` yourself, with the"
+                    " line kept or removed as you mean."
+                )
+            first = start = u.first
+            new = want[:w_close]
+        if _normalize_decl(mask[start : u.close]) == _normalize_decl(new):
+            continue
+        edits.append((first, start, u.close, new, u))
+    if len({_normalize_decl(mask[e[1] : e[2]]) for e in edits}) > 1:
+        raise _report.Refusal(
+            f"{lines([e[4] for e in edits])}: {fn_name}() is declared"
+            " differently where the preprocessor chooses between them, and"
+            f" the manifest has one prototype, `{want}`. jm cannot tell how"
+            " each is meant to change. Nothing was changed. Make them alike,"
+            " or leave one in `#if 0`."
+        )
+    return [e[:4] for e in edits]
 
 
 def declared_return(text: str, fn_name: str) -> "str | None":
@@ -726,18 +976,72 @@ def declared_return(text: str, fn_name: str) -> "str | None":
     'void'
 
     """
-    pat = existing_decl(text, fn_name)
-    if pat is None:
-        return None
-    m = pat.search(text)
-    name = re.search(r"\b" + re.escape(fn_name) + r"\s*\(", m.group(0))
     # Read back from the name through the whole header, not from where the
-    # lookup's match starts: that can be prose INSIDE the doc comment above
-    # a prototype ("Returns void when ..."), whose `*/` then closes a
-    # comment the match never opened.
-    head = text[: m.start() + name.start()]
-    prefix = _blank_comments(head)[_decl_start(head)[1] :]
-    return " ".join(prefix.split()) or None
+    # lookup starts: what stands above can be prose or a macro use. One
+    # answer only when every declaration the compiler may read says it:
+    # two that differ (under `#ifdef` and `#else`) are "can't tell".
+    types = set()
+    for use in _uses(text, fn_name):
+        if use.kind != "declaration":
+            continue
+        head = text[: use.name]
+        prefix = _blank_comments(head)[_decl_start(head)[1] :]
+        types.add(" ".join(prefix.split()))
+    return types.pop() or None if len(types) == 1 else None
+
+
+def reached_texts(path: Path) -> "list[str]":
+    """The text of every project header the header *path* reaches through
+    its includes, *path* itself not among them (gh-3001).
+
+    The compiler finds these when it reads ``_core.h``, so what they declare
+    or define is already there: :func:`_object.include_closure`, the one
+    include follower, started at *path*. A header outside the project's
+    ``-I`` directory reaches nothing.
+    """
+    from ._object import include_closure
+
+    inc = INC.inc_dir_containing(path)
+    if inc is None or not path.is_file():
+        return []
+    files = include_closure(inc.resolve(), path).files
+    first = path.resolve()
+    return [text for f, (_, text) in files.items() if f != first]
+
+
+def reached_names(path: Path) -> "frozenset[str]":
+    """The names the headers *path* reaches declare (gh-3001): a prototype,
+    a ``static inline`` function, a macro, with any signature -- all of them
+    mean the name is already declared, so a declaration of it written here
+    could only conflict.
+
+    >>> reached_names(Path("/no/native/inc/p/x_core.h"))
+    frozenset()
+    """
+    names: "set[str]" = set()
+    for text in reached_texts(path):
+        names |= CSYM.declared(text)
+    return frozenset(names)
+
+
+def _macro_defined(text: str, name: str) -> bool:
+    """Whether *text* ``#define``s *name*, object-like or function-like: a
+    declaration of it would be expanded, not declared.
+
+    >>> _macro_defined("#define f(x) (x)", "f")
+    True
+    >>> _macro_defined("/* #define f(x) (x) */ int f(int x);", "f")
+    False
+    """
+    from ._docsync import _code_mask
+
+    return bool(
+        re.search(
+            rf"^[ \t]*#[ \t]*define[ \t]+{re.escape(name)}\b",
+            _code_mask(text),
+            re.MULTILINE,
+        )
+    )
 
 
 def _inject_decls_into_core_h(
@@ -763,6 +1067,12 @@ def _inject_decls_into_core_h(
     is a rewrite inside a sacred file, and it is not distinguishable from a
     hand edit being discarded — `_apply._refresh_core_h_decls`, the caller,
     documents why replace-by-name is nevertheless the right policy.
+
+    gh-3001: a name that a header this one includes declares (a prototype,
+    a ``static inline`` function or a macro, any signature -- the headers
+    found by :func:`reached_texts`) is never inserted, and neither is one
+    this header ``#define``s as a macro: a second declaration could only
+    conflict, and the author's is the one the C was written against.
 
     skip_names — function names that should NOT be replaced even if a
     declaration with that name already exists.  When the header already
@@ -792,17 +1102,13 @@ def _inject_decls_into_core_h(
 
         decls = [family_declarations(d.strip() + "\n").strip() for d in decls]
     text = original = path.read_text(encoding="utf-8")
-    norm_text = _normalize_decl(text)
+    # gh-3001: a name a header this one includes already declares -- or a
+    # macro of its own -- is not declared again, whatever its signature.
+    reached = reached_names(path)
     to_insert: list[str] = []
     for d in decls:
         d = d.strip()
-        if not d or d in text:  # genuinely-new decls only; exact = idempotent
-            continue
-        # gh-169: a decl already present modulo decorative qualifiers
-        # (JM_RESTRICT / a dropped const on a mutable buffer) is the same
-        # declaration — leave the user's hand-tuned version untouched rather
-        # than replacing or duplicating it.
-        if _normalize_decl(d) in norm_text:
+        if not d:
             continue
         m = re.search(r"(\w+)\s*\(", d)
         if m:
@@ -838,40 +1144,49 @@ def _inject_decls_into_core_h(
             ):
                 continue
             # Replace an existing prototype of the same name (a builtin
-            # override or a refreshed signature).
-            use = existing_decl(text, fn_name)
-            if use is not None:
-                if skip_names and fn_name in skip_names:
+            # override or a refreshed signature) -- EVERY one the compiler
+            # may read, planned before anything is written (gh-3018) -- and
+            # add it only where the header shows it is missing. A decl
+            # already present modulo decorative qualifiers (JM_RESTRICT / a
+            # dropped const on a mutable buffer) is the same declaration
+            # (gh-169): the author's hand-tuned version is left untouched.
+            if skip_names and fn_name in skip_names:
+                if existing_decl(text, fn_name) is not None:
                     # Name is in skip_names — preserve the existing decl.
                     continue
-                # gh-632: say so. Reaching here means the header's prototype
-                # differs from the manifest's beyond the decorative
-                # qualifiers `_normalize_decl` already forgives, so this is a
-                # real rewrite of a declaration in a *sacred* file. jm cannot
-                # tell an intended manifest change from a hand edit it is
-                # about to discard — and the author wants to hear about it
-                # either way, because the definition in `_core.c` and every
-                # call site still use the old prototype. Silent, the next
-                # build fails somewhere else entirely.
-                _old = use.search(text)
-                _prev = _old.group(0).strip() if _old else ""
-                new_text, n = use.subn(d, text, count=1)
-                if n:
-                    if _prev:
-                        _report.warn(
-                            f"{path}: replacing the declaration of"
-                            f" {fn_name}() to match the manifest\n"
-                            f"    was: {_prev}\n"
-                            f"    now: {d}\n"
-                            "  The definition in _core.c and any call sites"
-                            " still use the old prototype. If the header was"
-                            " right, update the manifest instead — this"
-                            " refresh runs on every apply.",
-                            # Advisory: apply performs the replacement.
-                            gates=False,
-                        )
-                    text = _reconcile_decl_doc(new_text, d)
-                    continue
+            edits = _decl_edits(text, fn_name, d, str(path))
+            if edits is not None:
+                for first, start, end, new in reversed(edits):
+                    # gh-632: say so. Reaching here means the header's
+                    # prototype differs from the manifest's beyond the
+                    # decorative qualifiers `_normalize_decl` forgives, so
+                    # this is a real rewrite of a declaration in a *sacred*
+                    # file. jm cannot tell an intended manifest change from
+                    # a hand edit it is about to discard -- and the author
+                    # wants to hear about it either way, because the
+                    # definition in `_core.c` and every call site still use
+                    # the old prototype. Silent, the next build fails
+                    # somewhere else entirely.
+                    _report.warn(
+                        f"{path}: replacing the declaration of"
+                        f" {fn_name}() to match the manifest\n"
+                        "    was: "
+                        f"{text[first : max(end, text.find(';', end) + 1)].strip()}\n"
+                        f"    now: {d}\n"
+                        "  The definition in _core.c and any call sites"
+                        " still use the old prototype. If the header was"
+                        " right, update the manifest instead -- this"
+                        " refresh runs on every apply.",
+                        # Advisory: apply performs the replacement.
+                        gates=False,
+                    )
+                    text = _reconcile_decl_doc(
+                        text[:start] + new + text[end:],
+                        text[first:start] + new,
+                    )
+                continue
+            if fn_name in reached or _macro_defined(text, fn_name):
+                continue
         to_insert.append(d)
     if to_insert:
         if doc_members:
@@ -904,6 +1219,11 @@ def _inject_decls_into_core_h(
 #: It is how jm knows which line is its own, so it can take that line back
 #: when the entry goes ``test_only`` or is removed, and leave the author's.
 DEP_MARK = "jm:depends_on"
+#: The tag on an ``#include`` jm wrote for a param's ``header`` (gh-2962). It
+#: names the path, so `status` can tell the line jm wrote from the author's
+#: and list it once no param names it. Nothing removes a line so tagged: jm
+#: cannot prove no C still uses the header.
+HEADER_MARK = "jm:header"
 
 # One include line: its delimiters, the path, and whatever follows it.
 _INCLUDE_LINE_RE = re.compile(
@@ -914,6 +1234,9 @@ _INCLUDE_LINE_RE = re.compile(
 )
 # The tag, and the dependency it names.
 _DEP_TAG = rf"/\*[ \t]*{DEP_MARK}[ \t]+([\w.-]+)[ \t]*\*/"
+# The param-header tag (gh-2962), and the path it names.
+_HEADER_TAG = rf"/\*[ \t]*{HEADER_MARK}[ \t]+([^\s*]+)[ \t]*\*/"
+_HEADER_TAIL_RE = re.compile(rf"[ \t]*{_HEADER_TAG}[ \t]*")
 # What follows the path on a line exactly as jm writes it.
 _DEP_TAIL_RE = re.compile(rf"[ \t]*{_DEP_TAG}[ \t]*")
 
@@ -973,17 +1296,26 @@ def _core_h_includes(
         Each line is tagged with :data:`DEP_MARK`.
     extra : list, optional
         Method and init params' ``header`` paths (gh-432), written as the
-        author spelled them and untagged; skipped when the file is absent
-        or a dependency's line already includes it.
+        author spelled them and tagged with :data:`HEADER_MARK` (gh-2962);
+        skipped when the file is absent or a dependency's line already
+        includes it.
     """
     out: "list[tuple[str, str]]" = []
     for name in C.dep_names(C.shipped_deps(entries)):
         if INC.core_h(root, name).exists():
             inc = INC.core_include(name, root)
-            out.append((inc, f'#include "{inc}" /* {DEP_MARK} {name} */'))
+            # gh-2962: one line is both a dependency's header and a param's:
+            # while a param names it the param rule wins, so dropping the
+            # dependency keeps a line a param still needs.
+            mark = (
+                f"{HEADER_MARK} {inc}"
+                if inc in extra
+                else (f"{DEP_MARK} {name}")
+            )
+            out.append((inc, f'#include "{inc}" /* {mark} */'))
     for h in extra:
         if INC.resolve(root, h).exists() and h not in dict(out):
-            out.append((h, f'#include "{h}"'))
+            out.append((h, f'#include "{h}" /* {HEADER_MARK} {h} */'))
     return out
 
 
@@ -1031,11 +1363,83 @@ def _drop_dep_includes(
     return text, gone
 
 
+def _retag_includes(
+    text: str, entries: list, extra: "tuple | list", *, owner: "INC.Owner"
+) -> str:
+    """*text* with each include exactly as jm writes it re-tagged for who
+    needs it now (gh-2962).
+
+    A line tagged for a dependency while a param also names its header takes
+    :data:`HEADER_MARK`: the param rule wins, so the line outlives the
+    dependency. A line tagged for a header, once no param names it but a
+    shipped dependency's header is that path, takes :data:`DEP_MARK` back, so
+    gh-2954 works as it does when no param is involved. Only a line jm
+    provably wrote -- quoted, its tag alone after the path, the tag naming
+    that path -- is touched; an edited or untagged line never is.
+    """
+    ships = {
+        INC.core_include(n, owner): n
+        for n in C.dep_names(C.shipped_deps(entries))
+    }
+    for m, path, tail in reversed(_include_lines(text)):
+        quoted = (m.group("open"), m.group("close")) == ('"', '"')
+        if not quoted:
+            continue
+        new = ""
+        if (tag := _DEP_TAIL_RE.fullmatch(tail)) and path in extra:
+            if _names_its_header(m, tag.group(1), owner):
+                new = f" /* {HEADER_MARK} {path} */"
+        elif (tag := _HEADER_TAIL_RE.fullmatch(tail)) and path not in extra:
+            if tag.group(1) == path and path in ships:
+                new = f" /* {DEP_MARK} {ships[path]} */"
+        if new:
+            text = text[: m.start("tail")] + new + text[m.end("tail") :]
+    return text
+
+
+def unneeded_includes(
+    root: Path, cfg: dict, comp: str, only: "set[str] | None" = None
+) -> "list[tuple[int, str]]":
+    """``(line, path)`` for each include in *comp*'s ``_core.h`` that no
+    param, view or dependency names (gh-2962).
+
+    The one reader for `status` and for the note `jm remove` prints. With
+    *only* None these are the lines tagged :data:`HEADER_MARK` (the ones jm
+    wrote for a param); with a set, any include whose path is in it, tagged
+    or not -- an earlier jm wrote none. Includes are read as code, whatever
+    their spelling.
+    """
+    path = INC.core_h(root, comp, cfg)
+    if not path.is_file():
+        return []
+    named = set(C.param_headers(cfg, comp)) | set(
+        K.header_values(cfg.get(comp))
+    )
+    named |= {
+        INC.core_include(n, cfg)
+        for n in C.dep_names(C.shipped_deps(C.depends_on_raw(cfg, comp)))
+    }
+    text = path.read_text(encoding="utf-8")
+    return [
+        (text.count("\n", 0, m.start("hash")) + 1, inc)
+        for m, inc, tail in _include_lines(text)
+        if inc not in named
+        and (re.search(_HEADER_TAG, tail) if only is None else inc in only)
+    ]
+
+
 def unlinked_includes(
     root: Path, cfg: dict
-) -> "list[tuple[str, int, str, str]]":
-    """``(rel, line, dep, why)`` for each dependency include in a public
-    ``_core.h`` that jm will not take out and cannot vouch for (gh-2954).
+) -> "list[tuple[str, int, str, str, str]]":
+    """``(rel, line, dep, why, header)`` for each include in a public
+    ``_core.h`` that jm will not take out and cannot vouch for (gh-2954,
+    gh-2962).
+
+    A param header's include (tagged :data:`HEADER_MARK`) that no param, view
+    or dependency names any more has *header* set and *dep* empty
+    (:func:`unneeded_includes`). jm never removes it -- it cannot prove
+    nothing in the C uses the header -- so it is the author's to delete once
+    nothing does. A dependency's row has *header* empty.
 
     An untagged include of a ``test_only`` dependency's header (what a jm
     before gh-2954 wrote and what an author writes look the same), a tagged
@@ -1059,9 +1463,18 @@ def unlinked_includes(
             if _dep_stem(n) not in shipped
         }
         extra = C.param_headers(cfg, comp)
+        rel = path.relative_to(root).as_posix()
+        for line, inc in unneeded_includes(root, cfg, comp):
+            why = (
+                f"no param, view or dependency names '{inc}' now; delete "
+                "it once nothing in your C uses the header"
+            )
+            found.append((rel, line, "", why, inc))
         text = path.read_text(encoding="utf-8")
         for m, inc, tail in _include_lines(text):
             if inc in extra:
+                continue
+            if re.search(_HEADER_TAG, tail):
                 continue
             tag = re.search(_DEP_TAG, tail)
             if tag:
@@ -1080,8 +1493,134 @@ def unlinked_includes(
                 else f"tagged '{dep}', but not the include jm writes for it"
             )
             line = text.count("\n", 0, m.start()) + 1
-            found.append((path.relative_to(root).as_posix(), line, dep, why))
+            found.append((rel, line, dep, why, ""))
     return found
+
+
+#: C words that name no type a header could provide: what is left of a
+#: param's ``type`` once these are gone is the names it needs declared.
+_NON_TYPE_WORDS = frozenset(
+    "const volatile restrict struct union enum unsigned signed long short "
+    "int char float double void _Bool _Complex size_t ssize_t ptrdiff_t "
+    "bool int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t "
+    "intptr_t uintptr_t".split()
+)
+
+#: The standard headers, which declare none of a project's own types: an
+#: include of one leaves no doubt about where a name came from.
+_STD_HEADERS = frozenset(
+    "assert complex ctype errno float inttypes limits math signal stdarg "
+    "stdbool stddef stdint stdio stdlib string time".split()
+)
+
+
+def _cycle_through(root: Path, core_h: Path, inc: str) -> "list[Path] | None":
+    """The include chain from the header *inc* back to *core_h*, ``inc``
+    first and *core_h* last, or ``None`` when *inc* does not reach it."""
+    from ._object import include_closure
+
+    top = INC.resolve(root, inc)
+    files = include_closure(INC.inc_dir(root).resolve(), top).files
+    here: "Path | None" = core_h.resolve()
+    if here not in files:
+        return None
+    chain = []
+    while here is not None:
+        chain.append(here)
+        here = files[here][0]
+    return chain[::-1]
+
+
+def _cycle_verdict(root: Path, core_h: Path, ctypes: "list[str]") -> str:
+    """What to do about writing an include into *core_h* that includes it
+    back (gh-3001): ``"have"`` when the core already gets the types the
+    include is there for, ``"missing"`` when it provably does not,
+    ``"unknown"`` when jm cannot tell.
+
+    Every name the *ctypes* spell is looked for in what the core declares
+    and in the headers it includes. Only when nothing the core reads is out
+    of jm's sight is a name not found "missing": an include no project file
+    answers, and that is not a standard header, may declare it.
+    """
+    from ._docsync import _code_mask
+    from ._object import include_closure
+
+    mask = _code_mask(core_h.read_text(encoding="utf-8"))
+    for t in reached_texts(core_h):
+        mask += "\n" + _code_mask(t)
+    declared = CSYM.declared(mask)
+    need: "set[str]" = set()
+    tags: "set[str]" = set()
+    for ctype in ctypes:
+        tags |= set(re.findall(r"\b(?:struct|union|enum)\s+(\w+)", ctype))
+    for ctype in ctypes:
+        need |= (
+            set(re.findall(r"[A-Za-z_]\w*", ctype)) - _NON_TYPE_WORDS - tags
+        )
+    if not need and not tags:
+        return "unknown"
+    tagged = {
+        t for t in tags if re.search(rf"\b(?:struct|union|enum)\s+{t}\b", mask)
+    }
+    if need <= declared and tags <= tagged:
+        return "have"
+    closure = include_closure(INC.inc_dir(root).resolve(), core_h)
+    unseen = {
+        i
+        for i in closure.opaque
+        if not (i.endswith(".h") and i[:-2] in _STD_HEADERS)
+    }
+    return "unknown" if unseen else "missing"
+
+
+def _guard_cycle(
+    root: Path, core_h: Path, inc: str, ctypes: "list[str]"
+) -> bool:
+    """Whether to write the include of *inc* into *core_h*, which it would
+    include back (gh-3001).
+
+    A header that includes ``_core.h``, directly or through others, is read
+    before the types ``_core.h`` declares, or leaves ``_core.h`` without the
+    ones it includes it for: one of the two breaks, by the order a
+    translation unit meets them. So jm writes no such line.
+
+    - ``_core.h`` already has the types: nothing is written, nothing said.
+    - It provably lacks one: a :class:`_report.Refusal` before anything is
+      written, naming the cycle and how to cut it.
+    - jm cannot tell (a name only an include it cannot read could declare):
+      nothing is written and the same text is a warning.
+    """
+    chain = _cycle_through(root, core_h, inc)
+    if chain is None:
+        return True
+    verdict = _cycle_verdict(root, core_h, ctypes)
+    if verdict == "have":
+        return False
+    base = root.resolve()
+    cycle = " -> ".join(
+        [p.relative_to(base).as_posix() for p in chain]
+        + [chain[0].relative_to(base).as_posix()]
+    )
+    rel = core_h.resolve().relative_to(base).as_posix()
+    named = ", ".join(f"`{t}`" for t in ctypes) or "its types"
+    cut = (
+        f"Break the cycle: forward-declare the type in {rel}"
+        " (`typedef struct <tag> <name>;`), or take the include of"
+        f" {rel} out of the chain."
+    )
+    if verdict == "missing":
+        raise _report.Refusal(
+            f'{rel} needs #include "{inc}" for {named}, but that header'
+            f" includes {rel} back ({cycle}), so one of them is read before"
+            f" the other's types. jm does not write the include. {cut}"
+        )
+    _report.warn(
+        f'{rel} may need #include "{inc}" for {named}, but that header'
+        f" includes {rel} back ({cycle}). jm cannot tell whether {rel}"
+        f" already has the types, and does not write the include. {cut}",
+        gates=False,
+    )
+    return False
 
 
 def _inject_includes_into_core_h(
@@ -1104,8 +1643,11 @@ def _inject_includes_into_core_h(
     A missing include is placed after the last existing ``#include`` at the
     top of the header; one already present, tagged or not, is left as it is.
     gh-2954: an include jm tagged for a dependency that no longer ships is
-    removed (:func:`_drop_dep_includes`). The sacred struct and inline
-    ``step()`` body are never touched. Returns True if changed.
+    removed (:func:`_drop_dep_includes`). gh-3001: *extra* may map each
+    header to the types its params spell (`_config.param_header_types`), and
+    a header that includes this one back is not written
+    (:func:`_guard_cycle`). The sacred struct and inline ``step()`` body are
+    never touched. Returns True if changed.
     """
     if not path.exists():
         return False
@@ -1113,10 +1655,13 @@ def _inject_includes_into_core_h(
     text, gone = _drop_dep_includes(original, entries, extra, owner=root)
     for inc in gone:
         print(f"  note: removed jm's #include of '{inc}' from {path}")
+    text = _retag_includes(text, entries, extra, owner=root)
+    ctypes = extra if isinstance(extra, dict) else {}
     missing = [
         line
         for inc, line in _core_h_includes(root, entries, extra)
         if f'#include "{inc}"' not in text
+        and (inc not in ctypes or _guard_cycle(root, path, inc, ctypes[inc]))
     ]
     if missing:
         block = "\n".join(missing)
@@ -1670,11 +2215,11 @@ def run(
     # reason it passes `destroy`: the binding rendered here is the replay's
     # final one for an object with no other members.
     extra_methods: "list[dict] | None" = None,
-    # gh-1882: the manifest's own `reset_impl` / `reset_impl_file`, as
-    # written. Only the replay passes them, so every later render of its
-    # scratch tree reads that reset() is the author's; *reset_impl_body*
-    # is what this render reads.
-    reset_impl_decl: "dict[str, str] | None" = None,
+    # gh-1882, gh-2959: the manifest's own `reset_impl` / `create_impl`
+    # keys (and their `_file`), as written, so every later render reads whose
+    # body each is. The replay passes them, and `jm object --impl create::`
+    # / `reset::` passes the body it lifted (gh-2991).
+    impl_decl: "dict[str, str] | None" = None,
 ) -> None:
     C.require_name(component, "component")
     # gh-910: every OTHER name this object declares, checked here because the
@@ -1781,6 +2326,10 @@ def run(
     )
     ctx.update(sample_ctx)
 
+    # gh-2959: whose create() body it is, as the manifest says.
+    _authors_create = bool(
+        Ctx.declared_create_impl({component: impl_decl or {}}, component)
+    )
     ctx.update(
         Ctx.make_state_ctx(
             ctx["component"],
@@ -1803,6 +2352,7 @@ def run(
             str_hints=state_str_hints,
             # gh-1882: the argument too, for the same reason.
             reset_impl=reset_impl_body is not None,
+            create_impl=_authors_create,  # gh-2959
         )
     )
     ctx.update(Ctx.make_perf_ctx(perf))
@@ -1950,6 +2500,9 @@ def run(
             no_reset=no_reset,
         ),
         csym=ctx["csym"],
+        readback_vars=[] if _authors_create else vars_ or [],
+        ctor_names=ctx["ctor_names"],
+        array_args=array_args,
     )
 
     if create_impl_body is not None:
@@ -1977,7 +2530,10 @@ def run(
     # the loaded manifest at render time (it's persisted at the end of run()).
     # gh-280: flatten the depends_on closure so the consuming target links every
     # core it transitively pulls in (a CMake OBJECT lib won't propagate them).
-    block_libs = list(extra_link_libs) + C.transitive_dep_cores(
+    # gh-2955: *extra_link_libs* is the raw list; a `test_only` row is
+    # not shipped.
+    shipped_libs = C.dep_names(C.shipped_deps(extra_link_libs))
+    block_libs = shipped_libs + C.transitive_dep_cores(
         cfg, depends_on, link_only=True
     )
     extra_link_libs_block = (
@@ -1989,9 +2545,10 @@ def run(
     # .so must not have. They shared the .so's block, which `dep_link_libs`
     # filters test_only out of, so a standalone object's test-only sibling
     # reached neither. Its own edges are walked as the .so walks a link=true
-    # one.
+    # one. gh-2955: and the `test_only` extra libraries, which the core's
+    # PUBLIC line does not carry to them.
     test_libs = list(block_libs)
-    for core in C.transitive_dep_cores(
+    for core in C.test_only_libs(extra_link_libs) + C.transitive_dep_cores(
         cfg,
         [
             {"name": n, "link": True}
@@ -2069,9 +2626,9 @@ def run(
     # library KIND. A header-only core is an INTERFACE library and
     # `PUBLIC` is not merely wrong there -- CMake refuses the target.
     ctx["extra_link_on_core"] = R.core_link_c(
-        comp, list(extra_link_libs or []), header_only, include=False
+        comp, shipped_libs, header_only, include=False
     ) + combined_link_c(
-        list(extra_link_libs or []),
+        shipped_libs,
         header_only,
         # gh-1613: the REAL tree's object libraries. `apply` renders into a
         # temp replay tree that has no hand-written c_deps directory in it;
@@ -2369,7 +2926,7 @@ def run(
     C.set_extra_methods(cfg, comp, extra_methods or [])
     # gh-1882: and the declared reset body, which every later render reads
     # through `Ctx.manifest_reset_is_authors`.
-    cfg[comp].update(reset_impl_decl or {})
+    cfg[comp].update(impl_decl or {})
     C.save(root, cfg)
     print(f"  update  {cfg_path}")
 

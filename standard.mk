@@ -111,6 +111,21 @@ _std_vendor_src = case "x$$f" in \
         *)                   u="$(VENDOR_BASE_URL)$$f" ;; \
     esac
 
+# The executable bit of vendored file $f, derived from its CONTENT: set when
+# the file starts with `#!`, clear otherwise. The fetch is an HTTP GET from
+# Pages, which carries no file modes, so content is the one thing both ends
+# hold. Sets `want` (what the content says) and `have` (what the repo holds),
+# each `x` or `-`. `have` is read from the git index when the file is
+# tracked, because a Windows checkout may run with core.fileMode=false and
+# the filesystem then says nothing true about the mode; an untracked file
+# falls back to the filesystem.
+_std_mode = want=-; \
+    if [ "$$(head -c2 "$$f")" = '\#!' ]; then want=x; fi; \
+    have=-; \
+    if git ls-files --error-unmatch -- "$$f" >/dev/null 2>&1; then \
+        case "$$(git ls-files -s -- "$$f")" in 100755*) have=x ;; esac; \
+    elif [ -x "$$f" ]; then have=x; fi
+
 # ── Tooling ──────────────────────────────────────────────────────────────────
 # The ONLY place a tool binary is named. Versions live in pyproject.toml's dev
 # group and are pinned by uv.lock; humans, hooks and CI all reach the tools
@@ -245,6 +260,7 @@ endif
 # ── Universal targets ────────────────────────────────────────────────────────
 
 STD_TARGETS += all help setup clean test test-fast lint format install-deps
+STD_TARGETS += pre-commit-hook-impl
 
 .DEFAULT_GOAL := all
 
@@ -314,12 +330,7 @@ test-fast: ## Run tests, stopping at the first failure
 # `lint` is the gate — CI runs exactly this and nothing else. The three
 # consistency gates come first because they are near-free and catch the class
 # of rot that review demonstrably does not.
-lint: standard-check help-check ghost-check hook-dispatch-check hook-stage-check tracked-paths-check workflow-timeout-check workflow-dispatch-check gates-check gates-home-check ## Run the full lint gate (CI runs this)
-	@hook=$$(git rev-parse --git-path hooks/pre-commit 2>/dev/null); \
-	 if [ -n "$$hook" ] && [ ! -f "$$hook" ]; then \
-	     $(PRE_COMMIT) install >/dev/null 2>&1 \
-	         || echo "note: git hook not installed (continuing with lint)"; \
-	 fi
+lint: standard-check help-check ghost-check hook-dispatch-check hook-stage-check tracked-paths-check workflow-timeout-check workflow-dispatch-check gates-check gates-home-check .std-lint-hook ## Run the full lint gate (CI runs this)
 	$(PRE_COMMIT) run --all-files
 
 # The fixer. Runs the tools sequentially via recursive make rather than as
@@ -355,9 +366,556 @@ install-deps: ## Install system build dependencies (bootstrap.toml)
 
 # Project dependencies plus the git hook. There is deliberately no second
 # deps-ish target: `install` was a strict subset of this and has been folded in.
+#
+# The hooks are written here, not by `pre-commit install`. Git worktrees
+# share one hooks directory, and `pre-commit install` bakes an absolute
+# interpreter path (INSTALL_PYTHON) into each hook: `make setup` in any
+# worktree repointed every checkout's commits at that worktree's venv, and
+# removing the worktree left them pointing at nothing (doppler-dsp/doppler
+# #3360). These hooks name no interpreter. Each runs from the checkout the
+# commit (or push) is made in and asks that checkout's own Makefile how
+# pre-commit runs (pre-commit-hook-impl, below), so its bytes are the same
+# from every worktree and installing it again changes nothing for anyone else.
+#
+# One text serves every hook type: it reads its type from its own file name.
+# The types are the config's own `default_install_hook_types`, read through
+# pre-commit's loader in the interpreter it runs in (PRE_COMMIT_PYTHON, or
+# the PATH tool's own, below), so a repo whose pre-push is its gate keeps
+# it, and the list exists once.
+#
+# A checkout on a branch whose standard.mk predates pre-commit-hook-impl has
+# no such target (`make -q` exits 2): the hook runs that checkout's own
+# .venv/bin/pre-commit instead, and with neither it fails, naming the cause
+# and the fix. It never lets a commit through unchecked. `make -q` also
+# exits 2 for any other make error (a Makefile that does not parse), and
+# then the venv fallback runs too: still checked, by the same pre-commit.
+#
+# A checkout whose standard.mk predates #257 still runs `pre-commit install`,
+# which renames this hook to `<type>.legacy` and installs its own.
+# pre-commit then runs the `.legacy` file first, and refuses to start
+# inside it, so every commit failed (#269). Run that way, this hook exits
+# 0: the hook that displaced it runs the checks next. It takes BOTH the
+# `.legacy` name and pre-commit's PRE_COMMIT_RUNNING_LEGACY, so the
+# variable alone, inherited from anywhere, can never skip a check. The
+# `<type>` beside it must hold the generated header, judged by the
+# installer's own rule (_STD_GENERATED_SH_TEXT, one text for both), so an
+# author's wrapper that execs the `.legacy` file itself, or only mentions
+# the header in a comment, is not taken for pre-commit.
+#
+# LIMIT: while pre-commit's own hook is the `<type>` hook, this text only
+# steps aside. The checks that run are pre-commit's, through the
+# interpreter path it baked in, and nothing here can repair that: only a
+# `make setup` does. (Running setup from a hook would be a hook rewriting
+# itself in the middle of a commit.)
+#
+# The hook drops what an inherited MAKEFLAGS and its kin could use to skip a
+# check -- `-i`, `-n`, `-t`, `-q`, `-W`, `-o`, GNUMAKEFLAGS, MAKEFILES -- and
+# keeps the command-line variables (`make PRE_COMMIT=... lint` reaches the
+# checks it commits through). `setup` and `lint` run the installer in their own
+# recipe, not a sub-make, so `make -f other.mk setup`, a `setup: VAR = x`
+# target-specific variable and command-line variables reach it as they do any
+# recipe.
+#
+# `setup` undoes the displacement, and deletes no hook and no backup. A
+# generated hook (one whose first lines hold the header this setup or
+# pre-commit writes, or an empty file, what a failed write leaves) may still
+# hold someone's edits: no header shows it does not. So a generated
+# `<type>.legacy`, of any type and whether or not `<type>` exists, is moved
+# to `<type>.legacy.replaced.*` (or dropped when an identical copy is
+# already kept there, so switching between setup versions piles nothing up),
+# and a generated `<type>` that is not already this text is copied to
+# `<type>.replaced.*` (an empty one holds nothing to keep). Git and
+# pre-commit run neither name. A hook anyone else wrote is copied to
+# `<type>.legacy`, where pre-commit runs it first, and that name is NEVER
+# overwritten: the copy is made by a link that fails if the name exists, so
+# even a second setup that does not take the lock cannot replace an
+# author's only saved hook. Setup refuses when a different hook has that
+# name. A link is judged by the file it points at, and kept as a link:
+# nothing is written through it. An executable author's hook with no `#!`
+# line runs under git (it falls back to sh) but not under pre-commit, which
+# execs it, so kept as `.legacy` it would block every commit: it is kept as
+# `<type>.replaced.*` instead, never run, and the message says so. (Any other
+# hook git cannot run was already failing before setup.)
+#
+# One lock per hooks directory is held for the checks AND the install: two
+# setups, in two worktrees or from two terminals, take turns. It is a set of
+# numbered files, `.std-setup.lock.<n>`, each a record (the holder's pid and
+# start time) linked into place, and a link never replaces a file, so of any
+# number of setups that want the next number exactly one gets it and nobody
+# sees a half-written record. The highest number holds the lock. A setup
+# that was killed leaves a record whose process is gone (or whose pid was
+# recycled: the start time differs); the next setup takes the number above
+# it, so there is no moment at which it could remove a live holder's lock,
+# and a live holder's lock makes the next setup wait, then fail naming it.
+# After linking, a setup looks again: if a higher number has appeared since
+# its scan, its own is not the top, so it gives it up and retries.
+# A setup removes only its own lock record (and only while the file still
+# holds its own record: existence is not ownership) and its own scratch
+# directory, plus two kinds of leftovers judged by pid liveness: the lock
+# records of dead setups below its own number, and the scratch directories
+# (`.std-setup.<pid>`) of setups whose pid is not running. Nothing else,
+# and never a hook or a backup. LIMIT: an older installer does not take the lock;
+# the never-overwritten `.legacy` is what still protects an author's hook
+# from it, and a hook rewritten by two such installers at once is theirs.
+#
+# Every refusal comes before the first change. Each hook is written whole
+# in a private scratch directory beside the hooks, the old one is copied, and
+# one rename replaces it, so a step that fails (a full disk) leaves the old
+# hook working: never an empty hook that checks nothing, nor a moment with
+# none. A hooks path git cannot run (core.hooksPath set to /dev/null or a
+# file, a directory that cannot be made, a mount that forbids execution) is
+# refused before anything is touched.
+#
+# Git's hook arguments (pre-push's remote name and URL, which may hold a
+# space or a `$`) reach hook-impl exactly. The hook passes them, its
+# directory and its type through the ENVIRONMENT, each argument
+# single-quoted (a `'` as '\'') so the recipe's /bin/sh can `eval` them
+# back into "$$@" -- bash's printf %q may write $'...', which dash cannot
+# read -- and make never expands or splits the values. stdin (pre-push's
+# ref lines) is inherited through the exec.
+define _STD_GIT_HOOK_TEXT
+#!/usr/bin/env bash
+# Installed by `make setup` (standard.mk) for every hook type the config
+# declares. Every worktree shares this file, so it names no interpreter:
+# it runs the pre-commit of the checkout the commit is made in.
+here="$$(cd "$$(dirname "$$0")" && pwd)"
+type="$$(basename "$$0")"
+case "$$type" in
+*.legacy)
+    # Displaced by an older `make setup`: the hook that replaced this one
+    # runs it first, then runs the checks itself.
+    if [ -n "$$PRE_COMMIT_RUNNING_LEGACY" ]; then
+        $(_STD_GENERATED_SH_TEXT)
+        generated "$$here/$${type%.legacy}" && exit 0
+    fi
+    echo "$$type: a displaced copy of the git hook; run \`make setup\`" >&2
+    exit 1
+    ;;
+esac
+top="$$(git rev-parse --show-toplevel)" || exit 1
+cd "$$top" || exit 1
+unset MFLAGS GNUMAKEFLAGS MAKEOVERRIDES MAKEFILES
+case " $$MAKEFLAGS" in
+*" -- "*) MAKEFLAGS=" -- $${MAKEFLAGS#*-- }" ;;
+*) unset MAKEFLAGS ;;
+esac
+make -s --no-print-directory -q pre-commit-hook-impl >/dev/null 2>&1
+if [ $$? -ne 2 ]; then
+    args=
+    for a in "$$@"; do
+        args="$$args '$$(printf '%s' "$$a" | sed "s/'/'\\\\''/g")'"
+    done
+    STD_HOOK_DIR="$$here" STD_HOOK_TYPE="$$type" STD_HOOK_ARGS="$$args" \
+        exec make -s --no-print-directory pre-commit-hook-impl
+fi
+if [ -x "$$top/.venv/bin/pre-commit" ]; then
+    exec "$$top/.venv/bin/pre-commit" hook-impl \
+        --config=.pre-commit-config.yaml --hook-type="$$type" \
+        --hook-dir "$$here" -- "$$@"
+fi
+echo "$$type: no pre-commit-hook-impl target and no .venv/bin/pre-commit in $$top; run \`make setup\` there" >&2
+exit 1
+endef
+
+# The interpreter PRE_COMMIT runs in, for reading the config through
+# pre-commit's own loader. A repo whose PRE_COMMIT is not DEV_RUN-based sets
+# both.
+#
+# When it cannot import pre_commit, the interpreter is the one the
+# pre-commit on PATH runs in (#262). A repo with no Python project is the
+# plain case: DEV_RUN's `python` is a bare interpreter, while its
+# `pre-commit` resolves off PATH to a uv or pipx tool, which is a venv. That
+# fallback is taken only when PRE_COMMIT is that PATH tool (`pre-commit`, or
+# `$(DEV_RUN) pre-commit` as the default spells it): any other PRE_COMMIT
+# (`uvx pre-commit`, a pinned path) is a different pre-commit from the one
+# on PATH, and reading the config through the wrong one can fail its
+# `minimum_pre_commit_version`, so setup fails, naming PRE_COMMIT_PYTHON.
+#
+# The interpreter is read off the entry script the installer wrote: a
+# shebang (`#!/abs/python`, `#!/usr/bin/env python3`), split into words as
+# the kernel and env split it. When the path is too long for a shebang or
+# holds a space, the script starts `#!/bin/sh` and its second line is
+# `'''exec' <python> "$0" "$@"`, with <python> single-quoted (uv),
+# double-quoted (pip) or bare (pip at a long path; distlib's ScriptMaker
+# given a raw path, even one with a space). <python> is what is left once
+# the fixed ` "$0" "$@"` and any one pair of quotes are taken off, so it is
+# one word, never split, and a space in it never cuts it. The
+# interpreter must import pre_commit before it is handed the loader, so a
+# shim (`#!/usr/bin/env bash`) or another Python fails, naming the fix,
+# rather than running Python as shell. The fallback says it was taken, and
+# why, on one line. The loader that reads the config is pre-commit's own;
+# nothing here parses YAML.
+PRE_COMMIT_PYTHON ?= $(DEV_RUN) python
+_STD_HOOK_LOADER = from pre_commit.clientlib import load_config; \
+    print(" ".join(load_config(".pre-commit-config.yaml").get( \
+    "default_install_hook_types") or ["pre-commit"]))
+_std_same = $(and $(findstring $(strip $1),$(strip $2)),$(findstring \
+    $(strip $2),$(strip $1)))
+_STD_PC_ON_PATH = $(or $(call _std_same,$(PRE_COMMIT),pre-commit),$(call \
+    _std_same,$(PRE_COMMIT),$(DEV_RUN) pre-commit))
+define _STD_HOOK_TYPES_SH_TEXT
+if err=$$($(PRE_COMMIT_PYTHON) -c 'import pre_commit' 2>&1); then
+    $(PRE_COMMIT_PYTHON) -c '$(_STD_HOOK_LOADER)'
+    exit
+fi
+why=$$(printf '%s\n' "$$err" | tail -n 1)
+fail() {
+    echo "setup: $(PRE_COMMIT_PYTHON) cannot import pre_commit ($$why), $$*; set PRE_COMMIT_PYTHON to a Python that does" >&2
+    exit 1
+}
+[ -n "$(_STD_PC_ON_PATH)" ] || fail "and PRE_COMMIT ($(PRE_COMMIT)) is not the pre-commit on PATH, the one whose interpreter setup can read"
+pc=$$(command -v pre-commit) || fail "and no pre-commit is on PATH"
+{ IFS= read -r l1; IFS= read -r l2; } < "$$pc" || :
+case "$$l2" in
+"'''exec' "*)
+    py=$${l2#"'''exec' "}
+    py=$${py%' "$$0" "$$@"'}
+    case "$$py" in
+    "'"*"'") py=$${py#"'"}; py=$${py%"'"} ;;
+    '"'*'"') py=$${py#'"'}; py=$${py%'"'} ;;
+    esac
+    set -- "$$py" ;;
+*)
+    case "$$l1" in
+    "#!"*) set -- $${l1#"#!"} ;;
+    *) fail "and $$pc names no interpreter" ;;
+    esac ;;
+esac
+"$$@" -c 'import pre_commit' >/dev/null 2>&1 || fail "and neither can $$* (the interpreter of $$pc)"
+echo "setup: $(PRE_COMMIT_PYTHON) cannot import pre_commit ($$why); reading the hook types with $$* (the interpreter of $$pc)" >&2
+exec "$$@" -c '$(_STD_HOOK_LOADER)'
+endef
+_STD_HOOK_TYPES = sh -c "$$_STD_HOOK_TYPES_SH"
+
+# The header rule, ONE text for both readers: the installer (is this file a
+# generated hook, to be moved aside rather than treated as an author's?) and
+# the hook's own `.legacy` exit (is the hook beside me pre-commit's, or ours?).
+# A generated hook is a file, readable, that is empty (what a failed write
+# leaves) or holds one of three header lines among its first three, whole
+# (CR dropped, so a CRLF copy counts): pre-commit's `#` comment, pre-commit
+# 1.x's docstring, or this setup's own first comment line. A mention of one
+# inside another comment is not a header.
+define _STD_GENERATED_SH_TEXT
+generated() {
+    [ -f "$$1" ] && [ -r "$$1" ] || return 1
+    [ -s "$$1" ] || return 0
+    awk '
+        NR > 3 { exit }
+        { sub(/\r$$/, "") }
+        $$0 == "# File generated by pre-commit: https://pre-commit.com" ||
+        $$0 == "\"\"\"File generated by pre-commit: https://pre-commit.com\"\"\"" ||
+        index($$0, "# Installed by `make setup` (standard.mk)") == 1 { f = 1 }
+        END { exit !f }' < "$$1"
+}
+endef
+
+# Installs _STD_GIT_HOOK for each type in $$types. POSIX sh; see "`setup`
+# undoes the displacement" above for the rules. A relative hooks path
+# (core.hooksPath) gets a `./`, so one starting with `-` is no option, and awk
+# reads stdin, so one holding `=` is no assignment. `cp -RpP` copies a link
+# as a link (BSD cp reads -P only beside -R). The write runs in a subshell,
+# so a signal that ends it (SIGXFSZ) still reaches the message.
+define _STD_INSTALL_HOOKS_SH_TEXT
+fail() { echo "setup: $$*" >&2; exit 1; }
+present() { [ -e "$$1" ] || [ -L "$$1" ]; }
+$(_STD_GENERATED_SH_TEXT)
+same() {
+    if [ -L "$$1" ] || [ -L "$$2" ]; then
+        [ -L "$$1" ] && [ -L "$$2" ] &&
+            [ "$$(readlink "$$1")" = "$$(readlink "$$2")" ]
+    else
+        cmp -s "$$1" "$$2"
+    fi
+}
+current() {
+    [ -f "$$1" ] && [ ! -L "$$1" ] && [ -x "$$1" ] &&
+        [ "$$(cat "$$1" 2>/dev/null)" = "$$_STD_GIT_HOOK" ]
+}
+hook_path() {
+    h=$$(git rev-parse --git-path "hooks/$$1") || exit 1
+    case $$h in
+    /* | [A-Za-z]:*) ;;
+    *) h=./$$h ;;
+    esac
+}
+# An executable text file with no `#!` line: git runs it through sh, an
+# exec (pre-commit's runner) fails on it. A binary (a NUL byte in its first
+# 512) is never judged.
+shebangless() {
+    [ -f "$$1" ] && [ -x "$$1" ] || return 1
+    [ "$$(od -An -tx1 -N2 "$$1" | tr -d ' \n')" = 2321 ] && return 1
+    ! od -An -tx1 -v -N512 "$$1" | tr -s ' ' '\n' | grep -qx 00
+}
+# put SRC DST: DST becomes a copy of SRC by a link, which fails when DST
+# exists, so a name is never overwritten (a link is made as a link).
+put() {
+    if [ -L "$$1" ]; then ln -s "$$(readlink "$$1")" "$$2"; else ln "$$1" "$$2"; fi
+}
+# aside NAME: the first NAME.replaced.N that is free.
+aside() {
+    n=1
+    while present "$$1.replaced.$$n"; do n=$$((n + 1)); done
+    aside=$$1.replaced.$$n
+}
+# have_copy FILE NAME: is FILE already kept, byte for byte, as a NAME.replaced.*?
+have_copy() {
+    for r in "$$2".replaced.*; do
+        present "$$r" || continue
+        same "$$1" "$$r" && return 0
+    done
+    return 1
+}
+# alive PID: is that process running?
+alive() { kill -0 "$$1" 2>/dev/null || ps -p "$$1" >/dev/null 2>&1; }
+# started PID: when it started, so a recycled pid is not taken for the holder.
+started() {
+    if [ -r "/proc/$$1/stat" ]; then
+        sed 's/^.*) //' "/proc/$$1/stat" 2>/dev/null | cut -d' ' -f20
+    else
+        ps -o lstart= -p "$$1" 2>/dev/null
+    fi
+}
+# live "PID START": a holder that is running, and the same process.
+live() {
+    lp=$${1%% *}
+    case $$1 in *' '*) ls=$${1#* } ;; *) ls= ;; esac
+    [ -n "$$lp" ] && alive "$$lp" || return 1
+    [ -z "$$ls" ] || [ "$$(started "$$lp")" = "$$ls" ]
+}
+# The only two removals in this installer, and neither touches a hook or a
+# backup: a scratch directory (everything in it is a copy or a temporary this
+# setup made, or that a killed setup made; nothing in it is the only copy of
+# anything) and the lock, below.
+clear_scratch() {
+    rm -f "$$1"/* 2>/dev/null
+    rmdir "$$1" 2>/dev/null
+}
+# Never remove a lock you do not own: it goes only while the file still holds
+# THIS run's record. Existence is not ownership.
+drop_lock() {
+    if [ "$$(cat "$$lock" 2>/dev/null)" = "$$rec" ]; then
+        rm -f "$$lock"
+    fi
+}
+release() {
+    [ -z "$$lockheld" ] || drop_lock
+    [ -z "$$tmpd" ] || clear_scratch "$$tmpd"
+    return 0
+}
+owns() { [ "$$(cat "$$lock" 2>/dev/null)" = "$$rec" ]; }
+tmpd=
+lockheld=
+lock=
+trap release EXIT
+trap 'exit 1' HUP INT TERM
+
+hook_path any
+dir=$${h%/*}
+mkdir -p "$$dir" 2>/dev/null
+# The scratch directory is named by the pid, which no live setup shares; one
+# that exists is a killed setup's whose pid came round again. (Not mktemp: it
+# must sit in the hooks directory, for the links and the one rename, and
+# _STD_TMPDIR makes its directory under $$TMPDIR.)
+tmpd=$$dir/.std-setup.$$$$
+[ ! -d "$$tmpd" ] || clear_scratch "$$tmpd"
+mkdir "$$tmpd" 2>/dev/null || tmpd=
+[ -n "$$tmpd" ] ||
+    fail "cannot use $$dir as the hooks directory: it cannot be made or written (core.hooksPath?)"
+printf '%s\n' "$$$$" > "$$tmpd/pid"
+printf '#!/bin/sh\nexit 0\n' > "$$tmpd/probe" && chmod +x "$$tmpd/probe" &&
+    "$$tmpd/probe" 2>/dev/null ||
+    fail "git cannot run a hook from $$dir (is it on a mount that forbids execution?)"
+
+# The lock: numbered generations, `.std-setup.lock.<n>`. The record (pid and
+# start time) is written whole in the scratch directory and LINKED to the
+# next number, and a link never replaces a file, so of any number of setups
+# that want generation n + 1, exactly one gets it, and nobody ever sees a
+# half-written record. The highest number is the holder. A holder that is
+# gone (killed, or a recycled pid) is not removed first: the next setup just
+# takes the number above it, so there is no step at which a rename could hit
+# a live holder's lock. Only the holder removes files, its own, and the dead
+# holders' records below it.
+lockpfx=$$dir/.std-setup.lock.
+rec="$$$$ $$(started $$$$)"
+printf '%s\n' "$$rec" > "$$tmpd/rec"
+nap=0.1; limit=300
+sleep $$nap 2>/dev/null || { nap=1; limit=30; }
+# top: the highest generation present (0 when none), in $$top
+top() {
+    top=0
+    for f in "$$lockpfx"*; do
+        [ -f "$$f" ] || continue
+        n=$${f##*.}
+        case $$n in '' | *[!0-9]*) continue ;; esac
+        [ "$$n" -le "$$top" ] || top=$$n
+    done
+}
+waited=0
+while :; do
+    top
+    if [ "$$top" -gt 0 ]; then
+        cur=$$(cat "$$lockpfx$$top" 2>/dev/null)
+        if [ -z "$$cur" ]; then
+            # released since it was listed: look again
+            waited=$$((waited + 1))
+            [ "$$waited" -le "$$limit" ] || fail "cannot read $$lockpfx$$top"
+            continue
+        fi
+        if live "$$cur"; then
+            waited=$$((waited + 1))
+            [ "$$waited" -le "$$limit" ] ||
+                fail "another make setup (pid $${cur%% *}) holds $$lockpfx$$top and is still running; wait for it, then run make setup again"
+            sleep $$nap
+            continue
+        fi
+    fi
+    gen=$$((top + 1))
+    lock=$$lockpfx$$gen
+    if ln "$$tmpd/rec" "$$lock" 2>/dev/null; then
+        # The scan above can be stale: a higher number may have appeared (and
+        # the number below it gone) since. Ours is the lock only if it is
+        # still the top; if not, give it up and look again.
+        top
+        [ "$$top" -eq "$$gen" ] && break
+        drop_lock
+        waited=$$((waited + 1))
+        [ "$$waited" -le "$$limit" ] ||
+            fail "cannot take the lock: $$lockpfx$$top is above ours"
+        continue
+    fi
+    [ -e "$$lock" ] || fail "cannot create $$lock (does this filesystem allow hard links?)"
+done
+lockheld=1
+# The dead holders' records below ours: what remains of killed setups.
+for f in "$$lockpfx"*; do
+    [ -f "$$f" ] && [ "$$f" != "$$lock" ] || continue
+    live "$$(cat "$$f" 2>/dev/null)" || rm -f "$$f"
+done
+# scratch directories of setups that were killed: ours alone to clear
+for d in "$$dir"/.std-setup.*; do
+    [ -d "$$d" ] && [ "$$d" != "$$tmpd" ] || continue
+    p=$$(cat "$$d/pid" 2>/dev/null) || continue
+    [ -n "$$p" ] && ! alive "$$p" || continue
+    clear_scratch "$$d"
+done
+
+for t in $$types; do
+    hook_path "$$t"
+    for f in "$$h" "$$h.legacy"; do
+        [ ! -d "$$f" ] ||
+            fail "$$f is a directory; move it, then run make setup again"
+        if [ -f "$$f" ] && [ ! -r "$$f" ]; then
+            fail "cannot read $$f to tell whose it is; fix its mode or move it, then run make setup again"
+        fi
+    done
+    if present "$$h" && ! generated "$$h"; then
+        if present "$$h.legacy" && ! generated "$$h.legacy" &&
+            ! same "$$h" "$$h.legacy"; then
+            fail "$$h is not a generated hook, and $$h.legacy, where it would be kept, exists; merge or move one, then run make setup again"
+        fi
+    fi
+done
+for f in "$$dir"/*.legacy; do
+    present "$$f" && generated "$$f" || continue
+    owns || fail "$$lock is no longer this setup's; nothing was changed after this point"
+    if have_copy "$$f" "$$f"; then
+        mv "$$f" "$$tmpd/dup.$${f##*/}" || fail "cannot set $$f aside"
+        echo "setup: dropped $$f (a displaced generated hook; an identical copy is already kept)"
+    else
+        aside "$$f"
+        mv "$$f" "$$aside" || fail "cannot move $$f"
+        echo "setup: moved $$f (a displaced generated hook) to $$aside"
+    fi
+done
+for t in $$types; do
+    hook_path "$$t"
+    if ! current "$$h"; then
+        owns || fail "$$lock is no longer this setup's; $$h is unchanged"
+        new=$$tmpd/new.$$t
+        (printf '%s\n' "$$_STD_GIT_HOOK" > "$$new" && chmod +x "$$new") ||
+            fail "cannot write the new $$t hook in $$tmpd; $$h is unchanged"
+        if present "$$h" && ! generated "$$h"; then
+            keep=$$tmpd/keep.$$t
+            # no check of its own: a failed copy leaves nothing for `put`
+            # below to link, and that fails the run with $$h unchanged
+            cp -RpP "$$h" "$$keep"
+            if shebangless "$$h"; then
+                aside "$$h"
+                put "$$keep" "$$aside" ||
+                    fail "cannot keep $$h as $$aside; $$h is unchanged"
+                echo "setup: kept your $$t hook as $$aside, which does not run: it is executable but has no #! line, which git runs through sh and pre-commit cannot run; add a #! line and move it to $$h.legacy"
+            else
+                # The link decides, not a look beforehand: it fails when a
+                # different `.legacy` is there now (another installer, one
+                # that does not take the lock, got there first).
+                if ! same "$$h" "$$h.legacy"; then
+                    put "$$keep" "$$h.legacy" ||
+                        fail "cannot keep $$h as $$h.legacy, which exists now and differs; $$h is unchanged"
+                fi
+                if [ -x "$$h" ]; then
+                    how="it runs first"
+                else
+                    how="not executable, so it does not run"
+                fi
+                echo "setup: kept your $$t hook as $$h.legacy ($$how)"
+            fi
+        elif [ -s "$$h" ] || [ -L "$$h" ]; then
+            if have_copy "$$h" "$$h"; then
+                echo "setup: the replaced $$t hook is already kept as one of $$h.replaced.* (it does not run)"
+            else
+                aside "$$h"
+                cp -RpP "$$h" "$$tmpd/copy.$$t" && put "$$tmpd/copy.$$t" "$$aside" ||
+                    fail "cannot copy $$h to $$aside; $$h is unchanged"
+                echo "setup: kept the replaced $$t hook as $$aside (it does not run)"
+            fi
+        fi
+        mv -f "$$new" "$$h" || fail "cannot replace $$h; it is unchanged"
+    fi
+    echo "setup: $$t hook at $$h (runs each checkout's own)"
+done
+endef
+
+# These scripts reach the installer's recipe ONLY: a target-specific export. A
+# global `export` put the whole hook text (about 1.3 KB) and the types
+# script into every recipe's environment, and an adopter's environment
+# budget is real -- msys xargs refuses to start when the environment eats
+# its argument space (doppler's test_make_env_budget went red at 3815 of
+# 3500 bytes on the re-vendor). `=`, not `:=`: each expands when setup
+# runs, as the global export of a recursive define did, so a PRE_COMMIT,
+# PRE_COMMIT_PYTHON, DEV_RUN or UV the adopter sets AFTER the include is
+# the one the scripts read. The texts live under *_TEXT names so the
+# exported value is no self-reference.
+setup .std-lint-hook: export _STD_GIT_HOOK = $(_STD_GIT_HOOK_TEXT)
+setup .std-lint-hook: export _STD_HOOK_TYPES_SH = $(_STD_HOOK_TYPES_SH_TEXT)
+setup .std-lint-hook: export _STD_INSTALL_HOOKS_SH = $(_STD_INSTALL_HOOKS_SH_TEXT)
+
+# The installer's one command line. It runs in `setup`'s own recipe and in
+# `.std-lint-hook`'s, never in a sub-make: a sub-make loses `-f other.mk` and
+# a `setup: VAR = x` target-specific variable, which main's `setup` kept.
+_STD_INSTALL_HOOKS_CMD = types=$$($(_STD_HOOK_TYPES)) || exit 1; [ -n "$$types" ] || { echo "setup: no hook types read"; exit 1; }; types="$$types" sh -c "$$_STD_INSTALL_HOOKS_SH"
+
 setup: ## One-time per clone: sync dependencies + install the git hook
 	$(SYNC_CMD)
-	$(PRE_COMMIT) install
+	@$(_STD_INSTALL_HOOKS_CMD)
+
+# `lint` installs the hook in a checkout whose hooks directory has none yet,
+# with the same installer. A prerequisite, so it inherits lint's target-
+# specific variables and runs before the checks; it never fails the lint.
+.PHONY: .std-lint-hook
+.std-lint-hook:
+	@hook=$$(git rev-parse --git-path hooks/pre-commit 2>/dev/null); \
+	 if [ -n "$$hook" ] && [ ! -f "$$hook" ]; then \
+	     ( $(_STD_INSTALL_HOOKS_CMD) ) >/dev/null 2>&1 \
+	         || echo "note: git hook not installed (continuing with lint)"; \
+	 fi
+
+# What the hooks run, in the checkout they run in: that checkout's
+# PRE_COMMIT, the one place a repo says how pre-commit runs.
+pre-commit-hook-impl: ## (run by the git hooks) this checkout's pre-commit
+	@eval "set -- $$STD_HOOK_ARGS"; \
+	 $(PRE_COMMIT) hook-impl --config=.pre-commit-config.yaml \
+	    --hook-type="$${STD_HOOK_TYPE:-pre-commit}" \
+	    --hook-dir "$$STD_HOOK_DIR" -- "$$@"
 
 clean: ## Remove build artifacts
 	$(if $(CLEAN_PATHS),rm -rf $(CLEAN_PATHS))
@@ -2159,7 +2717,8 @@ _STD_DESC = d=$$($(_STD_RULE_LINES) $(MAKEFILE_LIST) \
 # the file knows the menu. Anything unmatched (i.e. LOCAL_TARGETS) falls
 # into "Local", the correct home for repo-specific targets.
 _STD_SECTION = case "$$t" in \
-    all|help|setup|clean|test|test-fast|lint|format|install-deps) \
+    all|help|setup|pre-commit-hook-impl|clean|test|test-fast|lint|format|\
+    install-deps) \
         tsec="Core";; \
     lint-*) tsec="Lint";; \
     test-all|gates|gates-check|gates-home-check) tsec="Aggregates";; \
@@ -2247,10 +2806,20 @@ standard-update: ## Re-fetch every vendored file from canonical
 	    fi; \
 	    if cmp -s "$$tmp" "$$f" 2>/dev/null; then rm -f "$$tmp"; \
 	    else mkdir -p "$$(dirname "$$f")"; \
-	         if [ -x "$$f" ]; then mv "$$tmp" "$$f"; chmod +x "$$f"; \
-	         else mv "$$tmp" "$$f"; chmod 644 "$$f"; fi; \
+	         mv "$$tmp" "$$f"; \
 	         echo "  updated $$f"; \
 	         if [ "$$f" = "$(STANDARD_FILE)" ]; then std_changed=1; fi; fi; \
+	    : "The mode follows the content, changed or not: a file whose bytes"; \
+	    : "already match can still have the wrong bit (#289)."; \
+	    $(_std_mode); \
+	    chmod 644 "$$f"; \
+	    if [ "$$want" = x ]; then chmod +x "$$f"; fi; \
+	    if [ "$$want" != "$$have" ]; then \
+	        if git ls-files --error-unmatch -- "$$f" >/dev/null 2>&1; then \
+	            git update-index --chmod=$$([ "$$want" = x ] && echo +x || echo -x) -- "$$f"; \
+	        fi; \
+	        echo "  mode    $$f ($$([ "$$want" = x ] && echo 'starts with #!, now executable' || echo 'no #!, now not executable'))"; \
+	    fi; \
 	done; \
 	if [ "$$std_changed" = 1 ]; then \
 	    echo "standard-update: $(STANDARD_FILE) changed — re-running with it"; \
@@ -2297,6 +2866,21 @@ standard-check: ## Verify every vendored file matches canonical
 	        fail=1; continue; \
 	    fi; \
 	    rm -f "$$tmp"; \
+	    $(_std_mode); \
+	    if [ "$$want" != "$$have" ]; then \
+	        if [ "$$want" = x ]; then \
+	            echo "ERROR: $$f starts with #! but is not executable."; \
+	            echo "  Fix: make standard-update, or chmod +x $$f and"; \
+	            echo "  git update-index --chmod=+x $$f."; \
+	        else \
+	            echo "ERROR: $$f has no #! but is executable."; \
+	            echo "  Fix: make standard-update, or chmod -x $$f and"; \
+	            echo "  git update-index --chmod=-x $$f."; \
+	        fi; \
+	        echo "  The mode of a vendored file follows its content: the"; \
+	        echo "  fetch carries bytes, not modes (#289)."; \
+	        fail=1; continue; \
+	    fi; \
 	    n=$$((n + 1)); \
 	done; \
 	[ "$$fail" -eq 0 ] || exit 1; \
@@ -2856,11 +3440,12 @@ VENDORED_FILES += scripts/pipefail-readers.py
 # leg, and the job reads `runs-on: ${{ matrix.runs_on }}`. A leg gets the
 # self-hosted labels only when the run is not fork-driven, the repository
 # opted in (the variable JB_SELF_HOSTED_MACOS is `true`), a matching runner
-# is online and idle per the org runner API, read with the secret
-# JB_RUNNER_READ_TOKEN (GITHUB_TOKEN cannot read org runners), and this
-# repository's jobs already queued for it (read with GITHUB_TOKEN, `actions:
-# read`) leave one over. Any doubt keeps the hosted label. The planner runs
-# in a step of its own, so the token never reaches it:
+# is online per the org runner API, read with the secret
+# JB_RUNNER_READ_TOKEN (GITHUB_TOKEN cannot read org runners), and the
+# runners' backlog would finish the leg sooner than the hosted queue would,
+# from this repository's jobs (read with GITHUB_TOKEN, `actions: read`;
+# just-buildit.github.io#265). Any doubt keeps the hosted label. The
+# planner runs in a step of its own, so the token never reaches it:
 #
 #   permissions: {contents: read, actions: read}
 #   steps:
@@ -2914,7 +3499,7 @@ lint: self-hosted-check
 self-hosted-check: ## Verify no fork can reach a self-hosted runner
 	@python3 scripts/ci-runner.py check $(SELF_HOSTED_CHECK_DIRS)
 
-ci-runner: ## Give each matrix leg on stdin a runs_on, self-hosted when free
+ci-runner: ## Give each matrix leg on stdin a runs_on, self-hosted when sooner
 	@python3 scripts/ci-runner.py pick --key '$(CI_RUNNER_KEY)' \
 	    --workflow '$(CI_RUNNER_WORKFLOW)'
 

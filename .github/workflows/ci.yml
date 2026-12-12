@@ -217,11 +217,34 @@ jobs:
           PR_OS: ubuntu-latest ubuntu-24.04-arm
           TRIM: macos-latest ubuntu-latest ubuntu-24.04-arm
           MIDDLE: ubuntu-latest
+          # Each OS's budget and shards (gh-2949), declared here once: a
+          # leg's `timeout` is its job's `timeout-minutes` AND the budget
+          # its margin step holds it to (`make ci-leg-margin`). The planner
+          # gives it to every leg of the OS -- one another include appends,
+          # the pre-release `next`, too -- and refuses a leg left without
+          # one. Measured on run 46251045230
+          # (full matrix, 2026-11-29), suite wall per unsharded leg:
+          # ubuntu-latest 26-40 min on an EPYC 9V45/9V74, 41-51 on a 7763;
+          # macOS 45-55 on a 3-core runner, 21 on a 5-core one; arm
+          # (Neoverse-N2) 23-31. The CPU a runner draws is the variance, so
+          # the slow two are split by test file (tests/_shard.py), and
+          # every budget holds the slowest measured leg under 60% of it,
+          # so the margin step's 75% trips on growth, not on a slow draw:
+          # one runner label draws a host 1.3x slower across every file
+          # (run 46266555784: macOS 3.12 shard 2/2 at 69% in 2 on a 3-CPU
+          # M1, the same shard at 46-55% beside it), so macOS is split in
+          # 3. The verb_gate_full leg runs gh-2057's whole matrix and was
+          # at 58% in 2 there (a Xeon 8370C), so its own entry, after its
+          # OS's (a later include overrides), splits it in 3.
           MATRIX: >-
             {"os": ["ubuntu-latest", "macos-latest", "ubuntu-24.04-arm"],
             "exclude": [{"os": "macos-latest", "python-version": "3.9"}],
-            "include": [{"os": "ubuntu-latest", "python-version": "middle",
-            "verb_gate_full": true}]}
+            "include": [
+            {"os": "ubuntu-latest", "shards": 2, "timeout": 50},
+            {"os": "macos-latest", "shards": 3, "timeout": 50},
+            {"os": "ubuntu-24.04-arm", "timeout": 55},
+            {"os": "ubuntu-latest", "python-version": "middle",
+            "verb_gate_full": true, "shards": 3}]}
           LEGS_EXAMPLES: >-
             {"include": [
             {"os": "ubuntu-latest", "python-version": "middle", "shrink": true},
@@ -253,10 +276,12 @@ jobs:
         run: make -s ci-test-legs >> "$GITHUB_OUTPUT"
 
       # just-buildit.github.io#203: `make ci-runner` gives every leg a
-      # `runs_on`, the org's self-hosted macOS runner while one is idle and
-      # this repo opted in (the variable JB_SELF_HOSTED_MACOS), the hosted
-      # label otherwise -- always for a fork-driven run, and whenever a
-      # token below is absent. A step of its own, so the read-only token
+      # `runs_on`: the org's self-hosted macOS runner when this repo opted
+      # in (the variable JB_SELF_HOSTED_MACOS) and the runner's backlog
+      # would finish the leg sooner than the hosted macOS queue, up to a
+      # per-plan cap (just-buildit.github.io#265); the hosted label
+      # otherwise -- always for a fork-driven run, and whenever a token
+      # below is absent. A step of its own, so the read-only token
       # reaches ci-runner and nothing else; printf cannot fail, so the pipe
       # needs no pipefail.
       - name: Which runner each leg gets
@@ -294,7 +319,7 @@ jobs:
 
   test:
     # Named, so a leg's `runs_on` stays out of its check name.
-    name: test (${{ matrix.os }}, ${{ matrix.python-version }})
+    name: test (${{ matrix.os }}, ${{ matrix.python-version }}${{ matrix.shard && format(', shard {0}', matrix.shard) || '' }})
     needs: [changes, toolchain]
     # Also on a push whose tree its PR tested: it owes the legs that PR
     # trimmed (gh-2125). An empty `matrix` means nothing is owed, and GitHub
@@ -307,19 +332,14 @@ jobs:
     # From `make ci-runner` in the toolchain job's `legs` step: self-hosted
     # or `matrix.os`, the same job and timeout either way.
     runs-on: ${{ matrix.runs_on }}
-    # 40, not 30 (gh-2125): over 33 PR runs every macOS leg's median was
-    # 20-21 min, each version had 3-7 runs past 25, and 30 cancelled
-    # #2096's 3.12 leg at 85% -- runner variance at the edge, which read as
-    # a red `CI passed` with no failing test. 55, not 40 (2026-11-08): on
-    # main the macOS legs had grown to 33-38 min, and the train carrying
-    # gh-2552/2543/2559 cancelled macOS 3.10 with every test passed
-    # (38:51 of suite). Cutting macOS time is gh-2567. 90, not 55
-    # (2026-11-29, gh-2949): train #2946 (run 46224704530) lost two legs to
-    # the clock with every test passing -- ubuntu-latest 3.12 at 84% after
-    # 56 min, so about 67 min whole, and macOS 3.10 after 55 -- while their
-    # siblings took 35-53 (ubuntu-latest) and 39-50 (macOS). 67 min x 1.35
-    # is 90. A STOPGAP: cutting the cost and gating the margin is gh-2949.
-    timeout-minutes: 90
+    # The leg's budget, declared once in the `legs` step's MATRIX (gh-2949):
+    # the margin step below holds the leg to 75% of the same number, so a
+    # suite growing toward its timeout fails by name before the clock
+    # cancels it. History: 30 cancelled macOS at the edge (gh-2125); 40 and
+    # 55 followed the macOS legs' growth (gh-2567); 90 was gh-2949's stopgap,
+    # after train #2946 lost two legs to the clock with every test passing.
+    # gh-2949 then cut the suite's cost and split the slow OSes in 2.
+    timeout-minutes: ${{ matrix.timeout }}
     # gh-1796: a Linux leg runs in the pinned CI toolchain image, so its
     # compilers, cmake and every apt package are the snapshot the pin names,
     # not whatever a live mirror serves this minute. An empty image -- a
@@ -338,6 +358,12 @@ jobs:
       matrix: ${{ fromJSON(needs.toolchain.outputs.matrix) }}
 
     steps:
+      # The margin step's clock (gh-2949). The first step, so it starts as
+      # close to the job's as a step can: only the runner's set-up and a
+      # Linux leg's container start come before it.
+      - name: Start the leg's clock
+        run: echo "LEG_START=$(date +%s)" >> "$GITHUB_ENV"
+
       # `fetch-depth: 0` because three gates ask git what has been RELEASED,
       # and a shallow tagless clone turns all three into a skip that reports
       # green: `test_every_tagged_release_has_a_section` -- a DECLARED gate of
@@ -353,7 +379,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -442,6 +468,9 @@ jobs:
         env:
           # gh-2174: CI_FULL exports JM_VERB_GATE_FULL (see the Makefile).
           CI_FULL: ${{ matrix.verb_gate_full && '1' || '' }}
+          # gh-2949: this leg's shard, "K/N" (`make test`'s TEST_SHARD);
+          # empty on a leg that runs the whole suite.
+          TEST_SHARD: ${{ matrix.shard || '' }}
         # `macos-latest, 3.9` failed once on the 0.38.2 release commit with the
         # log ending at 99% and NO pytest summary, so there was no way to tell
         # which test died -- only that the job exited 1.
@@ -470,11 +499,26 @@ jobs:
           echo "::warning::Python ${{ matrix.python-version }} (pre-release):
           install=${{ steps.install.outcome }} suite=${{ steps.suite.outcome }}"
 
+      # gh-2949: the leg against its budget. Fails when the leg has used
+      # more than 75% of its `timeout` -- the suite has grown toward the
+      # clock -- naming the leg, the CPU it drew and the numbers. Whatever
+      # the suite did, so a red suite still reports its margin.
+      - name: The leg is inside its budget
+        if: always()
+        continue-on-error: ${{ matrix.prerelease == true }}
+        env:
+          LEG: ${{ matrix.os }} ${{ matrix.python-version }} ${{ matrix.shard }}
+          LEG_BUDGET: ${{ matrix.timeout }}
+        run: make -s ci-leg-margin
+
       - name: Upload the test report when the suite fails
         if: failure() || steps.suite.outcome == 'failure'
         uses: actions/upload-artifact@v7.0.1
         with:
-          name: pytest-${{ matrix.os }}-py${{ matrix.python-version }}
+          # The job index, not the shard: an artifact name holds no "/".
+          name: >-
+            pytest-${{ matrix.os }}-py${{ matrix.python-version
+            }}-${{ strategy.job-index }}
           path: pytest-report.xml
           if-no-files-found: ignore
 
@@ -512,7 +556,7 @@ jobs:
 
       # The leg's Python, from the classifiers (the toolchain job's `legs`
       # step): every example's extension compiles against its C API.
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -621,7 +665,7 @@ jobs:
           cygpath -w "$llvm" >> "$GITHUB_PATH"
           "$llvm/clang-cl.exe" --version
 
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -710,7 +754,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.12"
 
@@ -771,7 +815,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.14"
 
@@ -818,7 +862,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.14"
 
@@ -879,7 +923,7 @@ jobs:
           # be red on every PR without this.
           fetch-depth: 0
 
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           # >=3.10 so mdformat is installable; `make lint-mdformat` would
           # otherwise self-skip and the gate would silently check nothing.
@@ -925,7 +969,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.12"
 
@@ -973,7 +1017,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.12"
 
@@ -1021,7 +1065,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.11"
       - run: make wheel
@@ -1100,7 +1144,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
 
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.12"
 

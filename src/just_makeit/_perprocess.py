@@ -67,6 +67,35 @@ def per_process(state: _T) -> _T:
     return state
 
 
+class Bounded(dict):  # type: ignore[type-arg]
+    """A memo that holds at most *maxsize* answers, dropping the oldest.
+
+    For a cache of a pure function, declared ``per_process(Bounded(n))``:
+    `fresh` empties it between commands, and the bound holds it in a
+    process that never calls `fresh` -- a pytest worker calling jm's
+    functions directly runs many commands' worth of texts through one
+    process. An evicted answer is recomputed, never wrong, so the bound
+    trades only time, and the oldest goes first because a command asks
+    about a text right after it makes it.
+
+    Examples
+    --------
+    >>> m = Bounded(2)
+    >>> m["a"], m["b"], m["c"] = 1, 2, 3
+    >>> sorted(m)
+    ['b', 'c']
+    """
+
+    def __init__(self, maxsize: int) -> None:
+        super().__init__()
+        self.maxsize = maxsize
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        if key not in self and len(self) >= self.maxsize:
+            del self[next(iter(self))]
+        super().__setitem__(key, value)
+
+
 def fresh() -> None:
     """Empty every container :func:`per_process` declared.
 

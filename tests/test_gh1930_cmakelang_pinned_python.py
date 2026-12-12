@@ -228,17 +228,22 @@ def _helper_users() -> "list[str]":
     )
 
 
+@pytest.mark.parametrize("shard", ["", "1/3", "2/3"])
 @pytest.mark.parametrize("target", ["test", "test-examples"])
-def test_the_recipe_hands_its_tests_make_s_cmake_lint(target):
+def test_the_recipe_hands_its_tests_make_s_cmake_lint(target, shard):
     """Every pytest a recipe runs over a cmake-lint user carries CMAKE_LINT.
 
     Read from the plan make would run, as gh-1625 reads ``JM`` from
-    consumer-smoke's.
+    consumer-smoke's. The plan is read at each ``TEST_SHARD`` a CI leg
+    sets (gh-2949), named on the command line so the leg this test runs in
+    cannot choose it: the goldens, a cmake-lint user, ride in ``make
+    test``'s shard 1 alone, so shard 2 of ``make test`` runs none, and
+    every other plan must.
     """
     users = _helper_users()
     assert "tests/test_examples.py" in users, users
     plan = subprocess.run(
-        ["make", "-n", "--no-print-directory", target],
+        ["make", "-n", "--no-print-directory", target, f"TEST_SHARD={shard}"],
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -250,6 +255,9 @@ def test_the_recipe_hands_its_tests_make_s_cmake_lint(target):
         for seg in re.split(r"&&|\n", plan)
         if "pytest" in seg and any(u in seg.split() for u in users)
     ]
+    if (target, shard) == ("test", "2/3"):
+        assert not runs, f"`make test` shard 2 runs the goldens:\n{plan}"
+        return
     assert runs, f"`make {target}` runs no cmake-lint user {users}:\n{plan}"
     bare = [seg.strip()[:120] for seg in runs if handed not in seg]
     assert not bare, (

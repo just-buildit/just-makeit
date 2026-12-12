@@ -574,8 +574,10 @@ Commands:
                                 fails: whether a member deserves a sentence is
                                 yours to decide (gh-1394).
   config [key value]            Show all config keys, or get/set one value.
-  bench [comp …] [OPTIONS]      Build, run C + Python benchmarks; save a dated
-                                snapshot to benchmarks/history/.
+  bench [comp …] [file.py …] [OPTIONS]
+                                Build, run C + Python benchmarks; save a dated
+                                snapshot to benchmarks/history/. A .py path
+                                runs only that benchmark file (gh-3047).
     --tag TAG                   Snapshot tag (default: UTC timestamp).
     --c-only / --python-only    Restrict to one benchmark side.
     --check                     Gate mode: compare against a baseline snapshot
@@ -877,7 +879,14 @@ def main() -> None:
     ):
         try:
             _refuse_while_files_wait(sys.argv[1:])
+            changes = _project_changed_by(args)
             _main()
+            # gh-2948: what it regenerated, its hand-written hooks compile
+            # against; refused here, `_undo` puts the tree back.
+            if changes is not None and not _HELP & set(args[1:]):
+                from ._apply import refuse_stale_hooks
+
+                refuse_stale_hooks(changes)
             _undo.commit()
         except Refusal as exc:
             if _debug():
@@ -1939,6 +1948,7 @@ def _main() -> None:
         bench_json = False
         bench_allow: list[str] = []
         bench_timeout: float | None = None
+        bench_files: list[str] = []
         i = 0
         while i < len(rest):
             a = rest[i]
@@ -1991,6 +2001,11 @@ def _main() -> None:
             elif a.startswith("-"):
                 # gh-2434: taken for a component name, after the build.
                 _refuse_argument(cmd, a)
+            elif a.endswith(".py"):
+                # The file filter (just-makeit#3047): a component is never a
+                # .py path, so the suffix names the Python side.
+                bench_files.append(a)
+                i += 1
             else:
                 comps.append(a)
                 i += 1
@@ -2006,6 +2021,7 @@ def _main() -> None:
             as_json=bench_json,
             allow=tuple(bench_allow),
             timeout=bench_timeout,
+            files=bench_files or None,
         )
 
     elif cmd == "bind":

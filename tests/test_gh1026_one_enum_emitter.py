@@ -56,15 +56,15 @@ _GENERATORS = sorted(
 
 class TestTheEmitter:
     def test_bare_symbols_for_the_module_scoped_faces(self):
-        assert _enumc.symbols("", "kind") == ("_enum_index", "_enum_kind")
+        assert _enumc.symbols("", "kind") == ("_enumfind", "_enum_kind")
 
     def test_namespaced_symbols_for_a_type(self):
         """A module's `_ext.c` includes every object's fragment into ONE
         translation unit, and a view adds a second type over the same
         component — so two types there may reference the same `[[enum]]`."""
         assert _enumc.symbols("Acq", "kind") == (
-            "_enum_index_Acq",
-            "_enum_Acq_kind",
+            "_enumfind_Acq",
+            "_enum_3_Acq_kind",
         )
 
     def test_the_two_namespaces_cannot_collide(self):

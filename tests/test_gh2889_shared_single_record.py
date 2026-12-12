@@ -277,6 +277,23 @@ def test_removing_the_declaration_is_refused_while_others_read_it(
 
     for route in routes:
         _ok(root, "remove", *route, "--force")
+    # gh-2962: `pool` still links `rx`, so its entry goes first too.
+    cfg = C.load(root)
+    cfg["pool"].pop("depends_on")
+    C.save(root, cfg)
+    _ok(root, "apply")
+    # ...and the include of `rx` this fixture put in `m`'s own header, which
+    # a remove of `rx` would leave naming a file that is gone (gh-2962).
+    mh = root / "native" / "inc" / "sr" / "m" / "m_core.h"
+    if mh.exists():
+        mh.write_text(
+            "".join(
+                ln
+                for ln in mh.read_text(encoding="utf-8").splitlines(True)
+                if "sr/rx/rx_core.h" not in ln
+            ),
+            encoding="utf-8",
+        )
     _ok(root, "remove", *remove, "--force")
     _clean(root)
 

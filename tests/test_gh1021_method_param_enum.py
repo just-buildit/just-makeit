@@ -97,7 +97,7 @@ class TestEmitter:
         block, _, _ = _build_params_parse(
             _method()[0]["params"], "Frame", None
         )
-        assert "_enum_index_Frame(_enum_Frame_kindE, kind)" in block
+        assert "_enumfind_Frame(_enum_5_Frame_kindE, kind)" in block
         assert "choices:" not in block
 
 
@@ -145,20 +145,20 @@ class TestSharedTables:
         t = make_enum_tables_ctx("frame", "Frame", _method(), [], enums=ENUMS)[
             "enum_tables"
         ]
-        assert t.count("static const char *const _enum_Frame_kindE[]") == 1
+        assert t.count("static const char *const _enum_5_Frame_kindE[]") == 1
 
     def test_property_only(self):
         t = make_enum_tables_ctx("frame", "Frame", [], self.PROP, enums=ENUMS)[
             "enum_tables"
         ]
-        assert t.count("static const char *const _enum_Frame_kindE[]") == 1
+        assert t.count("static const char *const _enum_5_Frame_kindE[]") == 1
 
     def test_both_emit_exactly_one_table_and_one_helper(self):
         t = make_enum_tables_ctx(
             "frame", "Frame", _method(), self.PROP, enums=ENUMS
         )["enum_tables"]
-        assert t.count("static const char *const _enum_Frame_kindE[]") == 1
-        assert t.count("_enum_index_Frame(const char") == 1
+        assert t.count("static const char *const _enum_5_Frame_kindE[]") == 1
+        assert t.count("_enumfind_Frame(const char") == 1
 
     def test_nothing_declared_renders_empty(self):
         """A type with no enum must render byte-identically to before."""
@@ -234,7 +234,7 @@ class TestEndToEnd:
     def test_the_table_is_defined_before_the_wrapper_uses_it(self, project):
         src = _frag(project)
         assert src.index(
-            "static const char *const _enum_Frame_kindE[]"
+            "static const char *const _enum_5_Frame_kindE[]"
         ) < src.index("Frame_add(")
 
     def test_both_faces_say_the_choices(self, project):

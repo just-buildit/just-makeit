@@ -14,6 +14,7 @@ inferred side effect of a reconcile. Prompts for confirmation unless
 from __future__ import annotations
 
 import copy
+import os
 
 from . import _textio
 
@@ -28,8 +29,10 @@ from . import _fncontract
 from ._extrahook import KEPT_SUFFIXES as _HOOK_SUFFIXES
 from . import _glue
 from . import _incpath as INC
+from . import _includes as INCS
 from . import _record
 from ._init import _to_title
+from . import _keys as K
 from ._object import _regenerate_module
 from ._report import Refusal
 from ._keys import truthy
@@ -498,6 +501,24 @@ def _remove_object(root: Path, cfg: dict, obj: str, force: bool) -> None:
     module = C.component_module(cfg, obj)
     # gh-2141: the object named for its module shares the module's core.
     shared = module is not None and C.collocated_object(cfg, module) == obj
+    after = copy.deepcopy(cfg)
+    after.pop(obj)
+    if module:
+        after["module"][module]["objects"] = [
+            o for o in C.module_objects(cfg, module) if o != obj
+        ]
+    _refuse_dangling(
+        cfg,
+        after,
+        f"object '{obj}'",
+        frozenset({obj}) if shared else frozenset(),
+    )
+    _refuse_what_stays_needing(
+        root,
+        after,
+        f"object '{obj}'",
+        _object_plan(root, cfg, pkg, obj, module),
+    )
 
     core_h = INC.core_h(root, obj, cfg)
     if shared:
@@ -726,6 +747,24 @@ def _remove_module(root: Path, cfg: dict, module: str, force: bool) -> None:
             file=sys.stderr,
         )
         sys.exit(1)
+    after = copy.deepcopy(cfg)
+    for obj in objects:
+        after.pop(obj, None)
+    after["module"].pop(module)
+    _refuse_dangling(cfg, after, f"module '{module}'")
+    _refuse_what_stays_needing(
+        root,
+        after,
+        f"module '{module}'",
+        [
+            *(
+                path
+                for obj in objects
+                for path in _object_plan(root, cfg, pkg, obj, module)
+            ),
+            *_module_own_paths(root, cfg, pkg, module),
+        ],
+    )
     # And the modules registering a view of one of its objects: each loses
     # that class once the object is gone.
     hosts = C.view_host_modules(cfg, module)
@@ -769,25 +808,9 @@ def _remove_module(root: Path, cfg: dict, module: str, force: bool) -> None:
     # The module's own files (cname for the flat native dir, pypath for the
     # nested Python subpackage).
     mp = C.module_paths(module)
-    for path in _header_dir_paths(root, cfg, mp.cname):
+    for path in _module_own_paths(root, cfg, pkg, module):
         _rm(path)
-    for path in _src_dir_paths(root, cfg, mp.cname):
-        _rm(path)
-    # A function-bearing module's own C test and bench (gh-1034), as the
-    # last function's removal takes them (gh-1479): left behind, they
-    # included the header removed above.
-    for kind in INC.NATIVE_FILES:
-        _rm(INC.native_path(root, kind, mp.cname, cfg))
     _prune_native_dirs(root, cfg, mp.cname)
-    # gh-523: a module that landed inside a *shared* package owns only its own
-    # .pyi there — the package belongs to whoever else lives in it (doppler's
-    # `wfm` also holds Synth / Composer). Deleting the directory would take
-    # them with it, so only the module's own stub goes.
-    out_pkg = C.module_package(cfg, module)
-    if out_pkg:
-        _rm(root / "src" / pkg / out_pkg / f"{mp.leaf}.pyi")
-    else:
-        _rm(root / "src" / pkg / mp.pypath)
     _strip_cmake_module(root, mp.cname, cfg)
 
     cfg.get("module", {}).pop(module, None)
@@ -803,6 +826,188 @@ def _remove_module(root: Path, cfg: dict, module: str, force: bool) -> None:
         _regenerate_module(root, cfg, host, pkg)
     print()
     print(f"Done!  Module '{module}' removed.")
+
+
+def _object_plan(
+    root: Path, cfg: dict, pkg: str, obj: str, module: "str | None"
+) -> "list[Path]":
+    """Every path `jm remove object` deletes for *obj* (gh-2962): the
+    binding fragments and the generated tree, from the helpers that delete
+    them (:func:`_remove_object` and :func:`_remove_module`)."""
+    from ._linkcheck import binding_sources
+
+    return [
+        *binding_sources(root, cfg, obj),
+        *_object_paths(root, cfg, pkg, obj, module, removing=True),
+    ]
+
+
+def _module_own_paths(
+    root: Path, cfg: dict, pkg: str, module: str
+) -> "list[Path]":
+    """What `jm remove module` deletes of the module itself, besides its
+    objects (gh-2962): the one list it deletes from and the refusal reads."""
+    mp = C.module_paths(module)
+    paths = [
+        *_header_dir_paths(root, cfg, mp.cname),
+        *_src_dir_paths(root, cfg, mp.cname),
+        # A function-bearing module's own C test and bench (gh-1034), as the
+        # last function's removal takes them (gh-1479): left behind, they
+        # included the header removed above.
+        *(
+            INC.native_path(root, kind, mp.cname, cfg)
+            for kind in INC.NATIVE_FILES
+        ),
+    ]
+    # gh-523: a module that landed inside a *shared* package owns only its own
+    # .pyi there -- the package belongs to whoever else lives in it (doppler's
+    # `wfm` also holds Synth / Composer). Deleting the directory would take
+    # them with it, so only the module's own stub goes.
+    out_pkg = C.module_package(cfg, module)
+    if out_pkg:
+        paths.append(root / "src" / pkg / out_pkg / f"{mp.leaf}.pyi")
+    else:
+        paths.append(root / "src" / pkg / mp.pypath)
+    return paths
+
+
+def _deleted_files(plan: "list[Path]") -> "set[str]":
+    """The name of each file or link *plan* deletes, as :func:`_rm` would:
+    every path by its own name. A symlink counts by the link, never
+    the file it points to -- that one stays; an include is compared by its own
+    name and by where it really is (gh-2962)."""
+    gone: "set[str]" = set()
+
+    def add(f: Path) -> None:
+        if f.name.endswith(_HOOK_SUFFIXES):
+            return  # a hand-written hook is kept (gh-1216)
+        gone.add(INCS.norm(f))
+
+    for path in plan:
+        if path.is_symlink() or path.is_file():
+            add(path)
+        elif path.is_dir():
+            for here, dirs, files in os.walk(path):
+                for name in (*files, *dirs):
+                    f = Path(here) / name
+                    if f.is_symlink() or f.is_file():
+                        add(f)
+    return gone
+
+
+def _refuse_what_stays_needing(
+    root: Path, after: dict, what: str, plan: "list[Path]"
+) -> None:
+    """Refuse a remove while anything that stays still needs a file it
+    deletes (gh-2962).
+
+    *plan* is every path the remove deletes and *after* the manifest it
+    leaves. Two things are read, and every blocker is listed so the steps
+    printed with the refusal leave a tree that removes cleanly:
+
+    - each manifest key that names a file (:data:`_keys.FILE_KEYS`: a
+      `header`, a `core_header`, every `*_impl_file`);
+    - each ``#include`` in a C file that stays, hand-written ones too,
+      found through the one reader, :func:`_includes.scan`, and compared by
+      the name it was opened by and by where that really is. A file this
+      same command rewrites without it is not one: the umbrella header and
+      a module's `_ext.c` aggregator. A dependency's own tagged line is, for
+      `remove` does not run `apply`.
+
+    An ``#include MACRO`` cannot be read: it is warned about on stderr, with
+    its file and line, and does not refuse. ``--force`` does not override
+    this, and nothing is written: it runs first.
+    """
+    gone = _deleted_files(plan)
+    if not gone:
+        return
+
+    def hit(f: Path) -> bool:
+        return INCS.norm(f) in gone or os.path.realpath(f) in gone
+
+    keyed: "list[str]" = []
+    tables = []
+    for table, body in after.items():
+        if table == "module" and isinstance(body, dict):
+            tables += [(f"module.{m}", b) for m, b in body.items()]
+        else:
+            tables.append((table, body))
+    for table, body in tables:
+        for where, key, how, value in K.file_refs(table, body):
+            cands = (
+                [root / value]
+                if how == "root"
+                else [
+                    d / value
+                    for d in (
+                        *INCS.search_dirs(root, after),
+                        INC.header_root(root, after),
+                        root,
+                    )
+                ]
+            )
+            if any((c.is_file() or c.is_symlink()) and hit(c) for c in cands):
+                more = (
+                    " (a macro family: drop core_macro and core_args too)"
+                    if key == "core_header"
+                    else ""
+                )
+                keyed.append(f"{where}: {key} = '{value}'{more}")
+    files = [f for f in INCS.project_c_files(root) if INCS.norm(f) not in gone]
+    found, unresolved = INCS.scan(root, after, files)
+    pkg = C.project_name(after)
+    umbrella = INC.path(root, f"{pkg}.h")
+    rows: "list[tuple[str, int, str]]" = []
+    for inc in found:
+        if not hit(inc.target) or inc.file == umbrella:
+            continue
+        if inc.file.name.endswith("_ext.c"):
+            continue  # a binding aggregator: the remove regenerates it
+        rel = inc.file.relative_to(root).as_posix()
+        rows.append((rel, inc.line, f'#include "{inc.spelled}"'))
+    # The last line of a file first, so deleting them in the order printed
+    # never moves a line still to be deleted.
+    lines = [
+        f"{rel}:{ln}: {text}"
+        for rel, ln, text in sorted(rows, key=lambda r: (r[0], -r[1]))
+    ]
+    for f, ln, text in unresolved:
+        print(
+            f"warning: {f.relative_to(root).as_posix()}:{ln}: `#include "
+            f"{text}` cannot be read, so jm cannot tell whether it names a "
+            f"file removing {what} deletes (gh-2962).",
+            file=sys.stderr,
+        )
+    if not keyed and not lines:
+        return
+    steps = []
+    if keyed:
+        steps.append(
+            "delete each key listed under 'manifest' (or the member that "
+            "holds it) and run `jm apply`"
+        )
+    if lines:
+        steps.append(
+            "delete each line listed under 'C files', in the order printed"
+        )
+    steps.append("run this remove again")
+    raise Refusal(
+        f"removing {what} would delete files that something which stays "
+        "still names."
+        + (
+            "\n  manifest:\n    " + "\n    ".join(dict.fromkeys(keyed))
+            if keyed
+            else ""
+        )
+        + (
+            "\n  C files:\n    " + "\n    ".join(dict.fromkeys(lines))
+            if lines
+            else ""
+        )
+        + "\nSteps, in this order: "
+        + "; ".join(f"({i}) {t}" for i, t in enumerate(steps, 1))
+        + ". --force does not override this; nothing was changed (gh-2962)."
+    )
 
 
 def _refuse_what_an_app_names(
@@ -897,6 +1102,186 @@ def _refuse_what_reads_its_records(
             "columns from; removing it would leave them none. Remove them "
             f"first: {', '.join(routes)} (gh-2889)."
         )
+
+
+def _core_stem(item: str) -> str:
+    """The component whose OBJECT library *item* names -- ``lo_core`` or
+    ``$<TARGET_OBJECTS:lo_core>`` -- or ``""`` for any other link item.
+
+    >>> _core_stem("$<TARGET_OBJECTS:lo_core>"), _core_stem("m")
+    ('lo', '')
+    """
+    name = item.removeprefix("$<TARGET_OBJECTS:").removesuffix(">")
+    return name.removesuffix("_core") if name.endswith("_core") else ""
+
+
+def _references(cfg: dict) -> "list[tuple[str, tuple]]":
+    """``(where, what)`` for every manifest key naming something a remove
+    can take away (gh-2962). *what* is what :func:`_resolves` asks about.
+
+    The ``[[app]]`` rows, record readers, ``create_core`` and a module's
+    guest views are refused by their own checks, which name a command.
+    """
+    refs: "list[tuple[str, tuple]]" = []
+
+    def deps(where: str, names: list) -> None:
+        for name in names:
+            refs.append((where, ("core", str(name).removesuffix("_core"))))
+
+    def links(where: str, names: list) -> None:
+        for name in names:
+            if stem := _core_stem(str(name)):
+                refs.append((where, ("core", stem)))
+
+    def classes(where: str, rows: list) -> None:
+        for row in rows:
+            if isinstance(row, dict) and row.get("object"):
+                at = f"{where} `{row.get('name')}`"
+                refs.append((at, ("class", str(row["object"]))))
+
+    def releases(where: str, comp: str, view: str, rows: list) -> None:
+        for m in rows:
+            for name in m.get("releases") or []:
+                at = f"{where} `{m.get('name')}` releases"
+                refs.append((at, ("method", comp, name, view)))
+
+    for comp in C.components(cfg):
+        deps(
+            f"[{comp}] depends_on",
+            C.every_link_name(C.depends_on_raw(cfg, comp)),
+        )
+        links(
+            f"[{comp}] extra_link_libs",
+            C.every_link_name(C.component_link_entries(cfg, comp)),
+        )
+        classes(f"[[{comp}.init_params]]", cfg[comp].get("init_params") or [])
+        releases(f"[[{comp}.methods]]", comp, "", C.methods(cfg, comp))
+        for view in C.views(cfg, comp):
+            cls = str(view.get("class_name") or "")
+            at = f"view '{cls}' of '{comp}'"
+            classes(f"{at} init_params", view.get("init_params") or [])
+            releases(f"{at} methods", comp, cls, C.view_methods(view))
+            for name in view.get("exclude_methods") or []:
+                refs.append(
+                    (f"{at} exclude_methods", ("method", comp, name, ""))
+                )
+            for name in view.get("exclude_properties") or []:
+                refs.append(
+                    (f"{at} exclude_properties", ("property", comp, name))
+                )
+    for mod in C.modules(cfg):
+        where = f"[module.{mod}]"
+        # gh-2955: `test_only` rows are read too: the C test links them.
+        links(
+            f"{where} extra_link_libs",
+            C.every_link_name(C.module_link_entries(cfg, mod)),
+        )
+        # A plain module's `depends_on` is not read (gh-2954).
+        if not C.module_kind(cfg, mod):
+            continue
+        deps(
+            f"{where} depends_on",
+            C.every_link_name(C.capsule_depends_on(cfg, mod)),
+        )
+        if backing := C.capsule_backing(cfg, mod):
+            refs.append((f"{where} backing", ("component", backing)))
+        if not C.is_composer_module(cfg, mod):
+            continue
+        src = C.composer_source(cfg, mod)
+        classes(f"{where} source field", src.get("fields") or [])
+        gen = src.get("generates") or {}
+        for key, name in (
+            ("source object", src.get("object")),
+            ("source.generates generator", gen.get("generator")),
+        ):
+            if name:
+                refs.append((f"{where} {key}", ("component", str(name))))
+        for name in gen.get("methods") or []:
+            at = f"{where} source.generates methods"
+            refs.append((at, ("method", str(gen.get("generator")), name, "")))
+    for lib in C.project_libraries(cfg):
+        links(f"[project.libraries.{lib.name}] cores", list(lib.cores))
+    return refs
+
+
+def _resolves(cfg: dict, what: tuple, kept: "frozenset[str]") -> bool:
+    """Whether *what* (:func:`_references`) names something *cfg* declares.
+    *kept* are OBJECT libraries a remove leaves built though no table of
+    theirs remains (a module's collocated object, gh-2141)."""
+    kind, name = what[0], what[1]
+    if kind == "core":
+        return (
+            name in C.components(cfg)
+            or name in kept
+            or any(
+                C.module_paths(m).cname == name
+                and bool(C.module_functions(cfg, m))
+                for m in C.modules(cfg)
+            )
+        )
+    if kind == "component":
+        return name in C.components(cfg)
+    if kind == "class":
+        try:
+            C.resolve_object_ref(cfg, name)
+        except ValueError:
+            return False
+        return True
+    if kind == "property":
+        return what[2] in {p.get("name") for p in C.properties(cfg, name)}
+    _, comp, member, view_class = what
+    have = {m.get("name") for m in C.methods(cfg, comp)}
+    view = C._find_view(cfg, comp, view_class) if view_class else None
+    if view:
+        have -= set(view.get("exclude_methods") or [])
+        have |= {m.get("name") for m in C.view_methods(view)}
+    return member in have
+
+
+def _spelled(what: tuple) -> str:
+    """*what* (:func:`_references`) as a refusal names it."""
+    if what[0] in ("method", "property"):
+        return f"{what[1]}.{what[2]}"
+    return what[1]
+
+
+def _refuse_dangling(
+    cfg: dict,
+    after: dict,
+    what: str,
+    kept: "frozenset[str]" = frozenset(),
+) -> None:
+    """Refuse a remove that would leave a manifest reference naming nothing
+    (gh-2962).
+
+    *after* is *cfg* as the remove would leave it. Each reference *after*
+    still makes that resolved in *cfg* and no longer does is named, and
+    nothing is written: this runs first. ``--force`` skips the confirmation
+    and no refusal, here as for an app (:func:`_refuse_what_an_app_names`).
+    """
+    broken = [
+        f"{where} names '{_spelled(ref)}'"
+        for where, ref in _references(after)
+        if _resolves(cfg, ref, kept) and not _resolves(after, ref, kept)
+    ]
+    if broken:
+        raise Refusal(
+            f"removing {what} would leave these naming nothing: "
+            f"{'; '.join(dict.fromkeys(broken))}. Drop each entry from the "
+            "manifest and run `jm apply`, or remove what holds it, first "
+            "(--force does not override this; gh-2962)."
+        )
+
+
+def _without_member(
+    cfg: dict, obj: str, view_class: str, key: str, name: str
+) -> dict:
+    """*cfg* as removing *obj*'s (or its view's) member *name* from *key*
+    would leave it."""
+    after = copy.deepcopy(cfg)
+    owner = C._find_view(after, obj, view_class) if view_class else after[obj]
+    owner[key] = [e for e in owner.get(key, []) if e.get("name") != name]
+    return after
 
 
 def _remove_app(root: Path, cfg: dict, name: str, force: bool) -> None:
@@ -1098,6 +1483,7 @@ def _remove_method(
 ) -> None:
     # gh-2922: before any edit -- what dropping the member drops.
     _before = _bound_before(root, cfg, obj)
+    _named_before = _named_headers(cfg, obj)
     # gh-1591: the C names these messages point at.
     csym = CSYM.stem(cfg, obj)
     pkg = C.project_name(cfg)
@@ -1113,6 +1499,11 @@ def _remove_method(
         cfg,
         C.component_module(cfg, obj),
         f"remove method '{name}' from {where}",
+    )
+    _refuse_dangling(
+        cfg,
+        _without_member(cfg, obj, view_class, "methods", name),
+        f"method '{name}' from {where}",
     )
     if not _confirm(f"Remove method '{name}' from {where}?", force):
         print("Aborted.")
@@ -1145,6 +1536,8 @@ def _remove_method(
     if builtin:
         cfg.setdefault(obj, {})["_reglue"] = (name, view_class)
     _regenerate_object_bindings(root, cfg, obj, pkg, _before)
+    # gh-2962: a header only this method's params named stays included.
+    kept_includes = _kept_header_includes(root, cfg, obj, _named_before)
     # gh-1951: a varargs method's function is in its own file, not _core.c.
     varargs = truthy(entry.get("varargs"))
     home = C.varargs_core_c(obj, name) if varargs else _body_home(cfg, obj)
@@ -1175,7 +1568,44 @@ def _remove_method(
             + _bench_still_calls(root, obj, sym)
         )
     print()
-    print(f"Done!  Method '{name}' removed." + (note if binds else ""))
+    print(
+        f"Done!  Method '{name}' removed."
+        + (note if binds else "")
+        + "".join(f"\n{n}" for n in kept_includes)
+    )
+
+
+def _kept_header_includes(
+    root: Path, cfg: dict, obj: str, named_before: "set[str]"
+) -> "list[str]":
+    """A note for each include the removal left in *obj*'s ``_core.h`` that no
+    param, view or dependency names any more (gh-2962).
+
+    jm never removes it: the C the remove leaves may spell the header's types,
+    and so may other C, and jm cannot prove nothing does. The note names the
+    file and line, so the author can delete it once nothing uses the header;
+    `status` lists it as UNLINKED INCLUDE. Read by the one reader `status`
+    uses (:func:`_init.unneeded_includes`), so an include a dependency still
+    needs, one in a comment, or one spelled another way is judged the same.
+    """
+    from ._init import unneeded_includes
+
+    rel = INC.core_h(root, obj, cfg).relative_to(root).as_posix()
+    return [
+        f'  note: #include "{inc}" stays in {rel}:{line}: no param, view or '
+        "dependency names it now. Delete it once nothing in your C uses "
+        "that header."
+        for line, inc in unneeded_includes(root, cfg, obj, only=named_before)
+    ]
+
+
+def _named_headers(cfg: dict, comp: str) -> "set[str]":
+    """Every header a key of *comp*'s names (gh-2962), and the ones its
+    core includes for a view's params, which may sit in the parent's table
+    (gh-3001): :func:`_config.param_headers`."""
+    return set(K.header_values(cfg.get(comp))) | set(
+        C.param_headers(cfg, comp)
+    )
 
 
 def _unlist_varargs_source(
@@ -1251,6 +1681,11 @@ def _remove_property(
         cfg,
         C.component_module(cfg, obj),
         f"remove property '{name}' from {where}",
+    )
+    _refuse_dangling(
+        cfg,
+        _without_member(cfg, obj, view_class, "properties", name),
+        f"property '{name}' from {where}",
     )
     if not _confirm(f"Remove property '{name}' from {where}?", force):
         print("Aborted.")
@@ -1501,6 +1936,7 @@ def _remove_view(
     from ._view import ctors_of
 
     pkg = C.project_name(cfg)
+    _named_before = set(K.header_values(cfg.get(obj)))
     entry, where = _owner(cfg, obj, class_name)
     views = C.views(cfg, obj)
     frag = binding_sources(root, cfg, obj)[1 + views.index(entry)]
@@ -1516,6 +1952,13 @@ def _remove_view(
         if m.get("fn") or m.get("name") not in parents
     )
     _refuse_hand_written(cfg, C.component_module(cfg, obj), f"remove {where}")
+    cores = tuple(dict.fromkeys((obj, home)))
+    named_before = {core: _named_headers(cfg, core) for core in cores}
+    after = copy.deepcopy(cfg)
+    after[obj]["views"] = [
+        v for v in C.views(after, obj) if v.get("class_name") != class_name
+    ]
+    _refuse_dangling(cfg, after, where)
     if not _confirm(f"Remove {where} and its binding?", force):
         print("Aborted.")
         return
@@ -1538,16 +1981,29 @@ def _remove_view(
     for host in hosts:
         if host != module:
             _regenerate_module(root, cfg, host, pkg)
+    # gh-2962: a header only this view's params named stays included, in
+    # the parent's core and in the one that held the constructor.
+    kept_includes = [
+        note
+        for core in cores
+        for note in _kept_header_includes(root, cfg, core, named_before[core])
+    ]
     print()
     print(
         f"Done!  View '{class_name}' removed."
+        + "".join(
+            f"\n{n}"
+            for n in _kept_header_includes(root, cfg, obj, _named_before)
+        )
         + "".join(
             f"\n  note: {'(), '.join(fns)}() "
             f"remain{'s' if len(fns) == 1 else ''} in "
             f"{_body_home(cfg, core)} — "
             f"delete {'it' if len(fns) == 1 else 'them'} by hand."
             for core, fns in left.items()
+            if fns
         )
+        + "".join(f"\n{n}" for n in kept_includes)
     )
 
 
@@ -1595,6 +2051,12 @@ def _remove_function(
     _refuse_hand_written(
         cfg, module, f"remove function '{name}' from '{module}'"
     )
+    # The last function ends the module's core (gh-1479).
+    after = copy.deepcopy(cfg)
+    after["module"][module]["functions"] = [
+        f for f in C.module_functions(cfg, module) if f.get("name") != name
+    ]
+    _refuse_dangling(cfg, after, f"function '{name}'")
     if not _confirm(
         f"Remove function '{name}' from module '{module}'?", force
     ):

@@ -131,6 +131,9 @@ def test_renumber_accepts_it_on_purpose(project):
 def test_an_enum_with_enumerators_is_never_compared(project):
     """Each value binds to its C constant, so its number is pinned."""
     _values(project, ["a", "b"], enumerators=["M_A", "M_B"])
+    # gh-2948: a kept binding written before the constants converts by
+    # position, which `apply` refuses; this one is rendered under them.
+    (project / "native" / "src" / "m" / "m_ext_o.c").unlink()
     _ok(project, "apply")
     assert C.APPLIED_ENUMS not in C.load(project)["project"]
     _values(project, ["b", "a"], enumerators=["M_B", "M_A"])

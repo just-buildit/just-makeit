@@ -107,7 +107,7 @@ def test_each_param_kind_parses_as_its_stub_says(tmp_path):
         assert got and got.group(1) == fmt, (method, got and got.group(1))
     # The choice string is validated to its `[[enum]]` int, and the path
     # converted -- not an `int` or a `double` parsed in their place.
-    assert "_enum_index_E" in _wrapper(ext, "pick")
+    assert "_enumfind_E" in _wrapper(ext, "pick")
     assert "PyUnicode_FSConverter" in _wrapper(ext, "rd")
 
 
