@@ -131,7 +131,7 @@ def test_the_scope_is_the_live_docs_only(tmp_path: Path):
         "docs/llms.txt:1:",
         "bootstrap.toml:1:",
     ):
-        assert hit in r.stdout, r.stdout
+        assert hit in r.stdout.replace("\\", "/"), r.stdout
     for miss in ("CHANGELOG", "changelog.d", "CONTRIBUTING", "untracked"):
         assert miss not in r.stdout, r.stdout
 
