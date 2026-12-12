@@ -136,13 +136,40 @@ def test_the_scope_is_the_live_docs_only(tmp_path: Path):
         assert miss not in r.stdout, r.stdout
 
 
-def test_the_changelog_is_refused_as_an_argument(tmp_path: Path):
-    """An explicit file list cannot drag history into the gate either."""
-    f = tmp_path / "CHANGELOG.md"
-    f.write_text("- MSYS2 support.\n", encoding="utf-8")
-    r = _run(Path("CHANGELOG.md"), cwd=tmp_path)
+@pytest.mark.parametrize(
+    "spell",
+    [
+        lambda d: Path("CHANGELOG.md"),
+        lambda d: d / "CHANGELOG.md",
+        lambda d: Path("docs/../CHANGELOG.md"),
+        lambda d: Path("changelog.d/docs/x.md"),
+        lambda d: d / "docs" / ".." / "changelog.d" / "docs" / "x.md",
+    ],
+    ids=["relative", "absolute", "dotdot", "fragment", "abs-dotdot-fragment"],
+)
+def test_the_changelog_is_refused_as_an_argument(tmp_path: Path, spell):
+    """An explicit file list cannot drag history into the gate either,
+    however the path is spelled (Copilot's review of #3053)."""
+    for rel in ("CHANGELOG.md", "changelog.d/docs/x.md", "docs/.keep"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("- MSYS2 support.\n", encoding="utf-8")
+    r = _run(spell(tmp_path), cwd=tmp_path)
     assert r.returncode == 2, r.stdout
     assert "history" in r.stdout, r.stdout
+
+
+@pytest.mark.parametrize(
+    "name", ["CHANGELOG.md.notes.md", "changelog.d.md", "docs/CHANGELOG.md"]
+)
+def test_a_name_that_only_starts_like_history_is_read(tmp_path: Path, name):
+    """Whole path components decide it: a neighbor whose name merely
+    begins with the changelog's is a live page, and it is checked."""
+    f = tmp_path / name
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("Use Git Bash.\n", encoding="utf-8")
+    r = _run(Path(name), cwd=tmp_path)
+    assert r.returncode == 1, r.stdout
+    assert "Git Bash" in r.stdout, r.stdout
 
 
 def test_the_repo_is_clean():
