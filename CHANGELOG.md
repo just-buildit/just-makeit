@@ -1,5 +1,164 @@
 ## [Unreleased]
 
+## [0.142.0] — 2026-12-10
+
+### Added
+
+- `jm bench <file.py>` runs only the named benchmark file. Names resolve to the project's own paths, so `./`-prefixed and absolute spellings work and a file named twice runs once. A name outside the project, a non-file, or a file with no benchmark exits 1 naming it (#3047).
+
+## [0.141.0] — 2026-12-09
+
+### Added
+
+- **`extra_link_libs` takes `{ name = "x", test_only = true }` (gh-2955).** A library only a C test calls, and which is no jm component for `depends_on` to name, had no spelling but a plain entry, which put it on the core's PUBLIC link line for every consumer. The table form, `depends_on`'s own, links it into the C test and benchmark and nowhere else: not the core, the extension, `lib<pkg>` or the installed `.pc` and CMake config. It works on an object and a plain module; a `kind` module, which has no C test, and any unknown key are refused. With it, a collocated object's own `extra_link_libs`, which reached only the module extension, now reach its core, C test, benchmark and `lib<pkg>` too.
+
+### Fixed
+
+- **No name jm derives from an `[[enum]]` can equal another (gh-2948).** An
+    enum named `index` made its table `_enum_index`, jm's own lookup: `apply`
+    exited 0 and the extension did not compile, as it did for a constant-bound
+    `k` beside `k_c`, a function enum `Gate_level` beside class `Gate`'s
+    `level`, and constant-bound params `k` and `k_i`. A module-wide table is
+    still `_enum_<name>`; a class's is `_enum_<len>_<Class>_<name>`, constants
+    `_enumval_…`, reverse lookups `_enumstr_…`, the lookup `_enumfind`.
+    `apply` (and a member verb) renames them in kept fragments; a hand-written
+    `*_extra.c` / `*_prologue.c` spelling an old name is refused, naming the
+    new one. An enum edited under a kept fragment now moves its constants,
+    reverse lookup and range check with its strings (they were left behind,
+    reading past an array), and an edit a body cannot follow is refused. Two
+    `[[enum]]` rows one extension would publish as one attribute (names
+    differing only in case, or one name twice with other choices) are
+    refused. Behaviour change: a project already declaring such a pair is
+    refused as it loads, `status` and `upgrade` included, until one is
+    renamed.
+
+- **CI's slow `test` legs run in shards, each leg under a budget it is gated against (gh-2949, gh-2567).** On a full-matrix run the same suite took 23-31 min on arm, 26-51 on ubuntu-latest and 21-55 on macOS, set by the CPU each runner drew: an EPYC 7763 is about 2.3x slower per test than arm's Neoverse-N2, and a 3-core macOS runner takes over twice a 5-core one. ubuntu-latest now splits the suite in two by test file and macOS in three (`make test TEST_SHARD=K/N`, the Coverage jobs' `--jm-shard`), and every leg's `timeout` is declared once per OS in the `legs` step's MATRIX: 50 min for the sharded OSes, 55 for arm, replacing the 90-minute stopgap. A leg's last step, `make ci-leg-margin`, fails it past 75% of that budget, naming the CPU it drew, so a suite growing toward its timeout goes red by name before the clock cancels it. A runner label can also draw a host 1.3x slower across every file, so each budget holds the slowest measured leg under 60% of it, and the leg that runs gh-2057's whole matrix is split in three. The suite itself is cheaper too: `test_gh1985`'s source derivation runs once per process (gh-2097: 251 to 47 worker-seconds in the Coverage jobs, 133 to 40 locally), and `test_gh1181` builds its project once per worker and copies it (86 to 30).
+
+- **`jm apply` and the member verbs no longer redo the same pass over a file for every member (gh-2949).** Reconciling a module object's binding fragment asked `_extract_c_function_bodies` of the same text about 225 times per command, each a character-by-character scan, and regenerating a `.pyi` re-split the whole stub once per member to find each one's offsets; both made a command quadratic in the size of what it reconciled. Each now answers a given text once per command, keyed by the text itself, so a file rewritten mid-command is a new question. Measured on one large project (every numeric scalar on every face, 130 commands): 66.4 s before, 56.2 s after (-15%); `make test` 455 s to 408 s on one machine. `tests/test_gh2949_content_keyed_caches.py` holds that a different text, or the other static flag, is never answered from the cache.
+
+- **A dependency's `#include` leaves the public header with its link (gh-2954).** A `depends_on` entry flipped to `test_only`, or removed, left the core's PUBLIC link line while the include jm had written into `<comp>_core.h` stayed, and nothing reported it; a standalone object scaffolded with a `test_only` entry got the include outright. jm now tags each line it writes `/* jm:depends_on <name> */`, and `apply` removes a line still reading exactly so; an include you wrote, or a tagged one you added to, stays. Lines an earlier jm wrote carry no tag, so jm cannot tell them from yours: `status` lists the ones naming a `test_only` dependency as `UNLINKED INCLUDE` (advisory) for you to delete. The same entry is now read one way everywhere: a row with an unknown key (`testonly`), no `name` or a non-boolean flag is refused instead of shipping; `jm app --object` no longer raises on a table entry or links a `test_only` one; a `test_only` core is no longer folded into `lib<pkg>` by its dependent; and `view --create-core` refuses a `test_only` link.
+
+- **A collocated object's own `extra_include_dirs` reach its build (gh-2955).** The object named for its module shares the module's CMakeLists, and the rebuild wrote its core with the module's include directories alone: the object's own reached no line, so a core including a header from one did not compile. They are on the core now, as a member object's are, and so reach its test, benchmark and extension.
+
+- **With `create_impl`, nothing generated says what a field holds after
+    construction (gh-2959).** The class Examples read each state field back at
+    its declared default, and the generated C and Python accessor tests
+    asserted it, so a body that set a field to anything else shipped a red
+    CTest, a red pytest and a red doctest. An object declaring `create_impl`
+    or `create_impl_file` now claims no initial value; the accessors are still
+    round-tripped.
+
+- **`jm object --impl create::` records the body it lifts (gh-2959).** The
+    manifest said nothing about it, so the class Examples read each state field
+    back at its default and the generated accessor tests asserted it, over a
+    body jm had not written. The lifted body, after `--replace`, is now an
+    inline `create_impl`, so `apply`, `regenerate` and `add` re-stamp it.
+    Behaviour change: two bodies that were accepted are now refused. For one
+    holding a `{component}`-family placeholder, rewrite it as you lift, e.g.
+    `--replace '{component}::gain'`. For an empty one, drop `--impl create::`;
+    jm then writes `create()` itself, assigning the state fields.
+
+- **A view's class Examples no longer claim what its constructor decides
+    (gh-2959).** A view that takes its parent's arguments read the parent's
+    state back at the declared defaults, and demonstrated "Reset restores
+    defaults", though its constructor is a C function the author writes. Like
+    a view with its own `init_params`, it now shows only how it is built, in
+    the `.pyi` and in `tp_doc`. Its `Parameters` block is unchanged.
+
+- **A remove no longer leaves the manifest, or C that stays, naming what it deleted (gh-2962).** `jm remove` took out a component that another's `depends_on`, `extra_link_libs`, `[project.libraries]`, `object` init param, `backing` or composer generator still named, a view or capsule property an `object` param resolved to, and a method or property another's `releases` or a view's exclusions named; and `remove object` / `remove module` deleted files that a `header`, `core_header` or `*_impl_file` key, or an `#include` in a C file that stays (hand-written ones too, a link by its name and its target), still named. It exited 0 and the next build or command failed. Each is now refused, listing every blocker (the member, or the file and line) and the steps that clear it; `--force` does not override it, and nothing is written. An `#include MACRO` cannot be read and is warned about. A param header's `#include` in `_core.h` is not removed by `remove`, `apply` or `status`, because jm cannot prove no C uses the header: it is tagged `/* jm:header <path> */`, `jm remove method` and `jm remove view` name it by file and line, and `jm status` lists it as an advisory `UNLINKED INCLUDE` (the path is the JSON `header` field) once no param, view or dependency names it. Where a dependency's header is also a param's, the param rule wins. `jm regenerate` without `--discard` can still take includes out (gh-3019). `jm remove view` of a `create_core` view no longer prints `note: () remain in lo_core.c`.
+
+- **A changelog fragment holding a literal `\n` is refused before it ships (gh-2963).** 0.140.0's notes shipped a bullet whose line breaks were the two characters backslash and `n`, written through an escaped string and promoted verbatim. The vendored `scripts/changelog.py` (just-buildit.github.io#258) now refuses a literal `\n`, `\t` or `\r` outside code, and names the file and line. Code means a code span, a fenced block or an indented code block. `make changelog-check` refuses a fragment or a reworded `[Unreleased]` line that holds one. `make changelog-assemble` refuses to write a release while `[Unreleased]` holds one. A Windows path, regex or LaTeX in prose (`C:\new`, `$\theta$`) trips it too: put it in a code span.
+
+- **A `test_only` link library that reaches no target is warned about (gh-2983).** On a plain `[module.<m>]` with no functions and no object of its own name, the module has no C test, so the row linked nothing and nothing said so.
+
+- **`jm object --impl reset::` records the body it lifts (gh-2991).** The
+    manifest said nothing about it, so `jm status` reported the new object's
+    `.pyi` and pytest file `STALE`, and `jm apply` wrote back a claim that
+    `reset()` restores every declared default, over a body jm had not
+    written. The lifted body, after `--replace`, is now an inline
+    `reset_impl`, so `apply`, `regenerate` and `add` re-stamp it.
+    Behaviour change: three things that were accepted are now refused.
+    `--impl reset::` with `--no-reset`, which dropped the body without
+    saying so: drop one of the two flags. And two bodies. For one
+    holding a `{component}`-family placeholder, rewrite it as you lift, e.g.
+    `--replace '{component}::gain'`. For an empty one, drop `--impl reset::`;
+    jm then writes `reset()` itself, assigning the state fields.
+
+- **Generated tests pass a required init-param beside an `--array-arg`
+    (gh-2992).** An object with an `--array-arg`, state and a required
+    init-param got a `test_getter_setter` and a `test_reset` that built it
+    from the array alone, so both failed with `TypeError`. They now pass the
+    same arguments every other generated test does.
+
+- **A class's `Parameters` list what its constructor takes (gh-2992).** The
+    section listed array state and `no_ctor` fields, which raise
+    `TypeError`, left out every `--array-arg`, and kept declaration order
+    where the constructor puts required arguments first. The `.pyi`
+    `__init__` and the class Examples of a module object disagreed with the
+    binding the same way, and a standalone object's `__init__` left out its
+    `--array-arg`s. All now follow the binding's keyword list. `jm apply`
+    rewrites the affected docstrings and signatures.
+
+- **An accessor a header `_core.h` includes already declares is not declared again, for a standalone object as for a module object (gh-3001).** `jm property`, `jm method` and `jm apply` added a prototype to `_core.h` when `_core.h` itself had none, so an author whose own header (included from `_core.h`, directly or through others) declared the function got `conflicting types for 'row_count'`; one who wrote it `static inline` or as a macro also got a definition of it in `_core.c`. A name any header `_core.h` reaches declares, as a prototype, a `static inline` function or a macro, is left to that header, with any signature; so is a name `_core.h` itself `#define`s. The definitions `apply` and `jm property` look for now include those headers' and a macro's.
+
+- **A view's capsule param `header` now reaches `_core.h`, so the scaffold builds (gh-3001).** The `header` of a param a view declares, on one of its `init_params` or a method's `params`, was never included: `jm view` and `jm apply` wrote C naming a type nothing declared. A view's init-param headers now go to the `_core.h` declaring its `create_fn` (the parent's, or the `create_core` object's) and its method params' to the parent's, on the line tagged `/* jm:header <path> */`; `jm remove view` keeps the line and names it (gh-2962: jm never removes a param header's include). A header that includes the `_core.h` it would be written into, directly or through others, is not written: `apply` makes no change when `_core.h` already has the type, refuses before writing anything (naming the include cycle and the fix) when it provably lacks it, and warns when jm cannot tell. A view method or property added by editing the manifest got no prototype either; `apply` now adds it, and `status` reports one that is missing. A container property's count, key and value accessors, added the same way to a module object or a view, are declared too.
+
+- **A view of an object with an `--array-arg` or a `no_ctor` field builds**
+    (gh-3005). The view's binding passed the object's arrays to `create_fn`,
+    and left out its `no_ctor` fields, while the prototype jm declared and
+    stubbed dropped the arrays and took the fields, so the extension did not
+    compile. Both are now rendered from one list. A header jm already wrote
+    keeps the old prototype: `jm status` reports it as `CTOR`, naming the
+    declaration and the `_core.c` definition to change and printing the
+    prototype to paste. `apply` rewrites neither.
+
+- **A command no longer warns of a `status --check` failure it has just fixed (gh-3011).** `jm property <obj> _capsule`, and an `apply` of the same declaration, warned that `destroy` and `__exit__` lacked a safety guard and that this failed `jm status --check` (`GUARD`), then wrote both teardowns itself, and the check passed. `jm record` did the same for a record's field table. The question was asked half way through the reconcile of a module's binding fragment. It is asked now of the fragment the command leaves in the tree, so the warning names what `status` reports: a teardown you edited, or a file `status_allow` keeps, is still named. And `jm add --state`, which regenerates a module and then applies the manifest, prints such a warning once, not twice: only its apply asks.
+
+- **Refreshing a prototype in `_core.h` no longer deletes the author's lines
+    above it, adds a conflicting second prototype, or leaves one stale**
+    (gh-3018). When a prototype differs from the manifest's, `apply` and the
+    verbs that sync a header (`method`, `property`, `view`) replace it. The
+    lookup took everything from the first earlier line that began with an
+    identifier, so a macro use with no `;` (`P_LIMIT(o)`) above a wrapped
+    prototype, and the comment documenting it, were deleted with it, and
+    `apply` exited 0. Now only the prototype changes: its name and parameter
+    list are found by their parentheses, and what stands above the return
+    type is kept. When the return type itself changes beneath something that
+    may be the author's (a macro use, an export or attribute macro), jm
+    cannot tell where the prototype starts and refuses, naming the header and
+    the line, before anything is written.
+
+    - **An unmatched quote** (`don't` in an `#if 0`, `#error can't` in an
+        unused `#ifdef`) no longer hides the real prototype, which made `apply`
+        add a second one that did not compile. `_code_mask` now ends a string or
+        character literal at its line (a line splice continues it, and the
+        newline is kept), and a `//` comment runs on past a splice, as C reads
+        it. The mask is the same length as the text, with the same lines.
+    - **Every declaration is updated.** A prototype under `#ifdef P_WIDE` and
+        another under `#else` are both rewritten, planned before anything is
+        written; one in `#if 0` is left alone; two that differ from each other
+        and both need to change are refused, naming each line. `declared_return`
+        answers only when they agree.
+    - **An attribute between the `)` and the `;`** (`JM_COLD`,
+        `__attribute__((x))`, `[[nodiscard]]`) is kept, and the prototype is
+        found, so nothing is added beside it.
+    - **A declaration is added only where the header shows it missing.** A
+        mention in a comment, a string, a macro body, a call or an `#if 0` does
+        not stop it; a use at file scope that jm cannot read refuses, naming
+        the line, and changes nothing.
+    - A one-line `/** doc */` above a refreshed prototype is left as it is:
+        its `@param` lines were written in front of the `/**`, and the header
+        stopped compiling. A header with nothing to change is not rewritten;
+        one that is changed is written with LF line ends, as always.
+
+- **`jm bench` launches only the files that hold a benchmark (gh-3044).** The
+    Python side gave every file `python_files` matched its own
+    `pytest --benchmark-only` run, and a plain test file's run selected
+    nothing: on doppler 417 of 523 launches a pass, 142 s of 885 s. The
+    listing now keeps a test only if `benchmark` is in its fixture closure,
+    so a benchmark in a `test_*.py` file, or one reaching the fixture through
+    a conftest fixture, still runs.
+
 ## [0.140.1] — 2026-11-29
 
 ### Fixed

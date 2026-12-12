@@ -4060,7 +4060,7 @@ def _sync_aggregates(
                 obj_h,
                 obj,
                 C.depends_on_raw(cfg, obj),
-                extra=C.param_headers(cfg, obj),
+                extra=C.param_header_types(cfg, obj),
                 root=root,
             ):
                 updated.append(obj_h)
@@ -4369,6 +4369,9 @@ def _declared_method_decls(cfg: dict, comp: str, temp_root: Path) -> list[str]:
     Which names to offer comes from the manifest, so an unrelated declaration
     in the temp header is not swept along. `variable_output` methods declare a
     sibling `_max_out`, and it is as undeclared as its method.
+
+    gh-3001: a view's methods are bodies of its parent's core too, and one
+    added by editing the manifest got a call and a stub but no prototype.
     """
     temp_h = INC.core_h(temp_root, comp, cfg)
     if not temp_h.exists():
@@ -4376,8 +4379,12 @@ def _declared_method_decls(cfg: dict, comp: str, temp_root: Path) -> list[str]:
     from ._init import _core_h_decl_lines
 
     want: set = set()
-    for m in C.methods(cfg, comp):
-        stem = CSYM.stem(cfg, comp)
+    stem = CSYM.stem(cfg, comp)
+    rows = list(C.methods(cfg, comp))
+    # gh-3001: what each view renders from its own entries.
+    for v in C.views(cfg, comp):
+        rows += C.resolved_view_methods(cfg, comp, v)
+    for m in rows:
         want.add(C.method_c_symbol(stem, m))
         # gh-2680: the capacity function the binding calls, the NAMED one
         # when the method declares `max_out_fn` -- so a header that already
@@ -4407,29 +4414,41 @@ def _declared_method_decls(cfg: dict, comp: str, temp_root: Path) -> list[str]:
 
 
 def _property_accessor_decls(cfg: dict, comp: str) -> list[str]:
-    """Getter/setter prototypes for *comp*'s plainly-backed properties.
+    """Accessor prototypes for the properties that call into *comp*'s core.
 
-    Only properties with no other backing: a ``field`` lives in the struct, an
-    ``expr`` is inline, a ``buf_field`` is a buffer view, and a container /
-    codec property's accessors are the user's to declare (see
-    ``_property.run``). Those shapes declare nothing here, so offering a
-    prototype for them would be wrong rather than merely redundant.
+    A plainly-backed property's getter and setter, and a container
+    property's count, key and value accessors (gh-3001), the declarations
+    ``jm property`` writes. A ``field`` lives in the struct, an ``expr`` is
+    inline and a ``buf_field`` is a buffer view: those declare nothing here,
+    so offering a prototype for them would be wrong rather than merely
+    redundant.
+
+    gh-3001: *comp*'s views' own properties too, whose accessors are
+    functions of its core. One declaration per name, the object's first: a
+    view overriding a property reads the same function.
     """
     from . import _types as _T
     from ._context._diagnostics import setter_return_type
-    from ._property import buffer_status_decls, plain_accessor_decls
+    from ._property import (
+        buffer_status_decls,
+        container_accessor_decls,
+        plain_accessor_decls,
+    )
 
     out: list[str] = []
-    for p in C.properties(cfg, comp):
+    rows = list(C.properties(cfg, comp))
+    for v in C.views(cfg, comp):
+        rows += C.view_properties(v)
+    for p in rows:
         # gh-2543: a buffer view's status function, the one C call it makes.
         out += buffer_status_decls(p, csym=CSYM.stem(cfg, comp))
+        if _T.is_container_type(p.get("type", "")):
+            out += container_accessor_decls(p, csym=CSYM.stem(cfg, comp))
+            continue
         if (
             truthy(p.get("field"))
             or p.get("expr")
             or p.get("buf_field")
-            or p.get("codec")
-            or p.get("value_fn")
-            or p.get("count_fn")
             # gh-788: a capsule property reads a pointer it already has —
             # pure glue, like expr/buf_field, so nothing is declared.
             or p.get("capsule")
@@ -4439,7 +4458,7 @@ def _property_accessor_decls(cfg: dict, comp: str) -> list[str]:
         # gh-2347: a json property's getter is declared like a plain one,
         # returning the `char *` the binding parses and frees.
         if ctype not in _T._CTYPE_META and not _T.is_json_type(ctype):
-            continue  # dict/list/tuple and friends are declared by the user
+            continue  # any other type's accessors are the user's
         out += plain_accessor_decls(
             comp,
             p["name"],
@@ -4449,7 +4468,10 @@ def _property_accessor_decls(cfg: dict, comp: str) -> list[str]:
             setter_type=setter_return_type(p),  # gh-2182
             getter_status=truthy(p.get("getter_status")),  # gh-2538
         )
-    return out
+    by_name: "dict[str, str]" = {}
+    for decl in out:
+        by_name.setdefault(re.search(r"(\w+)\s*\(", decl).group(1), decl)
+    return list(by_name.values())
 
 
 def _refresh_component_core_h(
@@ -4488,7 +4510,7 @@ def _refresh_component_core_h(
         root / rel,
         comp,
         C.depends_on_raw(cfg, comp),
-        extra=C.param_headers(cfg, comp),
+        extra=C.param_header_types(cfg, comp),
         root=root,
     ):
         changed = True
@@ -4539,11 +4561,17 @@ def _defines(source: str, name: str) -> bool:
 
     So the question is asked the way the compiler asks it, on masked source so
     a mention in a comment or a string cannot answer it: the name, an argument
-    list, and a body brace rather than a `;`.
+    list, and a body brace rather than a `;`. Or a macro of that name.
     """
     from ._docsync import _code_mask
 
     mask = _code_mask(source)
+    # gh-3001: a macro of that name provides it, and a definition written
+    # beside it would be expanded.
+    from ._init import _macro_defined
+
+    if _macro_defined(source, name):
+        return True
     for m in re.finditer(rf"\b{re.escape(name)}\s*\(", mask):
         # The brace must follow THIS argument list. gh-1951: a regex that
         # let any `)` precede it read the call in `if (name(x)) {` as a
@@ -4567,7 +4595,8 @@ def component_core_sources(root: Path, comp: str) -> "list[str]":
 
     Every ``.c`` the component owns except its own ``_core.c`` (gh-275: an
     OBJECT lib may compile sources besides it, so a definition can legitimately
-    live next door) -- **and the sacred ``_core.h``** (gh-1328).
+    live next door) -- **and the sacred ``_core.h``** (gh-1328) -- and, gh-3001, the
+    project headers that includes.
 
     The header is not an afterthought here, it is the case that bit. A
     function may be defined ``static inline`` in the header and never appear
@@ -4598,6 +4627,12 @@ def component_core_sources(root: Path, comp: str) -> "list[str]":
     hdr = INC.core_h(root, comp)
     if hdr.is_file():
         out.append(hdr.read_text(encoding="utf-8"))
+        # gh-3001: and every project header it includes -- a function
+        # defined `static inline` there, or a macro, is as defined as one
+        # in the core header itself.
+        from ._init import reached_texts
+
+        out += reached_texts(hdr)
     return out
 
 

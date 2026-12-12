@@ -673,10 +673,11 @@ endef
 # Verbatim copies the drift gate holds to canonical, alongside standard.mk
 # itself. Edit canonical and re-vendor; never edit these in place.
 # msvc-env.sh replaced ilammy/msvc-dev-cmd (node20, unmaintained) in the
-# Windows jobs. dependabot.yml is the org's Actions-pin config, published at
+# Windows jobs; msvc-env.ps1 is its twin for a native-Windows pwsh with no
+# bash. dependabot.yml is the org's Actions-pin config, published at
 # github/dependabot.yml (Pages does not serve .github/).
 VENDORED_FILES = scripts/release-watch.sh scripts/msvc-env.sh \
-                 .github/dependabot.yml
+                 scripts/msvc-env.ps1 .github/dependabot.yml
 
 # ci-docs (gh-1801 item 3): what counts as docs is the standard's CI_DOCS_RE
 # minus this. docs/examples/ is GENERATED -- copied from each example's

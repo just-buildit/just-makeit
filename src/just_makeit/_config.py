@@ -8777,29 +8777,72 @@ def param_headers(cfg: dict, component: str) -> list[str]:
     gh-790: init-params are collected too, and FIRST. A capsule-typed
     init-param puts the foreign type in the ``<comp>_create()`` prototype —
     which sits in the sacred ``_core.h`` — so without its header the header
-    does not even parse. Method params only need theirs in the binding, so
-    they are the later, weaker case; both are the same key and the same list.
+    does not even parse. Method params put theirs in the method's prototype,
+    in the same header; both are the same key and the same list.
+
+    gh-3001: a view's params are in that list too, each in the header that
+    declares the function naming its type. A view's OWN init-params are the
+    prototype of its ``create_fn``, so they go where that is declared
+    (:func:`view_create_core`): the parent, or the object ``create_core``
+    names, of whatever module the view's class lives in. A view that
+    inherits the parent's init-params adds nothing: the parent's header
+    already includes theirs, and a ``create_core`` object includes the
+    parent's header. A view's method params go to the parent, whose core
+    holds every view method.
+
+    >>> cfg = {"o": {"views": [{"class_name": "V", "create_fn": "o_v",
+    ...     "init_params": [{"name": "t", "type": "t_t *", "header": "t.h"}],
+    ...     "methods": [{"name": "m", "params": [
+    ...         {"name": "u", "type": "u_t *", "header": "u.h"}]}]}]},
+    ...     "app": {}}
+    >>> param_headers(cfg, "o")
+    ['t.h', 'u.h']
+    >>> cfg["o"]["views"][0]["create_core"] = "app"
+    >>> param_headers(cfg, "o"), param_headers(cfg, "app")
+    (['u.h'], ['t.h'])
     """
-    out: list[str] = []
-    # Distinct names on purpose: an init-param is a TUPLE and a method param is
-    # a DICT, so one loop variable for both reads as if they were the same
-    # shape and type-checks as neither.
-    for ip in init_params(cfg, component):
-        h = ip[11] if len(ip) > 11 else ""
-        if h and h not in out:
-            out.append(h)
-    for m in methods(cfg, component):
-        for mp in m.get("params") or []:
-            h = mp.get("header", "")
-            if h and h not in out:
-                out.append(h)
+    return list(param_header_types(cfg, component))
+
+
+def param_header_types(cfg: dict, component: str) -> "dict[str, list[str]]":
+    """:func:`param_headers`, each header with the C types the params that
+    name it declare (gh-3001): what the include has to provide the core.
+
+    >>> cfg = {"o": {"methods": [{"name": "m", "params": [
+    ...     {"name": "t", "type": "t_t *", "header": "t.h"}]}]}}
+    >>> param_header_types(cfg, "o")
+    {'t.h': ['t_t *']}
+    """
+    # An init-param is a TUPLE and a method param is a DICT, so the two are
+    # gathered apart and then read one way each.
+    ctor_rows = list(init_params(cfg, component))
+    method_rows = list(methods(cfg, component))
+    for owner in components(cfg):
+        for view in views(cfg, owner):
+            own = view.get("init_params")
+            if own and view_create_core(cfg, owner, view) == component:
+                ctor_rows += view_init_params(cfg, owner, view)
+            if owner == component:
+                method_rows += view_methods(view)
+    named = [(ip[11], ip[1]) if len(ip) > 11 else ("", "") for ip in ctor_rows]
+    named += [
+        (mp.get("header", ""), mp.get("type", ""))
+        for m in method_rows
+        for mp in m.get("params") or []
+    ]
+    out: "dict[str, list[str]]" = {}
+    for header, ctype in named:
+        if header:
+            types = out.setdefault(header, [])
+            if ctype and ctype not in types:
+                types.append(ctype)
     # gh-1310: a macro family's header is one more include the sacred header
     # cannot parse without -- its `DECLARE_...(...)` line invokes a macro
     # defined there. Same list, so every path that includes the headers above
     # (both renders and both `apply` injections) includes this one too.
     fam = core_family(cfg, component)
-    if fam and fam.header and fam.header not in out:
-        out.append(fam.header)
+    if fam and fam.header:
+        out.setdefault(fam.header, [])
     return out
 
 
