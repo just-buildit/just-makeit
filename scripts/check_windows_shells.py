@@ -50,6 +50,7 @@ Exit 1 naming each hit as ``file:line: text``, 0 otherwise.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -71,23 +72,53 @@ SCOPE = (
     "bootstrap.toml",
 )
 
-#: History, never live guidance (see the docstring).
-HISTORY = ("CHANGELOG.md", "changelog.d/")
+#: History, never live guidance (see the docstring): the changelog file
+#: itself, and every fragment under the ``changelog.d`` directory.
+HISTORY_FILE = "CHANGELOG.md"
+HISTORY_DIR = "changelog.d"
+
+
+def is_history(path: Path) -> bool:
+    """True when *path* is the changelog or a fragment beneath changelog.d/.
+
+    The one test both the default file list and an explicit argument list
+    go through. *path* is normalized against the working directory (the
+    repo root, where lint runs) first, so the same file is classified the
+    same way however it is spelled -- relative, absolute, or through
+    ``..`` -- and the comparison is on whole path components, so a
+    neighbor whose name merely starts with the changelog's is not history.
+
+    Examples
+    --------
+    >>> is_history(Path("CHANGELOG.md"))
+    True
+    >>> is_history(Path.cwd() / "CHANGELOG.md")
+    True
+    >>> is_history(Path("docs/../changelog.d/docs/x.md"))
+    True
+    >>> is_history(Path("CHANGELOG.md.notes.md"))
+    False
+    >>> is_history(Path("changelog.d.md"))
+    False
+    >>> is_history(Path("docs/CHANGELOG.md"))
+    False
+    """
+    parts = Path(os.path.relpath(os.path.abspath(path), os.getcwd())).parts
+    return parts == (HISTORY_FILE,) or (
+        len(parts) > 1 and parts[0] == HISTORY_DIR
+    )
 
 
 def tracked_docs() -> List[Path]:
-    """Every tracked file in :data:`SCOPE`, minus :data:`HISTORY`."""
+    """Every tracked file in :data:`SCOPE` that is not :func:`is_history`."""
     out = subprocess.run(
         ["git", "ls-files", "-z", "--", *SCOPE],
         capture_output=True,
         text=True,
         check=True,
     ).stdout
-    return [
-        Path(name)
-        for name in out.split("\0")
-        if name and not name.startswith(HISTORY)
-    ]
+    paths = [Path(name) for name in out.split("\0") if name]
+    return [p for p in paths if not is_history(p)]
 
 
 def findings(paths: List[Path]) -> List[str]:
@@ -125,7 +156,7 @@ def findings(paths: List[Path]) -> List[str]:
 def main(argv: List[str]) -> int:
     """Check *argv* (or the tracked docs); print and return the verdict."""
     paths = [Path(a) for a in argv] if argv else tracked_docs()
-    history = [p for p in paths if p.as_posix().startswith(HISTORY)]
+    history = [p for p in paths if is_history(p)]
     if history:
         print("ERROR: the changelog is history, not live docs; this gate")
         print("does not read it:")
