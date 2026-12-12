@@ -51,6 +51,7 @@ from . import _enumc
 from . import _extrahook
 from ._init import _to_title
 from ._keys import truthy
+from . import _links as LK
 
 
 # `{identifier}` placeholders only — anything else passes through untouched.
@@ -155,7 +156,7 @@ def is_build_tree(path: Path) -> bool:
     >>> is_build_tree(d)
     True
     """
-    return (path / "CMakeCache.txt").is_file()
+    return LK.is_file(path / "CMakeCache.txt", _PROBE)
 
 
 def is_nested_checkout(path: Path) -> bool:
@@ -185,13 +186,48 @@ def is_nested_checkout(path: Path) -> bool:
     >>> is_nested_checkout(d)
     True
     """
-    return (path / ".git").exists()
+    return LK.exists(path / ".git", _PROBE)
 
 
-def walk(root: Path):
+def is_other_checkout(path: Path, root: Path) -> bool:
+    """:func:`is_nested_checkout`, except of a link under a directory jm
+    writes (gh-2947).
+
+    A component directory linked to a checkout kept beside the project is
+    where the project's component lives: jm writes there, so a walk that
+    passed it by would leave a failed command's writes behind.
+
+    >>> import tempfile
+    >>> d = Path(tempfile.mkdtemp())
+    >>> (d / "native").mkdir()
+    >>> (d / "repo").mkdir()
+    >>> _ = (d / "repo" / ".git").write_text("gitdir: x\\n")
+    >>> (d / "native" / "eng").symlink_to(d / "repo")
+    >>> is_other_checkout(d / "repo", d)
+    True
+    >>> is_other_checkout(d / "native" / "eng", d)
+    False
+    """
+    if (
+        LK.is_symlink(path, _PROBE)
+        and path.relative_to(root).parts[0] in LK.JM_DIRS
+    ):
+        return False
+    return is_nested_checkout(path)
+
+
+#: What `walk` asks of a directory below the root before it descends: is it
+#: a build tree, another checkout. A directory it cannot reach is answered
+#: by `_links.unreadable` as the walk's own `why` would.
+_PROBE = LK.check("whether a directory is a build tree or a checkout")
+
+
+def walk(root: Path, *, why: "LK.Why"):
     """Each directory of the project's own tree, with the files in it.
 
-    Yields ``(directory, file names)``, *root* first, top down. Never
+    Yields ``(directory, file names)``, *root* first, top down. A linked
+    directory is one of the names, and is walked too where `_links` says it
+    is part of the project (gh-2947). Never
     descended into: a skipped name (``_SKIP_DIRS``), a build tree
     (:func:`is_build_tree`, gh-1473) and another checkout
     (:func:`is_nested_checkout`, gh-1713). Every file name in a directory
@@ -203,24 +239,34 @@ def walk(root: Path):
     gh-1867) both walk it through here, so the two cannot disagree about
     which files a command might have changed.
 
+    *why* says what the walk is for (`_links.record`, or `_links.rollback`
+    when a failed command is being put back), and `_links` answers a
+    directory that cannot be read: a disposable one is left out silently,
+    one jm writes in or the manifest names stops the command, and any other
+    is left out and named once. What is left out is not in the record, so
+    the write hook refuses jm any change in it (`_links.UnrecordedWrite`).
+
     >>> import tempfile
     >>> d = Path(tempfile.mkdtemp())
     >>> (d / "build").mkdir()
     >>> _ = (d / "build" / "x.o").write_bytes(b"")
     >>> _ = (d / "a.c").write_bytes(b"")
-    >>> [(p.relative_to(d).as_posix(), names) for p, names in walk(d)]
+    >>> got = walk(d, why=LK.record("a doctest"))
+    >>> [(p.relative_to(d).as_posix(), names) for p, names in got]
     [('.', ['a.c'])]
     """
-    for dirpath, dirnames, filenames in os.walk(root):
-        base = Path(dirpath)
+    for base, dirnames, others in LK.walk(root, why=why):
         dirnames[:] = [
             d
             for d in dirnames
             if d not in _SKIP_DIRS
             and not is_build_tree(base / d)
-            and not is_nested_checkout(base / d)
+            and not is_other_checkout(base / d, root)
+            # gh-2947: what a link takes out of the project is not part of
+            # its tree: jm may not write it, so no record holds it.
+            and LK.escapes(base / d, root) is None
         ]
-        yield base, filenames
+        yield base, others
 
 
 def _tree_digests(root: Path) -> dict:
@@ -246,11 +292,16 @@ def _tree_digests(root: Path) -> dict:
     the time it is asked.
     """
     out: dict = {}
-    for base, filenames in walk(root):
+    why = LK.record("what apply reports it changed")
+    for base, filenames in walk(root, why=why):
         for name in filenames:
             p = base / name
             rel = p.relative_to(root)
             if is_skipped(rel):
+                continue
+            # gh-2947: a link to anything but a file has no bytes of the
+            # project's; a device or a pipe behind one is never opened.
+            if not LK.is_file(p, why) or LK.escapes(p, root) is not None:
                 continue
             try:
                 out[rel.as_posix()] = _digests(p.read_bytes())
@@ -655,7 +706,11 @@ def enum_hook_errors(cfg: dict, temp_root: Path, project_root: Path) -> None:
     for made in INC.src_dirs(temp_root, cfg):
         unit = "\n".join(
             p.read_text(encoding="utf-8")
-            for p in sorted(made.glob(f"{made.name}_ext*.c"))
+            for p in LK.files(
+                made,
+                f"{made.name}_ext*.c",
+                why=LK.check("a hook that defines an enum table"),
+            )
             if not p.name.endswith(_extrahook.HOOK_SUFFIXES)
         )
         errors += _enumc.hook_errors(
@@ -675,10 +730,16 @@ def refuse_stale_hooks(root: Path) -> None:
     project, whatever it regenerated -- a module's binding or a standalone
     object's -- and `_undo` puts the tree back on the refusal.
     """
+    # gh-2947: a hook behind a link is still a hook; a link with nothing
+    # to read behind it is not one.
     hooks = [
         p
-        for p in INC.src_root(root).rglob("*.c")
-        if p.name.endswith(_extrahook.HOOK_SUFFIXES)
+        for p in LK.rglob(
+            INC.src_root(root),
+            "*.c",
+            why=LK.check("a hook that defines an enum table"),
+        )
+        if p.name.endswith(_extrahook.HOOK_SUFFIXES) and p.is_file()
     ]
     if any(
         "_enum" in p.read_text(encoding="utf-8", errors="replace")
@@ -709,7 +770,11 @@ def enum_fragment_errors(cfg: dict, project_root: Path) -> None:
         ext_dir = INC.src_path(kept, cname, cfg)
         if not any(
             "_enum" in p.read_text(encoding="utf-8", errors="replace")
-            for p in ext_dir.glob(f"{cname}_ext_*.c")
+            for p in LK.files(
+                ext_dir,
+                f"{cname}_ext_*.c",
+                why=LK.check("a fragment that defines an enum table"),
+            )
         ):
             continue
         ctxs = O.build_component_ctxs(
@@ -805,7 +870,11 @@ def _refuse_unverified_moves(
         and n not in hand
         and INC.src_dir(n, applied_cfg) != INC.src_dir(n, cfg)
         and (d := INC.src_path(root, n, applied_cfg)).is_dir()
-        and any(f.is_file() for f in d.iterdir())
+        and LK.files(
+            d,
+            "*",
+            why=LK.writes("the files a layout move takes from a directory"),
+        )
     ]
     if suspect and C.build_system(cfg) == "cmake":
         renders: "dict[str, list[str]]" = {n: [] for n in suspect}
@@ -990,8 +1059,13 @@ def _new_places(
             if d.is_dir():
                 files += [
                     (f.relative_to(root).as_posix(), f.read_bytes())
-                    for f in sorted(d.iterdir())
-                    if f.is_file()
+                    for f in LK.files(
+                        d,
+                        "*",
+                        why=LK.writes(
+                            "the files a layout move brings to a directory"
+                        ),
+                    )
                 ]
         out[name] = (files, name not in landing and never is None)
     return out
@@ -1300,7 +1374,11 @@ def _replay(cfg: dict, temp_root: Path, project_root: Path) -> None:
         dst_dir = INC.src_path(temp_root, cname, cfg)
         if src_dir.is_dir():
             dst_dir.mkdir(parents=True, exist_ok=True)
-            for extra in src_dir.glob("*_extra.c"):
+            for extra in LK.files(
+                src_dir,
+                "*_extra.c",
+                why=LK.check("a hand-written hook the replay carries"),
+            ):
                 shutil.copy2(extra, dst_dir / extra.name)
 
     for comp in standalone:
@@ -2237,7 +2315,7 @@ def _relocate_native(root: Path) -> "list[Path]":
     for old, _new in landed:
         d = (root / old).parent
         while d not in tops and root in d.parents:
-            if not d.is_dir() or any(d.iterdir()):
+            if d.is_symlink() or not d.is_dir() or any(d.iterdir()):
                 break
             d.rmdir()
             d = d.parent
@@ -2397,7 +2475,14 @@ def _sync_missing(
     renamed_to = {Path(new) for _old, new in _createonly.superseded(root)}
     # Ordinal by the POSIX spelling, the same order on every platform (see
     # `_status._walk_managed`).
-    for src in sorted(temp_root.rglob("*"), key=lambda q: q.as_posix()):
+    for src in sorted(
+        LK.rglob(
+            temp_root,
+            "*",
+            why=LK.writes("the files of the render the project may lack"),
+        ),
+        key=lambda q: q.as_posix(),
+    ):
         if not src.is_file():
             continue
         rel = src.relative_to(temp_root)
@@ -2970,7 +3055,12 @@ def holding(
                 snap = held[p]
                 if snap is None:
                     if p.is_file():
-                        p.unlink()
+                        # gh-2947: through a dangling link, what was
+                        # created is its target; the link stays.
+                        if not p.is_symlink():
+                            p.unlink()
+                        elif LK.created(p):
+                            p.resolve().unlink()
                     continue
                 data, st = snap
                 if not p.is_file() or p.read_bytes() != data:
@@ -4529,7 +4619,9 @@ def component_core_sources(root: Path, comp: str) -> "list[str]":
     d = INC.src_path(root, comp)
     out = [
         p.read_text(encoding="utf-8")
-        for p in sorted(d.glob("*.c"))
+        for p in LK.files(
+            d, "*.c", why=LK.check("what a component's own C defines")
+        )
         if p.name != f"{comp}_core.c"
     ]
     hdr = INC.core_h(root, comp)
@@ -4653,10 +4745,14 @@ def _listed_source(root: Path, comp_dir: Path, src: str) -> "Path | None":
     if "${" in src:
         return None
     path = Path(src) if Path(src).is_absolute() else comp_dir / src
+    # gh-2947: named inside the project is enough, so a source linked in
+    # from elsewhere is read (reads are allowed). `..` is taken as the
+    # kernel takes it.
     try:
-        path = path.resolve()
-        path.relative_to(root.resolve())
-    except (OSError, ValueError):
+        path = LK.lexical(path)
+        if LK.name_in(path, root) is None:
+            return None
+    except OSError:
         return None
     return path if path.is_file() else None
 
@@ -5521,10 +5617,10 @@ def _apply_manifest(
     _frags = [
         f
         for mod in C.modules(cfg)
-        for f in sorted(
-            INC.src_path(root, C.module_paths(mod).cname, cfg).glob(
-                f"{C.module_paths(mod).cname}_ext_*.c"
-            )
+        for f in LK.files(
+            INC.src_path(root, C.module_paths(mod).cname, cfg),
+            f"{C.module_paths(mod).cname}_ext_*.c",
+            why=LK.writes("the module fragments apply refreshes"),
         )
     ]
     _frag_out: "list[Path]" = []

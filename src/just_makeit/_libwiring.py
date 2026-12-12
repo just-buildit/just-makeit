@@ -39,6 +39,7 @@ from typing import NamedTuple
 
 from . import _config as C
 from . import _incpath as INC
+from . import _links as LK
 
 
 COMPONENTS_SENTINEL = "# ── Components"
@@ -241,7 +242,15 @@ def declared_cores(root: Path) -> dict[str, str]:
     #
     # gh-1840: and the `<d>_extra.cmake` hook beside each, where jm sends an
     # author's own OBJECT library.
-    for cmake in with_hooks(sorted(src.rglob("CMakeLists.txt"))):
+    for cmake in with_hooks(
+        sorted(
+            LK.rglob(
+                src,
+                "CMakeLists.txt",
+                why=LK.check("the CMakeLists that wire the cores"),
+            )
+        )
+    ):
         text = cmake.read_text(encoding="utf-8")
         for core in _DECLARES_CORE.findall(text):
             found[core] = cmake.parent.relative_to(src).as_posix()
@@ -281,7 +290,15 @@ def _shipped_pairs(root: Path) -> "set[tuple[str, str]]":
     pairs: set[tuple[str, str]] = set()
     files = [root / "CMakeLists.txt"]
     if (root / "native").is_dir():
-        files += with_hooks(sorted((root / "native").rglob("CMakeLists.txt")))
+        files += with_hooks(
+            sorted(
+                LK.rglob(
+                    (root / "native"),
+                    "CMakeLists.txt",
+                    why=LK.check("the CMakeLists that wire the cores"),
+                )
+            )
+        )
     for path in files:
         if not path.is_file():
             continue
@@ -306,7 +323,15 @@ def wired_pairs(root: Path) -> "set[tuple[str, str]]":
     native = root / "native"
     if native.is_dir():
         # gh-1840: the hooks too -- a core folded in from one is wired.
-        files += with_hooks(sorted(native.rglob("CMakeLists.txt")))
+        files += with_hooks(
+            sorted(
+                LK.rglob(
+                    native,
+                    "CMakeLists.txt",
+                    why=LK.check("the CMakeLists that wire the cores"),
+                )
+            )
+        )
     for path in files:
         if path.is_file():
             pairs |= set(_WIRING_ANY.findall(path.read_text(encoding="utf-8")))

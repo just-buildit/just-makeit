@@ -44,6 +44,7 @@ from pathlib import Path
 
 from . import _config as C
 from . import _hollow
+from . import _links as LK
 
 
 # ── build helpers ─────────────────────────────────────────────────────────────
@@ -177,7 +178,9 @@ def _find_bench_binary(build_dir: Path, comp: str) -> Path | None:
     for p in candidates:
         if p.is_file():
             return p
-    for p in build_dir.rglob(stem):
+    for p in LK.rglob(
+        build_dir, stem, why=LK.needs("the benchmark binary the build made")
+    ):
         if p.is_file():
             return p
     return None
@@ -574,7 +577,15 @@ def _python_bench_files(
         # The same patterns pytest is told to use, read from the one place they
         # are declared, so this fallback cannot disagree with the listing.
         names = _PYTHON_BENCH_FILES.split("=", 1)[1].split()
-        found = sorted(p for pat in names for p in (root / "src").rglob(pat))
+        found = sorted(
+            p
+            for pat in names
+            for p in LK.rglob(
+                (root / "src"),
+                pat,
+                why=LK.needs("the Python benchmarks to run"),
+            )
+        )
         return [p.relative_to(root).as_posix() for p in found]
     # Any failing exit means a file did not collect (an import or syntax
     # error), and the listing above holds only the files that did. Returning
@@ -931,7 +942,9 @@ def _prev_snapshot(hdir: Path, tag: str, is_c: bool) -> dict | None:
         return None
     suffix = "-c.json" if is_c else ".json"
     cands: list[Path] = []
-    for f in hdir.glob(f"*{suffix}"):
+    for f in LK.files(
+        hdir, f"*{suffix}", why=LK.needs("the last benchmark snapshot")
+    ):
         if not is_c and f.name.endswith("-c.json"):
             continue  # Python glob also matches the C snapshots.
         if f.name[: -len(suffix)] < tag:
@@ -975,7 +988,11 @@ def _baseline_snapshot(
         suffix = "-c.json" if is_c else ".json"
         candidates = [
             f
-            for f in hdir.glob(f"*{suffix}")
+            for f in LK.files(
+                hdir,
+                f"*{suffix}",
+                why=LK.needs("the baseline benchmark snapshot"),
+            )
             if is_c or not f.name.endswith("-c.json")
         ]
     if not candidates:
@@ -1429,6 +1446,9 @@ def run(
     if not cfg:
         print("error: no just-makeit.toml found.", file=sys.stderr)
         sys.exit(1)
+    # gh-2947: cmake, pytest and the benchmarks are processes of their own.
+    LK.refuse_toolchain(root, also=() if build_dir is None else (build_dir,))
+    LK.keep_venv_read_only(root)
     # Resolved before anything builds, so a malformed budget is refused in
     # the first second rather than after a twenty-minute build.
     budget = C.bench_timeout(cfg, timeout)

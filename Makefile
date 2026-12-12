@@ -516,7 +516,7 @@ COVERAGE_CMD      = $(COVERAGE_BASE)
 # K = 1..N in turn. The coverage CLI runs WITHOUT COVERAGE_ENV: with
 # COVERAGE_PROCESS_START set, `coverage combine` would measure itself and
 # leave a data file of its own.
-COVERAGE_SHARDS      = 2
+COVERAGE_SHARDS      = 4
 COVERAGE_SHARD       =
 COVERAGE_SHARD_ROOT  = coverage-shards
 COVERAGE_FROM_SHARDS =

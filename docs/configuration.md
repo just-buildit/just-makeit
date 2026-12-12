@@ -2741,6 +2741,92 @@ Accepting is an act on the command line, not a manifest key. An `--accept`
 that names no differing unit of the targets is refused as a typo before
 anything is judged.
 
+## Symlinks
+
+jm makes no symlinks, so one in a project is yours. The guarantee: **jm
+never writes through a link to change content it does not own, and a refused
+command's changes inside the project are undone.**
+
+- Disposable output directories: `build/`, `dist/`, `.pytest_cache/`,
+    `.benchmarks/` -- jm and its tools regenerate everything in them. A link
+    you put in place of one (`<project>/build -> /mnt/fast/build`) is
+    followed, and so is a top-level link naming a place inside it, such as
+    `compile_commands.json -> build/compile_commands.json`. Only the
+    top-level entry is followed this way: a link elsewhere in the project
+    that leads into it is refused. What is nested inside one is the
+    toolchain's (a venv under `build/`, a fetched dependency) and a build is
+    not stopped by it; jm itself writes through no nested link that leaves
+    both the project and that directory, and deleting removes a link, never
+    what it names.
+- A link that ends inside the project is used as the project's own file or
+    directory: jm reads and writes through it, and `status_allow` names it by
+    where it is in the project, not by where it points.
+- A link that ends outside the project is read. A command that would write or
+    delete through it -- `apply`, `upgrade`, a member verb, a rebuild, a move
+    -- stops there with one `error:` line naming the file and its target, and
+    puts back every change it had made inside the project. A file put back has
+    its old bytes and a new modification time. Chains of links and targets
+    that do not exist yet count by where they end.
+- A program jm starts is asked about first, and not started: the
+    `c_format_command` / `py_format_command` pass for any generated file it
+    would be handed (changed or not); `jm build`, `jm test` and `jm bench` for
+    every link under `src/`, `native/`, `tests/`, `objects/` and `modules/`,
+    the manifest, and a named output directory.
+- A linked `.venv` is the project's environment. `jm install-deps` refuses
+    one linked out of the project, because `python -m venv --clear` would
+    erase it: remove the link, or name the directory itself
+    (`jm install-deps /path/to/venv`). With the `make` backend `jm build` and
+    `jm test` run the generated Makefile, which may `pip install` into it.
+    With the `cmake` backend they only run its interpreter, and tell it to
+    write no bytecode there.
+- A link whose target is missing, such as
+    `compile_commands.json -> build/compile_commands.json` before the first
+    configure, reads as no file. Where jm needs the file -- a manifest
+    fragment, a `_core.c` it edits, a directory it writes in -- the command
+    prints one `error:` line naming the link and its target.
+- A linked directory is part of the project only under the directories jm
+    writes (`native/`, `src/`, `objects/`, `modules/`, `docs/`, `benchmarks/`,
+    `cmake/`, `.github/`, `.devcontainer/`): `jm upgrade` does not rewrite a
+    linked vendor tree elsewhere. A link back to a parent directory is never
+    followed.
+- A removal deletes nothing that is, or is reached through, a link, wherever
+    it ends -- stricter than writing, which follows a link that stays inside.
+    `jm remove` names each file it keeps, and `jm status` then reports what
+    those files still declare. A manifest fragment behind a link that stays
+    inside the project is emptied instead.
+- `jm regenerate` and `jm add` write the rebuilt file through a link that
+    stays inside the project, as does the format pass, even with a formatter
+    that renames its output into place.
+- The project is the working directory, for a command that changes one
+    (`jm bind` included) and for any command run where `just-makeit.toml` is.
+    For `jm new` it is the directory it creates, resolved: a link on the way
+    there (`jm new app ~/code/app` with `~/code` linked) is your choice of
+    place.
+- A command that fails puts every link back as it was.
+- A link whose target is held somewhere else in the project -- `held/`,
+    `data/held/`, `native/held/` -- is one file with two names: the link is
+    the project's, and its target is not a second file declaring what the
+    first declares, so `c_prefix` does not see a collision in it.
+
+A directory that exists and cannot be read -- listed or entered (no read or
+search permission, a directory another user owns), or one a filesystem error
+such as EIO or ESTALE reaches -- is not an empty one, and not always a reason
+to stop. jm stops only if what is inside could change something it is about
+to do or promise:
+
+| What the directory is                                                                                                                                                                                                                                                                                                                                                                                       | What jm does                                                                                                                                 |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| One jm writes, creates, moves or deletes in, or inside or above it; one it must show something is **not** in before it changes files (a new component's directory, a layout move); a directory under `native/`, `src/`, `docs/` and the rest jm writes in; one the manifest names (`include`, `extra_include_dirs`, a source, an `*_impl_file`); one that is part of a whole-project rewrite (`jm upgrade`) | **Refuses**: one `error:` line naming it, before anything is written, and the project is as it was                                           |
+| A top-level `build/`, `dist/`, `.pytest_cache/` or `.benchmarks/`, and anything in it                                                                                                                                                                                                                                                                                                                       | **Skips it, silently**: what is there is regenerated, never yours. A build, test run or benchmark that needs it stops with one `error:` line |
+| Any other (`data/`, `.cache/`, `notebooks/private/`, a vendored tree)                                                                                                                                                                                                                                                                                                                                       | **Warns once**, naming it and what was not checked there, and goes on: the command gives the result it gives without that directory          |
+
+A directory that is not there is empty, as before. `jm status` leaves a
+directory it cannot read out of the copy it compares, never reports it as
+checked, lists it under `unchecked` in `--json`, and the warning does not
+change the exit code of `--check`. The undo record of a failed command leaves
+such a directory out too, so jm refuses -- before it happens -- any write,
+delete, rename or move in it or above it.
+
 ## Reconstructing a project
 
 `just-makeit script` reads `just-makeit.toml` and prints the exact sequence of

@@ -22,6 +22,7 @@ from pathlib import Path
 
 from . import _config as C
 from ._keys import truthy
+from ._links import lexical
 from . import _csym as CSYM
 from . import _glue
 from . import _linkcheck

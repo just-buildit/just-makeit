@@ -235,7 +235,12 @@ jobs:
           # M1, the same shard at 46-55% beside it), so macOS is split in
           # 3. The verb_gate_full leg runs gh-2057's whole matrix and was
           # at 58% in 2 there (a Xeon 8370C), so its own entry, after its
-          # OS's (a later include overrides), splits it in 3.
+          # OS's (a later include overrides), splits it in 3 -- and in 6
+          # since gh-2947: two whole files of its full sweeps (gh-2057's
+          # 3.4k and gh-2918's 2.8k worker-s) cannot be split, so the
+          # biggest shard is set by where they hash; of N = 3..8 only 6
+          # and 8 leave the biggest under 5k worker-s (44%), where 3 and
+          # 4 leave it near 7k (61-63%, 80% on a 1.3x slow draw).
           MATRIX: >-
             {"os": ["ubuntu-latest", "macos-latest", "ubuntu-24.04-arm"],
             "exclude": [{"os": "macos-latest", "python-version": "3.9"}],
@@ -244,7 +249,7 @@ jobs:
             {"os": "macos-latest", "shards": 3, "timeout": 50},
             {"os": "ubuntu-24.04-arm", "timeout": 55},
             {"os": "ubuntu-latest", "python-version": "middle",
-            "verb_gate_full": true, "shards": 3}]}
+            "verb_gate_full": true, "shards": 6}]}
           LEGS_EXAMPLES: >-
             {"include": [
             {"os": "ubuntu-latest", "python-version": "middle", "shrink": true},
@@ -796,6 +801,11 @@ jobs:
   # 957 s, against 1649 s with the C tracer forced on 3.14; 3.12 took 2454 s
   # on another 7763. Its TOTAL row missed 983 statements against 3.12's 984.
   #
+  # Four shards since gh-2947: at two, a shard ran 28 of its 30 min (run
+  # 46830824535) and the other was cancelled at 30, which `Coverage` then
+  # reported as "1 shard data files, want 2". The default suite's heaviest
+  # shard is 6.2k worker-s at two, 3.7k at four.
+  #
   # The matrix is 1..N for the Makefile's COVERAGE_SHARDS;
   # tests/test_gh2078_coverage_shards.py refuses any other list.
   coverage-shard:
@@ -807,7 +817,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     steps:
       # Runs the same suite, so it needs the same clone -- the skip gate
       # is not satisfied by the `test` job alone (gh-1442).

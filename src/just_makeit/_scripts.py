@@ -3,6 +3,9 @@
 import os
 import sys
 from importlib.resources import as_file, files
+from pathlib import Path
+
+from . import _links as LK
 
 
 def _run_sh(name: str) -> None:
@@ -11,7 +14,52 @@ def _run_sh(name: str) -> None:
         os.execlp("bash", "bash", str(path), *sys.argv[1:])
 
 
+def _refuse_outside(check) -> None:
+    """Run *check*, and end with one ``error:`` line if it refuses: these
+    entry points are not run by `_cli.main`, which would print it."""
+    try:
+        check()
+    except (LK.OutsideProject, LK.Unlistable) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+
+def _venv_named(argv: "list[str]") -> "str | None":
+    """The venv ``install-deps.sh`` would create for *argv* in the working
+    directory, if it is one this directory holds: the script's order (the
+    path argument, ``JM_VENV``, a project's ``.venv``). None with
+    ``--check``, which creates nothing, and for the per-user venv.
+
+    >>> _venv_named(["--check", "v"]) is None, _venv_named(["v"])
+    (True, 'v')
+    """
+    if "--check" in argv:
+        return None
+    named = [a for a in argv if a not in ("-h", "--help", "--")]
+    venv = (named[-1] if named else "") or os.environ.get("JM_VENV", "")
+    if venv:
+        return venv
+    if _holds("pyproject.toml", "just-makeit.toml"):
+        return ".venv"
+    return None
+
+
+def _holds(*names: str) -> bool:
+    """Whether the working directory holds one of the files *names*."""
+    return any((Path.cwd() / n).is_file() for n in names)
+
+
 def install_deps() -> None:
+    # gh-2947: `python -m venv --clear` empties what a linked venv leads to.
+    venv = _venv_named(sys.argv[1:])
+    # A project is what the script itself calls one; elsewhere a path the
+    # user gives goes through the user's own links.
+    if venv is not None and _holds("pyproject.toml", "just-makeit.toml"):
+        _refuse_outside(
+            lambda: LK.refuse_venv(
+                Path.cwd() / venv, "`python -m venv --clear` would empty it"
+            )
+        )
     _run_sh("install-deps.sh")
 
 
@@ -38,6 +86,9 @@ def run_tests() -> None:
     """
     from . import _testrun
 
+    # gh-2947: pytest writes caches where it runs.
+    if _holds("just-makeit.toml"):
+        _refuse_outside(lambda: LK.refuse_toolchain(Path.cwd()))
     # gh-2642: a run that collects nothing is not a pass.
     run = _testrun.pytest(
         [

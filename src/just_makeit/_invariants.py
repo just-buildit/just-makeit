@@ -75,6 +75,7 @@ from . import _textio
 from . import _types as T
 from . import _incpath as INC
 from ._keys import truthy
+from . import _links as LK
 
 
 class Pair:
@@ -592,7 +593,7 @@ def write(root: Path, cfg: dict, comp: str, pkg: str) -> bool:
     out = file_for(root, cfg, comp, C.module_of(cfg, comp))
     if not text:
         if out.exists():
-            out.unlink()
+            LK.remove(out)
             return True
         return False
     if out.exists() and out.read_text(encoding="utf-8") == text:
