@@ -85,8 +85,11 @@ try {
     $beforeBat = Join-Path $tmp 'before.bat'
     $afterBat = Join-Path $tmp 'after.bat'
     Set-Content -LiteralPath $beforeBat -Value "@set`r`n" -NoNewline
+    # The arch variable is cleared first. vcvarsall's usage error leaves it
+    # alone and exits 0, so an inherited x64 would otherwise pass the readback
+    # for an argument vcvarsall never accepted.
     Set-Content -LiteralPath $afterBat -NoNewline -Value (
-        "@call `"$vcvars`" $Arch >nul`r`n@echo MSVCENV_RC=%errorlevel%`r`n@set`r`n")
+        "@set VSCMD_ARG_TGT_ARCH=`r`n@call `"$vcvars`" $Arch >nul`r`n@echo MSVCENV_RC=%errorlevel%`r`n@set`r`n")
 
     $before = @{}
     foreach ($line in (& cmd.exe /d /c $beforeBat)) {
@@ -120,6 +123,8 @@ foreach ($line in $afterLines) {
 
 $got = $after['VSCMD_ARG_TGT_ARCH']
 $want = ($Arch -split '_')[-1]
+# vcvarsall accepts amd64 as an alias and reports it back as x64.
+if ($want -eq 'amd64') { $want = 'x64' }
 if ($got -ne $want) {
     Stop-MsvcEnv "vcvarsall.bat $Arch set target arch '$(if ($got) { $got } else { 'nothing' })'"
 }
