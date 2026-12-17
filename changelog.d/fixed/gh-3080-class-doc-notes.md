@@ -10,4 +10,5 @@
     has no `Returns`. jm no longer scaffolds its "Caller must call
     `<stem>_destroy()` when done" note into `create()`'s block, and in a
     header an older jm wrote that exact sentence is recognised and left
-    out of the Python docs, since the Python object frees itself.
+    out of the Python docs, since the Python object frees itself; text an
+    author wrote after it in the same note still renders.

@@ -314,6 +314,31 @@ def test_an_authors_note_alone_under_jms_brief_renders(fresh: Path) -> None:
     assert NOTE in _tp_doc(ext)
 
 
+@pytest.mark.parametrize("gap", [" ", "  "])
+def test_a_note_continuing_jms_sentence_keeps_the_authors_rest(
+    fresh: Path, gap: str
+) -> None:
+    """An author who wrote on after jm's sentence, in the same ``@note``:
+    the sentence is dropped and the rest renders, on both faces."""
+    rest = "CTOR_REST_MARKER argument order keeps the ABI."
+    note = scaffold_create_note("pp_eng_destroy") + gap + rest
+    _insert_before(
+        fresh / INC_ROOT / "eng" / "eng_core.h",
+        r"^pp_eng_state_t \*pp_eng_create\(",
+        f"/**\n * @brief Create a eng instance.\n * @note {note}\n */\n",
+    )
+    assert run_cli("apply", cwd=fresh).returncode == 0
+    stub = _class_doc(
+        (fresh / "src" / "pp" / "eng.pyi").read_text("utf-8"), "Eng"
+    )
+    ext = _tp_doc(
+        (fresh / "native" / "src" / "eng" / "eng_ext.c").read_text("utf-8")
+    )
+    for face in (stub, ext):
+        assert rest in face, face
+        assert "Caller must call" not in face, face
+
+
 _JM_NOTE_RE = re.compile(r"@note (Caller must call (\w+)\(\) when done\.)")
 
 
