@@ -1,5 +1,31 @@
 ## [Unreleased]
 
+## [0.143.0] — 2026-12-17
+
+### Added
+
+- **`exclusive = true` refuses a second concurrent `nogil` call on one
+    object (gh-3073).** `nogil` releases the GIL, and nothing kept two
+    threads on one object out of a stateful kernel at once: corrupt state,
+    no error. With the key (`jm object --exclusive`), a call arriving while
+    another is running on the same object raises `RuntimeError` ("`<Class>`
+    is in use by another thread; use one instance per thread") without
+    entering the kernel. It reads the in-flight count gh-2272 keeps, with the
+    GIL held, so it costs one compare and takes no lock. A kept module
+    fragment without the refusal is a `GUARD` finding that fails
+    `jm status --check`. Off by default: a kernel that allows overlapping
+    calls keeps them.
+
+### Docs
+
+- **The Windows page no longer sends you to Git Bash.** `docs/windows.md`
+    said to run `make install-deps` from Git Bash; it now says
+    `jbx install-deps` from PowerShell, which reads the same `[dev.winget]`
+    table. just-buildit serves native Windows from PowerShell only
+    (just-bashit#269, #270). `make lint` now refuses Git Bash, MSYS2 or UCRT
+    guidance in `docs/`, `README.md` and `mkdocs.yml`
+    (`windows-shell-check`).
+
 ## [0.142.0] — 2026-12-10
 
 ### Added
