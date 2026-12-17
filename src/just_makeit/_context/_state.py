@@ -21,6 +21,7 @@ from .._docstring import (
     struct_member_doc,
     render_numpy_doc,
     render_runtime_doc,
+    scaffold_create_note,
 )
 from ._diagnostics import WHY_C_ARG, WHY_C_PARAM, WHY_DECL
 from .._pyfmt import call_lines, reflow_comment, str_assign_lines
@@ -1423,7 +1424,7 @@ def _build_no_state_init_ctx(
         f" * The binding calls this instead of {_create}().\n"
         f"{docs + chr(10) if docs else ''}"
         f" * @return Heap-allocated state, or NULL on allocation failure.\n"
-        f" * @note Caller must call {csym}_destroy() when done.\n"
+        f" * @note {scaffold_create_note(f'{csym}_destroy')}\n"
         f" */\n"
         f"{csym}_state_t *{fn}({sig});"
         for fn, (sig, docs, when, _) in alt_ctors.items()

@@ -26,6 +26,7 @@ import ast
 import re as _re
 import sys as _sys
 import textwrap
+from dataclasses import replace as dc_replace
 from typing import Sequence
 
 from . import _borrow
@@ -61,7 +62,9 @@ from ._docstring import (
     authored_doc_lines,
     authored_docstring,
     authored_param_docs,
+    authored_tags,
     docstring_body,
+    group_paragraphs,
     class_import_line,
     ctor_demo_lines,
     ensure_np_import,
@@ -1034,7 +1037,11 @@ def _build_class_docstring(
 
     *create_blk* — the parsed create() ``DocBlock``; its ``@param`` descriptions
     document each init-param.  Per-param precedence is the manifest ``doc=``
-    override, then the create ``@param``, then a generic stub.
+    override, then the create ``@param``, then a generic stub. Its body
+    paragraphs and block tags are the class's extended description and its
+    ``Notes`` / ``Warnings`` / ``See Also`` (gh-3080), as a method's are;
+    the caller has already dropped jm's own constructor note from its tags.
+    Its ``@return`` is not rendered: a class has no ``Returns``.
     """
     summary = brief or f"{Component} component."
     # gh-744: this renderer is not `_docstring._numpy_sections` -- it is the
@@ -1188,9 +1195,11 @@ def _build_class_docstring(
         return class_docstring(
             summary,
             authored=authored or (),
+            body=group_paragraphs(create_blk.body) if create_blk else (),
             params=[params[n] for n in ctor_names],
             raises=raises,
             warns=warns,
+            tags=create_blk.tags if create_blk else (),
             trailer=trailer,
             blank_before_close=True,
         )
@@ -1337,6 +1346,12 @@ def class_docstring_block(
     derivation for free.
     """
     create_blk = (doc_blocks or {}).get(CSYM.create_name(csym, create_fn))
+    if create_blk is not None:
+        # gh-3080: the note jm scaffolded on create() is C's lifecycle; the
+        # Python object frees itself. Dropped here, by its exact sentence.
+        create_blk = dc_replace(
+            create_blk, tags=authored_tags(create_blk.tags, f"{csym}_destroy")
+        )
     brief = manifest_doc or (
         create_blk.brief if (create_blk and create_blk.brief) else ""
     )

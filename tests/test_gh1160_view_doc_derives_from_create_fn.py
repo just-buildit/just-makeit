@@ -29,10 +29,9 @@ beside a five-word runtime understated it.
   gh-685 bug one member up: gh-685 fixed the same miss for a view's inherited
   METHODS and left the constructor -- the one member a view does not inherit.
 
-Note what is NOT claimed here: neither face carries the doxygen's extended
-prose (the paragraphs after `@brief`). Checked against the parent object in
-the same tree, which drops it too -- so the view is at parity, and carrying it
-would be a separate change to both.
+The doxygen's extended prose (the paragraphs after `@brief`) and its block
+tags reach both faces since gh-3080, for the view and its parent alike;
+`test_gh3080_class_doc_create_block.py` holds that.
 """
 
 from __future__ import annotations
