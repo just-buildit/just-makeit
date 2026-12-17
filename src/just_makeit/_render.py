@@ -2058,15 +2058,17 @@ def _out_length_keys(fn: dict) -> dict:
     The keys :func:`_outbuf.length` takes, as this face reads them: a
     ``result_fields`` function's records are sized in their own branch --
     by ``out_size`` when declared (gh-2205), else ``max_results`` -- and
-    read no ``out_type``, and of an array output ``out_size`` is the
-    capacity of a variable-output result only -- a fixed one never read it.
+    read no ``out_type``. Of an array output ``out_size`` is the length:
+    a variable-output result's capacity (gh-335), and a fixed one's
+    exact length (gh-3081) -- which a fixed output never read before, so
+    a function with two array params had no way to declare it but a
+    ``[n]`` parameter, and fell to the first array's guess.
     """
     if not fn.get("out_type") or fn.get("result_fields"):
         return {}
-    vo = truthy(fn.get("variable_output"))
     return {
         "out_type": str(fn["out_type"]),
-        "out_size": str(fn.get("out_size", "")) if vo else "",
+        "out_size": str(fn.get("out_size", "")),
     }
 
 
@@ -2111,6 +2113,37 @@ def out_length_why_not(fn: dict) -> str:
     if not keys:
         return ""
     return _outbuf.length_why_not(
+        f"function '{fn.get('name', '<function>')}'",
+        list(fn.get("params") or []),
+        variable_output=truthy(fn.get("variable_output")),
+        **keys,
+    )
+
+
+def out_guess_why_not(fn: dict) -> str:
+    """Why a function's output length would be guessed, or ``""``.
+
+    gh-3081: ``_outbuf.guess_why_not`` over the row, read as this face
+    reads it (:func:`_out_length_keys`) -- the one question the manifest
+    loader asks of every module function, so ``apply`` refuses a row
+    before it renders anything. :func:`out_length_why_not` asks it too,
+    through ``_outbuf.length_why_not``.
+
+    Examples
+    --------
+    >>> a = {"name": "a", "type": "float[]"}
+    >>> b = {"name": "b", "type": "float[]"}
+    >>> out_guess_why_not({"name": "f", "out_type": "float",
+    ...                    "params": [a, b]}).splitlines()[0]
+    "function 'f' takes 2 array parameters (a, b), and none of them"
+    >>> out_guess_why_not({"name": "f", "out_type": "float",
+    ...                    "out_size": "a_len", "params": [a, b]})
+    ''
+    """
+    keys = _out_length_keys(fn)
+    if not keys:
+        return ""
+    return _outbuf.guess_why_not(
         f"function '{fn.get('name', '<function>')}'",
         list(fn.get("params") or []),
         variable_output=truthy(fn.get("variable_output")),
