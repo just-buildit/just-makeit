@@ -266,6 +266,9 @@ def _emit_execute(backing: str, sym: str, method: dict) -> str:
         # A capsule method declares no refusal to name (gh-2574).
         why="",
         status="",
+        # gh-3073's `exclusive` is an object's key; a capsule's wrapper
+        # has none, so its calls may overlap as before.
+        exclusive="",
         gone=f"{backing}_state has already been destroyed",
     )
     _out_guard = _coerce.out_buffer_guard(
@@ -335,6 +338,9 @@ def _emit_void_method(backing: str, sym: str, method: dict) -> str:
         release="",
         why="",
         status="",
+        # gh-3073's `exclusive` is an object's key; a capsule's wrapper
+        # has none, so its calls may overlap as before.
+        exclusive="",
         gone=f"{backing}_state has already been destroyed",
     )
     return f"""static PyObject *

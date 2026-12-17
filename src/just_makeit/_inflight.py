@@ -55,6 +55,18 @@ answer, and it is emitted by the one kernel-call emitter
 again after the last conversion, the same ``RuntimeError`` is raised, and
 the references the call acquired are released first.
 
+A call's kernel may be stateful, and the GIL that serialized two calls on
+one object is gone once ``nogil`` is set: two threads on one object then
+run its kernel at once, which corrupts it and raises nothing (gh-3073).
+``exclusive = true`` on the object makes that a refusal instead: `busy`
+reads the same count, with the GIL held, right before `region` enters it,
+and a second call raises ``RuntimeError`` without entering the kernel. The
+check and the enter run with the GIL held and nothing between them can run
+Python, so no other call can slip in -- the count needs no atomic for this
+either. Off (the default), calls on one object may still overlap, for a
+kernel that allows it. That reasoning needs a GIL: jm does not build for a
+free-threaded CPython, where the count itself would have to be atomic.
+
 A composer source's property setters free a buffer a running generator may
 borrow (gh-2274). They go through ``_composer._replace_c``, which converts
 the new value into a copy, waits here (`wait`), drops the generator, and only
@@ -203,6 +215,54 @@ def opening(owner: str, indent: str = "    ") -> str:
     return (
         f"{indent}jm_inflight_enter(&{owner}->{FIELD});\n"
         f"{indent}Py_BEGIN_ALLOW_THREADS\n"
+    )
+
+
+#: What `busy` raises, in the two C string pieces it is emitted as: *cls*
+#: is the Python class the caller called.
+BUSY_MESSAGE = (
+    "{cls} is in use by another thread; ",
+    "use one instance per thread",
+)
+
+
+def busy(owner: str, cls: str, release: str, indent: str = "    ") -> str:
+    """Refuse a call while another is inside *owner*'s kernel (gh-3073).
+
+    Emitted right before `opening` for an ``exclusive = true`` object: a
+    GIL-free call still running on the same object (count above zero)
+    makes this one raise ``RuntimeError`` without entering the kernel.
+    *release* undoes what the call acquired, as in `recheck`, and is
+    required for the same reason. *cls* is empty for an object that is not
+    exclusive, and then nothing is emitted.
+
+    Examples
+    --------
+    >>> print(busy("self", "Fft", "Py_DECREF(x_arr);"), end="")
+        if (self->_jm_inflight.n > 0) {
+            Py_DECREF(x_arr);
+            PyErr_SetString(PyExc_RuntimeError,
+                            "Fft is in use by another thread; "
+                            "use one instance per thread");
+            return NULL;
+        }
+    >>> busy("self", "", "Py_DECREF(x_arr);")
+    ''
+    """
+    if not cls:
+        return ""
+    release = release.strip()
+    rel = f"{indent}    {release}\n" if release else ""
+    head, tail = BUSY_MESSAGE
+    pad = f"{indent}                    "
+    return (
+        f"{indent}if ({owner}->{FIELD}.n > 0) {{\n"
+        f"{rel}"
+        f"{indent}    PyErr_SetString(PyExc_RuntimeError,\n"
+        f'{pad}"{head.format(cls=cls)}"\n'
+        f'{pad}"{tail}");\n'
+        f"{indent}    return NULL;\n"
+        f"{indent}}}\n"
     )
 
 
@@ -367,6 +427,32 @@ def strip_rechecks(code: str) -> str:
         return m.group(0) if seen == 1 else ""
 
     return _RECHECK_BLOCK_RE.sub(_drop, code)
+
+
+#: A `busy` block on a comment-and-string-masked body, for `_docsync`: the
+#: condition and its block, anchored on the condition because the message
+#: is masked there. A test holds it to `busy`'s own output.
+BUSY_BLOCK_RE = re.compile(
+    r"if\s*\(\s*\w+\s*->\s*_jm_inflight\s*\.\s*n\s*>\s*0\s*\)"
+    r"\s*\{[^{}]*\}"
+)
+
+
+def strip_busy(code: str) -> str:
+    """*code* without its `busy` refusal (gh-3073).
+
+    The busy refusal is jm's own guard, reported on `_docsync`'s feature
+    axis as ``nogil-exclusive``; removed before that module counts raises,
+    as `strip_rechecks` is, so a fragment rendered before the key is not
+    ALSO told "the manifest's result shape needs raises".
+
+    Examples
+    --------
+    >>> body = busy("self", "W", "Py_DECREF(a);") + "    k();\\n"
+    >>> strip_busy(body).strip()
+    'k();'
+    """
+    return BUSY_BLOCK_RE.sub("", code)
 
 
 def wait(owner: str, fail: str, indent: str = "        ") -> str:

@@ -170,6 +170,18 @@ OBJECT_ROWS: dict[str, Row] = {
         _set(no_python_bench=True), neutral="the Python benchmark"
     ),
     "serializable": Row(_SERIAL),
+    # gh-3073: refuses a concurrent call only where a method releases the
+    # GIL, so the object needs one.
+    "exclusive": Row(
+        _set(exclusive=True),
+        prep=_append(
+            "methods",
+            name="work",
+            arg_type="void",
+            return_type="int",
+            nogil=True,
+        ),
+    ),
     "set_state_status_errors": Row(
         _set(
             set_state_status_errors=[

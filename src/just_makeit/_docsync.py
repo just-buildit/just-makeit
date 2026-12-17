@@ -1531,6 +1531,19 @@ _FEATURE_MARKERS = {
         form="jm_inflight_enter(&self->_jm_inflight) before "
         "Py_BEGIN_ALLOW_THREADS, jm_inflight_leave(...) after",
     ),
+    # gh-3073: an `exclusive = true` object's refusal, which a fragment
+    # rendered before the key -- or a hand-owned one -- lacks. Named for its
+    # consequence: two threads run a stateful kernel at once, silently.
+    "nogil-exclusive": _Feature(
+        (_inflight.BUSY_BLOCK_RE,),
+        "the manifest declares exclusive and this fragment does not refuse "
+        "a second call while one is running, so two threads run the "
+        "kernel on one object at once (gh-3073); delete the fragment and "
+        "re-run apply",
+        safety=True,
+        form="if (self->_jm_inflight.n > 0) {...RuntimeError...} before "
+        "jm_inflight_enter(&self->_jm_inflight)",
+    ),
     "teardown-waits": _Feature(
         ("jm_inflight_wait",),
         "this object releases the GIL and this fragment's teardown frees "
@@ -1825,6 +1838,9 @@ def _method_return_shapes(text: str) -> dict:
         # gh-2273: and the recheck before the kernel call, which a fragment
         # rendered before it lacks.
         jm_guards = _inflight.strip_rechecks(jm_guards)
+        # gh-3073: and an exclusive object's busy refusal, on the feature
+        # axis as `nogil-exclusive`.
+        jm_guards = _inflight.strip_busy(jm_guards)
         if _raises(_OUT_SIZE_RE.sub("", jm_guards)):
             found.add(_RAISE_MARKER)
         out[name] = frozenset(found)
@@ -1917,6 +1933,9 @@ def _missing_markers(existing: str, reference: str) -> "dict[str, set]":
         # so as well as "holding the GIL" names one fix twice.
         if "nogil" in missing:
             missing.discard("nogil-counted")
+            # gh-3073: nor anything to refuse -- the GIL it holds already
+            # keeps a second call out.
+            missing.discard("nogil-exclusive")
         if not releases:
             missing.discard("teardown-waits")
         if missing:

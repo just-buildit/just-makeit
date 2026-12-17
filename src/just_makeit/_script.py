@@ -343,6 +343,8 @@ def _object_flags(
 
     if C.is_serializable(cfg, comp):
         parts.append(_bool_flag("--serializable"))
+    if C.is_exclusive(cfg, comp):
+        parts.append(_bool_flag("--exclusive"))  # gh-3073
         # gh-2470: the colon spec `_record_flags` writes for a method's
         # `--status-error`, one flag per row.
         for row in C.set_state_status_errors(cfg, comp):

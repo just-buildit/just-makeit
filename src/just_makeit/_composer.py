@@ -2768,6 +2768,9 @@ def _source_delegated(cfg: dict, module: str) -> dict:
         properties=C.properties(cfg, gname),
         csym=gctx["csym"],
         host=host,
+        # gh-3073's `exclusive` is an object's key; a composer source's
+        # delegated methods keep calls overlapping as before.
+        exclusive=False,
     )
     out.update(
         make_enum_tables_ctx(

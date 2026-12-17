@@ -319,6 +319,7 @@ def _nogil_call(
     release: str,
     why: str,
     status: str,
+    exclusive: str,
     gone: str = "destroyed",
 ) -> str:
     """Emit ``<decl> <var> = <call>;``, with the GIL released when *nogil*.
@@ -371,6 +372,13 @@ def _nogil_call(
     right above it -- above the released block too, so under `nogil` the
     sentence is read after the GIL is back, where the raise is.
 
+    gh-3073: *exclusive* is the Python class name of an ``exclusive = true``
+    object, or ``""``: required for the reason *release* is, so no shape can
+    release the GIL without saying whether a second call is refused. With
+    *nogil*, `_inflight.busy` refuses a call while another runs on the same
+    object, right before the region counts this one in, releasing what
+    *release* names first.
+
     gh-2584: *status* is `method_status`'s answer, required for the same
     reason: non-empty, the call gets `STATUS_C_ARG` before `WHY_C_ARG`
     (`append_tail`) and `STATUS_DECL` lands beside `WHY_DECL`, outside the
@@ -380,7 +388,7 @@ def _nogil_call(
     --------
     >>> print(_nogil_call("int", "_rc", "k(self->handle)", False,
     ...                   release="", why="",
-    ...                   status=""), end="")
+    ...                   status="", exclusive=""), end="")
         if (!self->handle) {
             PyErr_SetString(PyExc_RuntimeError, "destroyed");
             return NULL;
@@ -388,11 +396,11 @@ def _nogil_call(
         int _rc = k(self->handle);
     >>> print(_nogil_call("", "", "k(self->handle)", False,
     ...                   release="Py_DECREF(x);", why="",
-    ...                   status="")[-17:], end="")
+    ...                   status="", exclusive="")[-17:], end="")
     k(self->handle);
     >>> body = _nogil_call(
     ...     "", "", "k(self->handle, (float *)PyArray_DATA(a))", True,
-    ...     release="", why="", status="")
+    ...     release="", why="", status="", exclusive="")
     >>> print(body[body.index("    float *"):], end="")
         float * _ng0 = (float *)PyArray_DATA(a);
         void *_jm_h = self->handle;
@@ -424,6 +432,7 @@ def _nogil_call(
         f"{hoist}"
         + (f"    {decl} {var};\n" if var else "")
         + h_decl
+        + _inflight.busy(owner, exclusive, release)
         + _inflight.region(owner, f"    {stmt}{rewritten};\n")
     )
 
@@ -452,6 +461,7 @@ def _kernel_call_block(
     release: str,
     why: str,
     status: str,
+    exclusive: str,
 ) -> str:
     """``size_t n_out = <call>;`` — the variable-output shape.
 
@@ -470,6 +480,7 @@ def _kernel_call_block(
             release=release,
             why=why,
             status=status,
+            exclusive=exclusive,
         )
     return _nogil_call(
         "size_t",
@@ -479,6 +490,7 @@ def _kernel_call_block(
         release=release,
         why=why,
         status=status,
+        exclusive=exclusive,
     )
 
 
@@ -573,6 +585,7 @@ def _single_kernel_block(
     release: str,
     why: str,
     status: str,
+    exclusive: str,
 ) -> str:
     """``<ret> _r = <call>;`` — a single record returned by value (gh-261)."""
     return _nogil_call(
@@ -583,6 +596,7 @@ def _single_kernel_block(
         release=release,
         why=why,
         status=status,
+        exclusive=exclusive,
     )
 
 
@@ -2286,6 +2300,7 @@ def make_methods_ctx(
     extra_methods: "list[dict] | None" = None,
     host: "MethodHost | None" = None,
     set_state_status_errors: "list[dict] | None" = None,
+    exclusive: bool,
 ) -> dict[str, str]:
     """Generate template context keys for extra named methods.
 
@@ -2340,6 +2355,11 @@ def make_methods_ctx(
     *Component* still names the class in every doc and ``.pyi`` member,
     whose ``Raises`` gain ``host.raises``, so a delegated method reads as
     the generator's own plus what building the generator can raise.
+
+    exclusive (gh-3073) is the object's ``exclusive = true``: every
+    ``nogil`` method refuses a call while another is running on the same
+    object (`_inflight.busy`). Required, so no caller drops it by omission;
+    a caller with no manifest object to read it from says ``False``.
     """
     # gh-2889: a `single` method returning a declared record struct --
     # this component's or another's -- carries no columns of its own; every
@@ -2393,6 +2413,10 @@ def make_methods_ctx(
             host.guard,
         )
         _who, _host_raises = host.who, list(host.raises)
+    # gh-3073: the class a busy refusal names, or "" -- handed to every
+    # kernel call (`_nogil_call`), which refuses a second concurrent call
+    # only where it releases the GIL.
+    _mexcl = _who if exclusive else ""
 
     decl_lines: list[str] = []
     buf_fields: list[str] = []
@@ -2578,7 +2602,14 @@ def make_methods_ctx(
                     f"'{m['codec']}', which is not declared in [codec.*]."
                 )
             c_body, pmd, pyi = _codec.render_pack(
-                component, _self_C, wrapper_prefix, m, cdc, guard, _st
+                component,
+                _self_C,
+                wrapper_prefix,
+                m,
+                cdc,
+                guard,
+                _st,
+                exclusive=_mexcl,
             )
             method_c_parts.append(c_body)
             pmd_lines.append(pmd)
@@ -3483,6 +3514,7 @@ def make_methods_ctx(
                     nogil,
                     why=_mwhy,
                     status=_mstatus,
+                    exclusive=_mexcl,
                     release=f"Py_DECREF({held});"
                     + (" Py_DECREF(in_arr);" if has_arg else ""),
                 )
@@ -3931,6 +3963,7 @@ def make_methods_ctx(
                         m,
                         why=_mwhy,
                         status=_mstatus,
+                        exclusive=_mexcl,
                         release=f"Py_DECREF(out_arr); {_decref_early_vo}",
                     )
                 )
@@ -4313,6 +4346,7 @@ def make_methods_ctx(
                 m,
                 why=_mwhy,
                 status=_mstatus,
+                exclusive=_mexcl,
                 release=f"{_decref_arrs} {_decref_early_vo}",
             )
             if error_on_empty:
@@ -4739,6 +4773,7 @@ def make_methods_ctx(
                         nogil,
                         why=_mwhy,
                         status=_mstatus,
+                        exclusive=_mexcl,
                         release=_cleanup_inline,
                     )
                     + _p_cleanup
@@ -4762,6 +4797,7 @@ def make_methods_ctx(
                         nogil,
                         why=_mwhy,
                         status=_mstatus,
+                        exclusive=_mexcl,
                         release="Py_DECREF(in_arr);",
                     )
                     + "    Py_DECREF(in_arr);\n"
@@ -4776,6 +4812,7 @@ def make_methods_ctx(
                     release="",
                     why=_mwhy,
                     status=_mstatus,
+                    exclusive=_mexcl,
                 )
             # gh-1959: with no input and no param the body parses nothing,
             # so the wrapper is METH_NOARGS -- it took `(self, args)`, never
@@ -4895,6 +4932,7 @@ def make_methods_ctx(
                         nogil,
                         why=_mwhy,
                         status=_mstatus,
+                        exclusive=_mexcl,
                         release=f"{_rf_free} {_p_cleanup}".strip(),
                     )
                     + _p_cleanup
@@ -4921,6 +4959,7 @@ def make_methods_ctx(
                         nogil,
                         why=_mwhy,
                         status=_mstatus,
+                        exclusive=_mexcl,
                         release=f"{_rf_free} Py_DECREF(in_arr);".strip(),
                     )
                     + "    Py_DECREF(in_arr);\n"
@@ -4933,6 +4972,7 @@ def make_methods_ctx(
                     nogil,
                     why=_mwhy,
                     status=_mstatus,
+                    exclusive=_mexcl,
                     release=_rf_free,
                 )
             # The stack array needs no release; a heap buffer is freed on
@@ -4977,6 +5017,7 @@ def make_methods_ctx(
                             nogil,
                             why=_mwhy,
                             status=_mstatus,
+                            exclusive=_mexcl,
                             release=rel,
                         )
                         + _keep
@@ -5001,6 +5042,7 @@ def make_methods_ctx(
                         nogil,
                         why=_mwhy,
                         status=_mstatus,
+                        exclusive=_mexcl,
                         release=rel,
                     ),
                     ptr="_in",
@@ -5127,6 +5169,7 @@ def make_methods_ctx(
                         nogil,
                         why=_mwhy,
                         status=_mstatus,
+                        exclusive=_mexcl,
                         release=" ".join(_p_cleanup.split()),
                     )
                     + f"{_p_cleanup}"
@@ -5204,6 +5247,7 @@ def make_methods_ctx(
                         nogil,
                         why=_mwhy,
                         status=_mstatus,
+                        exclusive=_mexcl,
                         release=" ".join(_p_cleanup.split()),
                     )
                     + f"{_p_cleanup}"
@@ -5302,6 +5346,7 @@ def make_methods_ctx(
                     nogil,
                     why=_mwhy,
                     status=_mstatus,
+                    exclusive=_mexcl,
                     release=(
                         " ".join(_p_cleanup.split())
                         + (" Py_DECREF(_out);" if out_type else "")
@@ -5374,6 +5419,7 @@ def make_methods_ctx(
                         nogil,
                         why=_mwhy,
                         status=_mstatus,
+                        exclusive=_mexcl,
                         release=" ".join(_p_cleanup.split()),
                     )
                     + f"{_p_cleanup}"
@@ -5397,6 +5443,7 @@ def make_methods_ctx(
                         nogil,
                         why=_mwhy,
                         status=_mstatus,
+                        exclusive=_mexcl,
                         release=" ".join(_p_cleanup.split()),
                     )
                     + f"{_p_cleanup}"

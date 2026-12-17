@@ -545,6 +545,7 @@ def _apply_step(root: Path, step, ctx: dict[str, str]) -> None:
                     set_state_status_errors=C.set_state_status_errors(
                         cfg, comp
                     ),
+                    exclusive=C.is_exclusive(cfg, comp),  # gh-3073
                 )
             )
             # NO_STEP components with no init_params have an empty

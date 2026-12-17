@@ -411,6 +411,9 @@ def _object_kwargs(cfg: dict, comp: str) -> dict:
         "step_delegates": C.step_delegates(cfg, comp),
         "opaque_state": C.is_opaque_state(cfg, comp),
         "serializable": C.is_serializable(cfg, comp),
+        # gh-3073: manifest-and-flag; unnamed here, a module object's fresh
+        # fragment rendered without its busy refusal.
+        "exclusive": C.is_exclusive(cfg, comp),
         # gh-2470: manifest-and-flag, and the replay names each key -- an
         # unnamed one is silently absent from the scratch manifest.
         "set_state_status_errors": C.set_state_status_errors(cfg, comp),
