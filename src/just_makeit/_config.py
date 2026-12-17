@@ -475,6 +475,11 @@ def load(root: Path) -> dict:
     max_out_errors = _max_out_fn_errors(cfg)
     if max_out_errors:
         _refuse(max_out_errors)
+    # gh-3081: an output whose length would be the first of several
+    # arrays', a guess the C is never told about.
+    guess_errors = first_array_guess_errors(cfg)
+    if guess_errors:
+        _refuse(guess_errors)
     # gh-2683: a scalar `out` param that would be bound as an input, or
     # returned where the result has no room for it.
     out_errors = scalar_out_errors(cfg)
@@ -9558,6 +9563,69 @@ def max_out_fn_why_not(m: dict, what: str) -> str:
             "emitted as a call in the generated binding."
         )
     return ""
+
+
+def first_array_guess_errors(cfg: dict) -> "list[str]":
+    """Every output whose length would be the first of several arrays'.
+
+    gh-3081. A module function's ``out_type`` and a method's fixed
+    ``out_type`` are allocated by the binding and filled by C that is
+    never told their length. With two or more array params and nothing
+    declaring it, that length was the first array's: a guess, wrong
+    silently either way. `_outbuf.guess_why_not` is the one predicate --
+    asked here, at load, so ``apply`` refuses the row before it renders,
+    and by ``jm function``, ``jm method`` and the binding through
+    `_outbuf.length_why_not`.
+
+    Examples
+    --------
+    >>> a = {"name": "a", "type": "float[]"}
+    >>> b = {"name": "b", "type": "float[]"}
+    >>> cfg = {"module": {"m": {"functions": [
+    ...     {"name": "f", "out_type": "float", "params": [a, b]}]}}}
+    >>> first_array_guess_errors(cfg)[0].split(" takes")[0]
+    "[[module.m.functions]] function 'f'"
+    >>> cfg = {"o": {"methods": [
+    ...     {"name": "g", "out_type": "float", "params": [a, b]}]}}
+    >>> first_array_guess_errors(cfg)[0].split(" takes")[0]
+    "[[o.methods]] method 'o.g'"
+    >>> cfg = {"o": {"methods": [{"name": "g", "out_type": "float",
+    ...     "arg_type": "float[]", "params": [b]}]}}
+    >>> first_array_guess_errors(cfg)
+    []
+    """
+    from . import _outbuf
+    from ._method import result_shape
+    from ._render import out_guess_why_not
+
+    errors: list[str] = []
+    for mid in modules(cfg):
+        for fn in module_functions(cfg, mid):
+            if isinstance(fn, dict):
+                why = out_guess_why_not(fn)
+                if why:
+                    errors.append(f"[[module.{mid}.functions]] {why}")
+    for table, m in declared_methods(cfg):
+        # The fixed shape's `out_type` branch (`make_methods_ctx`): every
+        # other shape reads its output length from something else.
+        if (
+            not m.get("out_type")
+            or result_shape(m) != "fixed"
+            or _truthy(m.get("error_negative"))
+        ):
+            continue
+        arg_type = str(m.get("arg_type") or "void")
+        comp = table.split(".")[0]
+        why = _outbuf.guess_why_not(
+            f"method '{comp}.{m.get('name', '?')}'",
+            _outbuf.method_sizing(arg_type, list(m.get("params") or [])),
+            out_type=str(m["out_type"]),
+            block_input=arg_type.endswith("[]"),
+            method=True,
+        )
+        if why:
+            errors.append(f"[[{table}]] {why}")
+    return errors
 
 
 def _max_out_fn_errors(cfg: dict) -> "list[str]":

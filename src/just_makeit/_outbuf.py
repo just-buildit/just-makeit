@@ -80,7 +80,14 @@ A module function's ``out_type`` and a method's fixed ``out_type`` hand the
 kernel a bare ``T *out`` and no capacity, so the length the binding
 allocates is a contract the kernel writes to blind. :func:`length` is that
 rule, once, for every such face (gh-1888); :func:`length_why_not` refuses a
-declaration it cannot answer for, before anything is written.
+declaration it cannot answer for, before anything is written. Its
+first-array fallback is the only reading with ONE array; among two or more
+it is a guess, and :func:`guess_why_not` refuses it (gh-3081).
+
+A ``variable_output`` method's first array (:func:`sizing_param`) is not
+that guess: the binding hands its length to the author's own
+``<m>_max_out()``, whose prototype names it, and returns only the ``n_out``
+the kernel reports.
 """
 
 from __future__ import annotations
@@ -578,7 +585,8 @@ def length(
        holds it (gh-29; :func:`length_why_not` holds it to one);
     3. the first array param's ``<name>_len`` -- the count
        ``_coerce.array_count_c`` puts in that local, in samples under an
-       ``elements_per_sample``;
+       ``elements_per_sample``. Among two or more arrays it is a guess,
+       which :func:`length_why_not` refuses first (gh-3081);
     4. with *count_fallback*, the first integer scalar param -- a method's
        ``read(n)`` (gh-65). The function face does not guess: a count
        there is named with ``[n]``, or refused.
@@ -630,6 +638,173 @@ def length(
     return ""
 
 
+def guessed_arrays(
+    params: "list[dict]",
+    *,
+    out_type: str = "",
+    out_size: str = "",
+    block_input: bool = False,
+) -> "list[str]":
+    """The array params :func:`length` would pick the first of, or ``[]``.
+
+    gh-3081. Step 3 of :func:`length` -- the first array param's
+    ``<name>_len`` -- is the only reading when the call takes ONE array.
+    With two or more it is a guess, and both ways it goes wrong are silent:
+    a kernel writing ``min(a_len, b_len)`` leaves an uninitialized tail
+    that is returned to Python as data, and one writing ``a_len`` reads
+    ``b`` past its end. So with several arrays the length must be
+    declared, as a borrow's count must be among several params
+    (`_borrow`, ``borrow_count``).
+
+    The answer is every array param's name when that guess would be made,
+    so a refusal can name them all; ``[]`` when a declaration answers
+    first (``out_size``, a ``[n]``), when there is at most one array, or
+    when *block_input* says the first array is a method's block
+    ``arg_type`` input -- the ``x`` whose length is the method's sample
+    count, as :func:`sizing_param` reads it too, not one array among
+    peers.
+
+    Parameters
+    ----------
+    params : list of dict
+        As :func:`length` takes them.
+    out_type, out_size : str
+        The row's keys, as declared; empty when absent.
+    block_input : bool
+        The first entry of *params* is a method's array ``arg_type``
+        input (:func:`method_sizing`).
+
+    Returns
+    -------
+    list of str
+        The array params' names, in declared order, or ``[]``.
+
+    Examples
+    --------
+    >>> a = {"name": "a", "type": "float[]"}
+    >>> b = {"name": "b", "type": "float[]"}
+    >>> guessed_arrays([a, b], out_type="float")
+    ['a', 'b']
+    >>> guessed_arrays([a], out_type="float")
+    []
+    >>> guessed_arrays([a, b], out_type="float", out_size="a_len")
+    []
+    >>> guessed_arrays([a, b, {"name": "n", "type": "size_t"}],
+    ...                out_type="float[n]")
+    []
+    >>> guessed_arrays([a, b], out_type="float", block_input=True)
+    []
+    """
+    if out_size or block_input:
+        return []
+    if out_type and parse_out_type(out_type)[1]:
+        return []
+    names = [
+        str(p["name"])
+        for p in params
+        if is_array_param_type(str(p.get("type", "")))
+    ]
+    return names if len(names) > 1 else []
+
+
+def guess_why_not(
+    what: str,
+    params: "list[dict]",
+    *,
+    out_type: str,
+    out_size: str = "",
+    block_input: bool = False,
+    method: bool = False,
+    variable_output: bool = False,
+) -> str:
+    """Why an output's length would be guessed among arrays, or ``""``.
+
+    gh-3081: :func:`guessed_arrays`, as a refusal naming every array and
+    the line that declares the length. Asked by :func:`length_why_not` --
+    so by ``jm function``, ``jm method`` and the binding -- and by the
+    manifest loader (`_config`), so ``apply`` meets it before anything is
+    rendered.
+
+    Parameters
+    ----------
+    what : str
+        Names the function or method, e.g. ``"function 'cmul'"``.
+    params, out_type, out_size, block_input
+        As :func:`guessed_arrays` takes them.
+    method : bool
+        The row is a method's fixed ``out_type``, which reads neither an
+        ``out_size`` nor a ``[n]``: the remedy is an array ``arg_type``.
+    variable_output : bool
+        The output is a capacity the function reports a count within, so
+        a short write is trimmed and the harm is the overrun alone.
+
+    Returns
+    -------
+    str
+        The refusal, without the ``error:`` prefix the CLI adds, or ``""``.
+
+    Examples
+    --------
+    >>> a = {"name": "a", "type": "float[]"}
+    >>> b = {"name": "b", "type": "float[]"}
+    >>> print(guess_why_not("function 'cmul'", [a, b], out_type="float"))
+    function 'cmul' takes 2 array parameters (a, b), and none of them
+      declares its output's length. jm would allocate a_len, the first array's,
+      and the C function fills the output through a bare pointer, never told its
+      length: a shorter write returns uninitialized memory as data, and a write
+      of a_len reads b past the end of a shorter array.
+      Declare the length: out_size = "a_len" keeps today's,
+      out_size = "a_len < b_len ? a_len : b_len" takes the shorter, or
+      out_type = "float[n]" names the integer parameter that holds it.
+    >>> guess_why_not("function 'f'", [a], out_type="float")
+    ''
+    """
+    names = guessed_arrays(
+        params, out_type=out_type, out_size=out_size, block_input=block_input
+    )
+    if not names:
+        return ""
+    first, others = names[0], names[1:]
+    lens = [f"{n}_len" for n in names]
+    elem = parse_out_type(out_type)[0]
+    if len(names) == 2:
+        shorter = f'"{lens[0]} < {lens[1]} ? {lens[0]} : {lens[1]}"'
+    else:
+        shorter = f"the least of {', '.join(lens)}"
+    head = (
+        f"{what} takes {len(names)} array parameters ({', '.join(names)}), "
+        "and none of them\n"
+        "  declares its output's length. jm would allocate "
+        f"{first}_len, the first array's,\n"
+        f"  and the C {'kernel' if method else 'function'} fills the output "
+        "through a bare pointer, never told its\n"
+        + (
+            f"  length: a result longer than {first}_len is written past "
+            "the end of the\n  buffer.\n"
+            if variable_output
+            else "  length: a shorter write returns uninitialized memory as "
+            "data, and a write\n"
+            f"  of {first}_len reads {', '.join(others)} past the end of a "
+            f"shorter {'array' if len(others) == 1 else 'one'}.\n"
+        )
+    )
+    if method:
+        # A method's fixed out_type reads no `out_size` and no `[n]`;
+        # the block input is the length it declares.
+        sizer = next(p for p in params if p.get("name") == first)
+        return head + (
+            "  Declare the length: make the array that sizes it the method's "
+            "input,\n"
+            f'  arg_type = "{sizer["type"]}" (--arg-type '
+            f"'{sizer['type']}'), whose length it then is."
+        )
+    return head + (
+        f'  Declare the length: out_size = "{lens[0]}" keeps today\'s,\n'
+        f"  out_size = {shorter} takes the shorter, or\n"
+        f'  out_type = "{elem}[n]" names the integer parameter that holds it.'
+    )
+
+
 def method_sizing(arg_type: str, params: "list[dict]") -> "list[dict]":
     """What a method's fixed ``out_type`` is sized from: its parsed params,
     an array ``arg_type`` input first, as the ``x`` it is parsed as.
@@ -655,6 +830,7 @@ def length_why_not(
     out_size: str = "",
     variable_output: bool = False,
     method: bool = False,
+    block_input: bool = False,
 ) -> str:
     """Why an allocated output the kernel fills blind has no length, or ``""``.
 
@@ -664,6 +840,9 @@ def length_why_not(
     array input, an integer param or a ``[n]``, the binding allocated ZERO
     elements and a kernel writing anything wrote past them; `jm method`,
     `apply` (whose replay asks the binding) and `status` all refuse it.
+
+    gh-3081: first, :func:`guess_why_not` -- a length that would be the
+    first of two or more arrays' is a guess, and refused.
 
     gh-1888. Asked by ``jm function`` before it writes anything -- which
     ``apply``'s replay and so ``status`` go through too -- and by the
@@ -688,6 +867,10 @@ def length_why_not(
     variable_output : bool
         The output is a capacity the function reports a count within, so
         the advice names ``out_size``.
+    block_input : bool
+        *params* starts with a method's array ``arg_type`` input
+        (:func:`method_sizing`), which sizes the output without a guess
+        (gh-3081, :func:`guessed_arrays`).
 
     Returns
     -------
@@ -706,6 +889,17 @@ def length_why_not(
     ...                      out_type="float[m]").splitlines()[0])
     function 'ramp' sizes its output from 'm' (out_type 'float[m]'), but
     """
+    guess = guess_why_not(
+        what,
+        params,
+        out_type=out_type,
+        out_size=out_size,
+        block_input=block_input,
+        method=method,
+        variable_output=variable_output,
+    )
+    if guess:
+        return guess
     named = parse_out_type(out_type)[1]
     if named:
         if any(p.get("name") == named and is_count(p) for p in params):

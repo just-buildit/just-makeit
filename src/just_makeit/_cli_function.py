@@ -363,13 +363,14 @@ def run(args: list[str]) -> None:
         )
         sys.exit(1)
 
-    # gh-335: --out-size only makes sense for a self-sizing output, and a
-    # self-sizing output needs a type to allocate. Reject the half-specified
-    # forms rather than silently ignoring a flag. gh-2205: a list of records
-    # is the other output jm allocates, and --out-size is its capacity too.
-    if fn_out_size and not (fn_variable_output or fn_result_fields):
+    # gh-335: --out-size sizes an output jm allocates, so it needs one.
+    # Reject the half-specified form rather than silently ignoring a flag.
+    # gh-2205: a list of records is the other output jm allocates, and
+    # --out-size is its capacity too. gh-3081: a fixed --out-type's length
+    # as well, the declaration that replaces a guess among several arrays.
+    if fn_out_size and not (fn_out_type or fn_result_fields):
         print(
-            "error: --out-size requires --variable-output or --result-field.",
+            "error: --out-size requires --out-type or --result-field.",
             file=sys.stderr,
         )
         sys.exit(1)
