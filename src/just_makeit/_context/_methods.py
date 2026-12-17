@@ -2300,7 +2300,7 @@ def make_methods_ctx(
     extra_methods: "list[dict] | None" = None,
     host: "MethodHost | None" = None,
     set_state_status_errors: "list[dict] | None" = None,
-    exclusive: bool,
+    exclusive: bool = False,
 ) -> dict[str, str]:
     """Generate template context keys for extra named methods.
 
@@ -2358,8 +2358,11 @@ def make_methods_ctx(
 
     exclusive (gh-3073) is the object's ``exclusive = true``: every
     ``nogil`` method refuses a call while another is running on the same
-    object (`_inflight.busy`). Required, so no caller drops it by omission;
-    a caller with no manifest object to read it from says ``False``.
+    object (`_inflight.busy`). Every caller in jm's source names it --
+    ``False`` where there is no manifest object to read it from -- and
+    ``tests/test_gh3073_exclusive.py`` refuses one that does not, so a new
+    render path cannot drop it by omission; the default serves callers
+    outside jm.
     """
     # gh-2889: a `single` method returning a declared record struct --
     # this component's or another's -- carries no columns of its own; every

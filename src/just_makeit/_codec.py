@@ -277,7 +277,7 @@ def render_pack(
     guard: str,
     state_expr: str = "self->handle",
     *,
-    exclusive: str,
+    exclusive: str = "",
 ) -> tuple[str, str, str]:
     """Render (C body, PyMethodDef line, ``.pyi`` line) for a codec-pack method.
 

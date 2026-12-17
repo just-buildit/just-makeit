@@ -80,6 +80,8 @@ def fresh(tmp_path_factory) -> "tuple[Path, str]":
     _ok(
         "object", "o", "--module", "m",
         "--arg-type", "float", "--return-type", "float",
+        # gh-3073: so the fragment carries the busy refusal as well.
+        "--exclusive",
         cwd=proj,
     )  # fmt: skip
     for m in METHODS:

@@ -22,7 +22,7 @@ The gates, cheapest first:
    names each object key, and an unnamed one is silently absent (it was,
    while this was written) -- and reports a kept fragment lacking it as a
    GUARD that fails ``status --check``;
-4. ``jm script`` replays the flag;
+4. ``jm script`` round-trips the key;
 5. compiled: while one call is held inside the kernel, a second raises
    naming the class and never enters; once the first returns, a call runs.
    Without the key, the second call enters -- the control that shows the
@@ -34,13 +34,14 @@ The gates, cheapest first:
 
 from __future__ import annotations
 
+import ast
 import re
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
-from _jmrun import run_cli
+from _jmrun import run_cli, script_round_trip
 from test_gh2259_batch_method_faces import SHAPES
 from test_gh2272_teardown_waits_for_nogil import (
     _HELPER,
@@ -54,6 +55,7 @@ from test_gh2272_teardown_waits_for_nogil import (
 SRC = Path(__file__).parent.parent / "src"
 sys.path.insert(0, str(SRC))
 
+from just_makeit import _config as C  # noqa: E402
 from just_makeit import _docsync  # noqa: E402
 from just_makeit import _inflight  # noqa: E402
 
@@ -181,11 +183,26 @@ def test_a_fragment_holding_the_gil_is_told_once(tmp_path):
 # -- 4. jm script ------------------------------------------------------------
 
 
-def test_script_replays_the_flag(tmp_path):
+def test_script_round_trips_the_key(tmp_path):
+    """The whole manifest survives ``jm script``, beside the flags placed
+    next to it -- the replay first put the key inside `serializable`'s
+    block, and its status rows went missing."""
     _ok("new", "p", "--no-c-prefix", cwd=tmp_path)
     proj = tmp_path / "p"
-    _ok("object", "w", "--exclusive", cwd=proj)
-    assert "--exclusive" in _ok("script", cwd=proj)
+    _ok(
+        "object",
+        "w",
+        "--exclusive",
+        "--serializable",
+        "--set-state-status-error",
+        "W_BAD:ValueError",
+        cwd=proj,
+    )
+    _ok("object", "v", "--exclusive", cwd=proj)
+    orig, replayed = script_round_trip(proj, tmp_path / "replay")
+    assert C.is_exclusive(orig, "w") and C.is_exclusive(orig, "v")
+    assert orig["w"]["set_state_status_errors"]
+    assert orig == replayed
 
 
 # -- 5. compiled -------------------------------------------------------------
@@ -276,3 +293,57 @@ def test_a_second_call_is_refused_while_one_runs(tmp_path, variant):
         ), got
     else:
         assert got == "7 | 7 | 7 | 3", got
+
+
+# -- 6. every render path names the key -------------------------------------
+
+#: The entry points that take the key with a default (for callers outside
+#: jm). Inside jm a call that leaves it out renders an exclusive object
+#: without its refusal, silently -- the shape of the `apply` replay miss.
+_TAKES_IT = ("make_methods_ctx", "render_pack")
+
+
+def _unnamed(tree: ast.AST) -> "list[int]":
+    """Line of each call to a `_TAKES_IT` function without ``exclusive=``."""
+    out = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        f = node.func
+        name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")
+        if name in _TAKES_IT and not any(
+            k.arg == "exclusive" for k in node.keywords
+        ):
+            out.append(node.lineno)
+    return out
+
+
+def _sources() -> "dict[str, ast.AST]":
+    """jm's own modules, parsed; `templates/` holds rendered files, not
+    jm's code (a ``.py`` there carries ``<<slot>>`` placeholders)."""
+    pkg = SRC / "just_makeit"
+    return {
+        str(p.relative_to(pkg)): ast.parse(p.read_text(encoding="utf-8"))
+        for p in sorted(pkg.rglob("*.py"))
+        if "templates" not in p.relative_to(pkg).parts
+    }
+
+
+def test_every_call_in_jm_names_the_key():
+    trees = _sources()
+    missing = {
+        rel: lines for rel, tree in trees.items() if (lines := _unnamed(tree))
+    }
+    calls = sum(
+        isinstance(n, ast.Call)
+        and getattr(n.func, "attr", getattr(n.func, "id", "")) in _TAKES_IT
+        for tree in trees.values()
+        for n in ast.walk(tree)
+    )
+    assert calls >= 8, calls  # armed: it found the calls it guards
+    assert not missing, missing
+
+
+def test_the_gate_sees_a_call_without_it():
+    tree = ast.parse("Ctx.make_methods_ctx(a, b, [], csym=s)\n")
+    assert _unnamed(tree) == [1]

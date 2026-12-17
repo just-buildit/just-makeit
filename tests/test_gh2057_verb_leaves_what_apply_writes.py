@@ -651,6 +651,8 @@ CASES: "dict[str, dict[str, Case]]" = {
         "opaque-no-reset": _case("object", "a", "--opaque-state",
                                  "--no-step", "--no-reset", only=BASE),
         "serializable": _case("object", "a", "--serializable", only=BASE),
+        # gh-3073: the busy refusal reaches a nogil method of each placement.
+        "exclusive": _case("object", "a", "--exclusive", only=BASE),
         # gh-2470: the set_state's status table.
         "serializable-status": _case(
             "object", "a", "--serializable", "--set-state-status-error",
