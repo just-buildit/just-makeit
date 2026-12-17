@@ -41,7 +41,7 @@ def _enrich() -> None:
     text = header.read_text(encoding="utf-8")
 
     # Replace jm's trivial scaffold brief on <obj>_create with a real one. The
-    # scaffold block carries boilerplate @param/@return/@note; collapsing it to
+    # scaffold block carries boilerplate @param/@return; collapsing it to
     # a bare @brief keeps the enrichment to the class summary alone (the
     # Parameters section of the .pyi still derives from the state fields).
     scaffold_re = re.compile(

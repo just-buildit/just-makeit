@@ -269,11 +269,17 @@ def test_a_fresh_scaffold_writes_no_constructor_note(fresh: Path) -> None:
     assert "Notes" not in _faces(fresh)
 
 
-def test_an_older_headers_note_changes_no_face(fresh: Path) -> None:
+@pytest.mark.parametrize("destroy", ["pp_eng_destroy", "eng_destroy"])
+def test_an_older_headers_note_changes_no_face(
+    fresh: Path, destroy: str
+) -> None:
     """A header an older jm wrote still carries the note: it renders as if
-    it were absent, whether the rest of the block is jm's or the author's."""
+    it were absent, whether the rest of the block is jm's or the author's.
+
+    ``eng_destroy`` is the note of a header scaffolded before the project
+    took its ``c_prefix``: `jm upgrade` respells code, never a comment."""
     header = fresh / INC_ROOT / "eng" / "eng_core.h"
-    jm_note = f" * @note {scaffold_create_note('pp_eng_destroy')}\n"
+    jm_note = f" * @note {scaffold_create_note(destroy)}\n"
     for brief in ("Create a eng instance.", "An authored brief."):
         plain = (
             f"/**\n * @brief {brief}\n *\n"
@@ -326,5 +332,5 @@ def test_every_bundled_examples_note_is_recognised():
             assert ctor, f"{path}: no constructor after the note"
             destroy = f"{ctor.group(1)}_destroy"
             assert m.group(2) == destroy, path
-            assert not authored_tags([("note", m.group(1))], destroy), path
+            assert not authored_tags([("note", m.group(1))], [destroy]), path
     assert seen, "the scan found no example carrying the note"
