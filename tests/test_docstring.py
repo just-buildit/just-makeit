@@ -440,11 +440,14 @@ class TestUnknownTagQuarantine:
         assert b.body == ["demo_reset is the counterpart."]
         assert b.tags == []
 
-    def test_tags_alone_are_not_content(self):
-        # Nothing renders a quarantined tag yet, so a block carrying only one
-        # still falls back to the name-based stub. gh-652 flips this.
+    def test_tags_alone_are_content(self):
+        # gh-652 renders a tag as a numpy section, so a block carrying only
+        # one is content: it used to fall back to the name-based stub and
+        # drop the note (gh-3080).
         raw = "/**\n * @note Only a note here.\n */"
-        assert parse_doxygen_block(raw) is None
+        b = parse_doxygen_block(raw)
+        assert b is not None
+        assert b.tags == [("note", "Only a note here.")]
 
 
 class TestRenderNumpyDoc:

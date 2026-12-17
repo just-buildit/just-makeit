@@ -2,7 +2,28 @@
 
 extracted: ['demo_step']
 
-parsed: None  (no usable content; name fallback applies)
+brief:    ''
+body:     []
+params:   []
+dirs:     {}
+returns:  ''
+examples: []
+tags:     [('note', 'The only content in this block is a quarantined tag.')]
 
 rendered:
-        """Demo step."""
+        """Demo step.
+
+        Parameters
+        ----------
+        x : float
+            Input.
+
+        Returns
+        -------
+        float
+            Output.
+
+        Notes
+        -----
+        The only content in this block is a quarantined tag.
+        """
