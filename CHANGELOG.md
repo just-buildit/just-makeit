@@ -1,5 +1,44 @@
 ## [Unreleased]
 
+## [0.143.1] — 2026-12-17
+
+### Breaking
+
+- **An output's length is no longer guessed among several arrays**
+    (gh-3081). A module function's `out_type` with two or more array params
+    allocated its output from the FIRST array's length, and the C, never
+    told that length, could not stay inside it: a kernel writing
+    `min(a_len, b_len)` returned an uninitialized tail as data, and one
+    writing `a_len` read `b` past its end. It is refused now -- by
+    `jm function`, `jm method` and `jm apply` / `jm status`, before anything
+    is written -- naming every array and the line to add:
+    `out_size = "a_len"` keeps today's length, a `min` expression takes the
+    shorter, or `out_type = "T[n]"` names an integer param. `out_size` now
+    sizes a fixed output too (`jm function --out-size` with `--out-type`);
+    it was read for a variable one only. A method's fixed `out_type` with
+    two or more array params and no array `arg_type` is refused the same
+    way; its remedy is that `arg_type`. One array param is unchanged, and a
+    `variable_output` method, whose kernel answers its own `max_out`, is
+    untouched. Measured on doppler's manifests: six functions in
+    `modules/arith.toml` (`add_q15` ... `mul_q8`) need `out_size = "a_len"`.
+
+### Fixed
+
+- **A constructor's body paragraphs and `@note` / `@warning` / `@see`
+    reach the class docstring (gh-3080).** A method's did, on the `.pyi`
+    and at runtime (gh-652); the class docstring, built from `create()`'s
+    block, kept only the `@brief` and `Parameters` and dropped the rest on
+    both faces -- an object's, a module object's, a view's and a handle's,
+    and a composer type's from its struct. They now render through the
+    sections a method's use, so `help(Cls)` shows a class-wide contract such
+    as "one instance per thread"; an author's `@note` under jm's own
+    `create()` brief counts as authored too. `@return` stays out: a class
+    has no `Returns`. jm no longer scaffolds its "Caller must call
+    `<stem>_destroy()` when done" note into `create()`'s block, and in a
+    header an older jm wrote that exact sentence is recognised and left
+    out of the Python docs, since the Python object frees itself; text an
+    author wrote after it in the same note still renders.
+
 ## [0.143.0] — 2026-12-17
 
 ### Added
