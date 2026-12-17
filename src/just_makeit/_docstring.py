@@ -1779,32 +1779,52 @@ def scaffold_create_note(destroy_fn: str) -> str:
     return f"Caller must call {destroy_fn}() when done."
 
 
+def scaffold_destroy_fns(csym: str, name: str = "") -> "tuple[str, ...]":
+    """Every destroy symbol jm's constructor note may name (gh-3080).
+
+    The object's ``<stem>_destroy``, and ``<name>_destroy``: the stem a
+    header had before ``[project] c_prefix`` (gh-1591). `jm upgrade`
+    respells that prefix in code only, never in a comment (gh-1382), so a
+    header scaffolded before it still names the bare symbol in its note.
+
+    Examples
+    --------
+    >>> scaffold_destroy_fns("pp_fir", "fir")
+    ('pp_fir_destroy', 'fir_destroy')
+    >>> scaffold_destroy_fns("fir", "fir")
+    ('fir_destroy',)
+    >>> scaffold_destroy_fns("")
+    ()
+    """
+    stems = dict.fromkeys(s for s in (csym, name) if s)
+    return tuple(f"{s}_destroy" for s in stems)
+
+
 def authored_tags(
-    tags: "Sequence[tuple[str, str]]", destroy_fn: str = ""
+    tags: "Sequence[tuple[str, str]]", destroy_fns: "Collection[str]" = ()
 ) -> "list[tuple[str, str]]":
     """*tags* without jm's own :func:`scaffold_create_note` (gh-3080).
 
     The one filter between a constructor's block tags and a class
     docstring, and the one :func:`is_scaffold_doc` asks whether a tag is
-    authorship. Without *destroy_fn* nothing is jm's, the safe direction:
-    an author's note is never dropped.
+    authorship. A note is jm's only when it is the sentence naming one of
+    *destroy_fns* (`scaffold_destroy_fns` for an object). Without them
+    nothing is jm's, the safe direction: an author's note is never dropped.
 
     Examples
     --------
     >>> tags = [("note", "Caller must call fir_destroy() when done."),
     ...         ("note", "One instance per thread.")]
-    >>> authored_tags(tags, "fir_destroy")
+    >>> authored_tags(tags, ["fir_destroy"])
     [('note', 'One instance per thread.')]
     >>> len(authored_tags(tags))
     2
     """
-    if not destroy_fn:
-        return list(tags)
-    jm_note = scaffold_create_note(destroy_fn)
+    jm_notes = {scaffold_create_note(fn) for fn in destroy_fns}
     return [
         (cmd, text)
         for cmd, text in tags
-        if not (cmd == "note" and " ".join(text.split()) == jm_note)
+        if not (cmd == "note" and " ".join(text.split()) in jm_notes)
     ]
 
 
@@ -1962,7 +1982,9 @@ def is_scaffold_doc(
     # gh-3080: a block tag is authorship too -- `@note one instance per
     # thread.` under jm's own `create()` brief is the author's, and judging
     # the block jm's dropped it. jm's own constructor note is not.
-    if authored_tags(block.tags, f"{csym}_destroy" if csym else ""):
+    if authored_tags(
+        block.tags, scaffold_destroy_fns(csym, owner) if csym else ()
+    ):
         return False
     if block.body and _fold(" ".join(block.body)) not in scaffold_bodies(
         member, csym
