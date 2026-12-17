@@ -63,6 +63,7 @@ from ._docstring import (
     authored_docstring,
     authored_param_docs,
     authored_tags,
+    scaffold_destroy_fns,
     docstring_body,
     group_paragraphs,
     class_import_line,
@@ -1350,7 +1351,10 @@ def class_docstring_block(
         # gh-3080: the note jm scaffolded on create() is C's lifecycle; the
         # Python object frees itself. Dropped here, by its exact sentence.
         create_blk = dc_replace(
-            create_blk, tags=authored_tags(create_blk.tags, f"{csym}_destroy")
+            create_blk,
+            tags=authored_tags(
+                create_blk.tags, scaffold_destroy_fns(csym, obj)
+            ),
         )
     brief = manifest_doc or (
         create_blk.brief if (create_blk and create_blk.brief) else ""

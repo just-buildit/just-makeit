@@ -2840,7 +2840,7 @@ def _pyi_class_docstring(
     if create_block is not None and create_block.brief:
         summary = create_block.brief
         body = group_paragraphs(create_block.body)
-        tags = authored_tags(create_block.tags, close_fn)
+        tags = authored_tags(create_block.tags, [close_fn] if close_fn else [])
     params: list[ClassParam] = []
     for a in create_args:
         n = a["name"]
