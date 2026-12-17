@@ -123,12 +123,15 @@ class TestTheParamSetMatchesTheSignature:
 
 
 class TestProseIsNeverRewritten:
-    def test_the_brief_and_note_survive(self, tmp_path):
+    def test_the_brief_and_return_survive(self, tmp_path):
         """`@brief` is read back as the Python class docstring, so losing it
-        would silently change the generated API's documentation."""
+        would silently change the generated API's documentation. jm's own
+        `@note Caller must call <stem>_destroy()` is no longer scaffolded on
+        create() (gh-3080): a create() note reaches the class docstring now,
+        and that one is false of a Python object."""
         block = _create_block(_header(_project(tmp_path, "d")))
         assert "@brief Create a obj instance." in block
-        assert "@note Caller must call obj_destroy() when done." in block
+        assert "Caller must call" not in block
         assert "@return Heap-allocated state" in block
 
     def test_an_authored_description_is_kept_byte_for_byte(self, tmp_path):

@@ -25,7 +25,6 @@ extern "C" {
  *
 /*<<create_param_docs>>*/
  * @return Heap-allocated state, or NULL on allocation failure.
- * @note Caller must call /*<<csym>>*/_destroy() when done.
  */
 /*<<create_decl>>*//*<<alt_create_decls>>*/
 

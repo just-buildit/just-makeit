@@ -2784,6 +2784,7 @@ def _class_doc_lines(
         C.handle_create_args(cfg, module),
         C.enums(cfg),
         _method_block(doc_blocks or {}, C.handle_create_fn(cfg, module), None),
+        C.handle_close_fn(cfg, module),
     )
 
 
@@ -2803,6 +2804,7 @@ def _pyi_class_docstring(
     create_args: list[dict[str, object]],
     enum_reg: dict[str, list[str]],
     create_block: DoxyBlock | None = None,
+    close_fn: str = "",
 ) -> list[str]:
     """Indented lines (4-space) for the class-level numpy-style docstring.
 
@@ -2812,7 +2814,10 @@ def _pyi_class_docstring(
     its ``@brief`` becomes the class summary, its body paragraphs the extended
     description, and its ``@param`` descriptions annotate the matching
     constructor parameters — so the vendored backing header documents the class
-    (gh-374). Absent a block, the summary falls back to ``"<Type> handle."`` and
+    (gh-374). Its block tags fill ``Notes`` / ``Warnings`` / ``See Also`` as a
+    method's do (gh-3080), less the constructor note jm scaffolds naming
+    *close_fn*, the function that frees the object -- the Python object frees
+    itself. Absent a block, the summary falls back to ``"<Type> handle."`` and
     the output is byte-identical to the pre-enrichment stub.
 
     gh-747: this was jm's **third** hand-written copy of the class-docstring
@@ -2823,6 +2828,7 @@ def _pyi_class_docstring(
     deriving each argument's type line and notes."""
     from ._docstring import (
         ClassParam,
+        authored_tags,
         class_docstring,
         enum_param_desc,
         group_paragraphs,
@@ -2830,9 +2836,11 @@ def _pyi_class_docstring(
 
     summary = f"{tname} handle."
     body: list[str] = []
+    tags: list[tuple[str, str]] = []
     if create_block is not None and create_block.brief:
         summary = create_block.brief
         body = group_paragraphs(create_block.body)
+        tags = authored_tags(create_block.tags, close_fn)
     params: list[ClassParam] = []
     for a in create_args:
         n = a["name"]
@@ -2855,7 +2863,7 @@ def _pyi_class_docstring(
         if choices:
             notes.append(enum_param_desc(choices))
         params.append(ClassParam(type_line, tuple(notes)))
-    return class_docstring(summary, body=body, params=params)
+    return class_docstring(summary, body=body, params=params, tags=tags)
 
 
 def _pyi_prop_doc(

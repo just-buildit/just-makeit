@@ -65,12 +65,14 @@ typedef struct {
 
 ### Constructor
 
-One parameter per `--state` var, in declaration order.
+One parameter per `--state` var, in declaration order. This block documents
+the Python class: its `@brief`, body paragraphs and `@note` / `@warning` /
+`@see` become the class docstring on the `.pyi` and at runtime, as a
+method's do; `@return` does not, since a class returns nothing.
 
 ```c
 /**
  * @return Heap-allocated state, or NULL on allocation failure.
- * @note Caller must call <pkg>_<comp>_destroy() when done.
  */
 <pkg>_<comp>_state_t *<pkg>_<comp>_create(float gain, float bandwidth, int32_t order);
 ```
