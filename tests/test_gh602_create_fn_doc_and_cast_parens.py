@@ -132,12 +132,13 @@ class TestDocstringTransplantFollowsCreateFn:
     def test_class_docstring_block_keys_off_create_fn_directly(self):
         # Unit test on the shared builder itself: doc_blocks keyed by the
         # create_fn name, not the derived <obj>_create name.
-        class _Block:
-            brief = "Create a continuous-mode acquisition engine."
-            params = []
+        # A real DoxyBlock: the builder reads its body and tags too (gh-3080).
+        from just_makeit._docstring import DoxyBlock
 
-            def param_desc(self, _name):
-                return None
+        def _block():
+            return DoxyBlock(
+                brief="Create a continuous-mode acquisition engine."
+            )
 
         doc = class_docstring_block(
             "acq",
@@ -147,7 +148,7 @@ class TestDocstringTransplantFollowsCreateFn:
             [("carrier", "double", "0.05")],
             "from dsp.mod import Acq",
             "carrier=0.05",
-            doc_blocks={"acq_create_continuous": _Block()},
+            doc_blocks={"acq_create_continuous": _block()},
             create_fn="acq_create_continuous",
             csym="acq",
             readback_vars=[],
