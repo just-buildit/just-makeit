@@ -1748,6 +1748,66 @@ def scaffold_bodies(member: str, csym: str = "") -> "set[str]":
     }
 
 
+def scaffold_create_note(destroy_fn: str) -> str:
+    """The ``@note`` jm once scaffolded on every constructor (gh-3080).
+
+    ``Caller must call <stem>_destroy() when done.`` is true of the C API
+    and false of the Python class, whose object frees itself. jm no longer
+    writes it into ``create()``'s block -- the header's file comment states
+    the lifecycle -- but every header scaffolded before that still carries
+    it, and a dtype-dispatch or optional-array constructor still does
+    (``_context._state``, which writes it from here). The sentence names the
+    destroy symbol, so it is recognised exactly, never by its shape: an
+    author's own note, about destroy or anything else, is theirs.
+
+    Parameters
+    ----------
+    destroy_fn : str
+        The C function that frees the object: ``<stem>_destroy`` for an
+        object, a handle's ``close_fn``.
+
+    Returns
+    -------
+    str
+        The note's text, without the ``@note`` command.
+
+    Examples
+    --------
+    >>> scaffold_create_note("fir_destroy")
+    'Caller must call fir_destroy() when done.'
+    """
+    return f"Caller must call {destroy_fn}() when done."
+
+
+def authored_tags(
+    tags: "Sequence[tuple[str, str]]", destroy_fn: str = ""
+) -> "list[tuple[str, str]]":
+    """*tags* without jm's own :func:`scaffold_create_note` (gh-3080).
+
+    The one filter between a constructor's block tags and a class
+    docstring, and the one :func:`is_scaffold_doc` asks whether a tag is
+    authorship. Without *destroy_fn* nothing is jm's, the safe direction:
+    an author's note is never dropped.
+
+    Examples
+    --------
+    >>> tags = [("note", "Caller must call fir_destroy() when done."),
+    ...         ("note", "One instance per thread.")]
+    >>> authored_tags(tags, "fir_destroy")
+    [('note', 'One instance per thread.')]
+    >>> len(authored_tags(tags))
+    2
+    """
+    if not destroy_fn:
+        return list(tags)
+    jm_note = scaffold_create_note(destroy_fn)
+    return [
+        (cmd, text)
+        for cmd, text in tags
+        if not (cmd == "note" and " ".join(text.split()) == jm_note)
+    ]
+
+
 def scaffold_briefs(member: str, owner: str = "", cls: str = "") -> set[str]:
     """Normalized briefs jm itself scaffolds for *member* of *owner*.
 
@@ -1867,8 +1927,9 @@ def is_scaffold_doc(
         The class name the header was rendered with (gh-1651).
     csym : str, optional
         The owner's C symbol stem, for the body jm scaffolds
-        (:func:`scaffold_bodies`). Without it a body always counts as
-        authored, which is the safe direction.
+        (:func:`scaffold_bodies`) and the constructor note it once did
+        (:func:`scaffold_create_note`). Without it a body or a block tag
+        always counts as authored, which is the safe direction.
 
     Returns
     -------
@@ -1897,6 +1958,11 @@ def is_scaffold_doc(
     (False, True)
     """
     if block.examples:
+        return False
+    # gh-3080: a block tag is authorship too -- `@note one instance per
+    # thread.` under jm's own `create()` brief is the author's, and judging
+    # the block jm's dropped it. jm's own constructor note is not.
+    if authored_tags(block.tags, f"{csym}_destroy" if csym else ""):
         return False
     if block.body and _fold(" ".join(block.body)) not in scaffold_bodies(
         member, csym
@@ -2478,11 +2544,17 @@ def parse_doxygen_block(raw: str, name: str | None = None) -> DoxyBlock | None:
         tags=[(c, _clean(t)) for c, t in tags],
     )
 
-    # Quarantined tags deliberately do NOT count as content here: nothing
-    # renders them yet, so a block carrying only an @note still falls back to
-    # the name-based stub, which is the behaviour the contract documents. When
-    # gh-652 gives them numpy sections this test gains `or block.tags`.
-    if not (brief or block.body or block.params or returns or example_lines):
+    # gh-3080: block tags are content. gh-652 gave them numpy sections, and
+    # this test was to gain `or block.tags` then; a block carrying only an
+    # `@note` dropped it.
+    if not (
+        brief
+        or block.body
+        or block.params
+        or returns
+        or example_lines
+        or block.tags
+    ):
         return None
     # jm's own scaffold output (e.g. "@brief myverb." over generated @params)
     # reads as empty, so the name-based fallback stands until an author writes
@@ -2518,7 +2590,6 @@ _MEMBER_INDENT = 8
 DOC_WIDTH = STUB_TARGET_WIDTH - _MEMBER_INDENT
 DESC_WIDTH = DOC_WIDTH - 4
 SUMMARY_HEAD_WIDTH = DOC_WIDTH - 3
-_DEPRECATED_WIDTH = DOC_WIDTH - 3
 
 
 # A *class* docstring sits one level shallower than a member's: 4 spaces, with
@@ -3007,6 +3078,7 @@ def class_docstring(
     params: "Sequence[ClassParam]" = (),
     raises: "Sequence[tuple[str, str]]" = (),
     warns: "Sequence[tuple[str, str]]" = (),
+    tags: "Sequence[tuple[str, str]]" = (),
     trailer: "Sequence[str]" = (),
     blank_before_close: bool = False,
 ) -> list[str]:
@@ -3043,6 +3115,14 @@ def class_docstring(
         ``(warning_category, description)`` construction may emit, from
         ``[[<obj>.warnings]]`` (gh-805 §F). Rendered like *raises* and placed
         after it, which is numpydoc's order.
+    tags : sequence of tuple(str, str), optional
+        The constructor block's `DoxyBlock.tags` (gh-3080), through the
+        sections a member's tags fill (`_tag_sections`): ``@note`` to
+        ``Notes``, ``@warning`` to ``Warnings``, ``@see`` to ``See Also``,
+        ``@throws`` to ``Raises`` ahead of *raises*, ``@deprecated`` to a
+        directive under the summary. A ``@retval`` is dropped, as
+        ``@return`` is: a class has no ``Returns``. The caller drops jm's
+        own constructor note first (`authored_tags`).
     authored : sequence of str, optional
         A manifest ``doc`` as `authored_doc_lines` renders it (gh-1493). When
         given it replaces the summary and is laid out line for line -- never
@@ -3077,23 +3157,31 @@ def class_docstring(
     ... )
     >>> max(len(ln) for ln in block) <= STUB_TARGET_WIDTH
     True
+    >>> class_docstring("A thing.", tags=[("note", "Not thread-safe.")])[1:]
+    ['', '    Notes', '    -----', '    Not thread-safe.', '    \"\"\"']
     """
     pad = " " * CLASS_INDENT
-    # gh-805 §F: the diagnostic sections, in numpydoc's order. Paired with
-    # their headings here so the "is there anything to emit" test below and
-    # the emission itself read the same list — the shape where a section is
+    # gh-805 §F / gh-3080: every section after Parameters, in numpydoc's
+    # order, from the one layout a member's sections use. A header
+    # `@throws` reads before a manifest-declared failure, as on a member.
+    # Built once so the "is there anything to emit" test below and the
+    # emission itself read the same list — the shape where a section is
     # added to one and forgotten in the other.
-    diagnostics = [
-        (heading, list(entries))
-        for heading, entries in (("Raises", raises), ("Warns", warns))
-        if entries
-    ]
+    tag_secs, _retvals = _tag_sections(tags)
+    for _cls, _desc in raises:
+        tag_secs.setdefault("Raises", []).append(f"{_cls} {_desc}")
+    for _cls, _desc in warns:
+        tag_secs.setdefault("Warns", []).append(f"{_cls} {_desc}")
+    deprecated = _deprecated_lines(tag_secs, CLASS_DOC_WIDTH)
+    diagnostics = _tag_section_blocks(
+        tag_secs, CLASS_DOC_WIDTH, CLASS_DESC_WIDTH
+    )
     # Nothing but a summary: this is exactly `summary_docstring`'s job,
     # including keeping a short one on a single line so existing stubs do not
     # churn, and leaving room for a formatter to pull the closer up (gh-746).
     if authored:
         summary = authored[0]
-    only_summary = not body and not params and not trailer and not diagnostics
+    only_summary = not (body or params or trailer or diagnostics or deprecated)
     if only_summary:
         if authored:
             return authored_docstring(authored, CLASS_INDENT)
@@ -3102,10 +3190,14 @@ def class_docstring(
     head = list(authored) or wrap_summary(summary, CLASS_DOC_WIDTH)
     lines = [head[0]]
     lines += [f"{pad}{ln}" if ln else "" for ln in head[1:]]
+    lines += [f"{pad}{ln}".rstrip() for ln in deprecated]
     lines += [""]
 
     for para in body:
-        lines += [f"{pad}{w}" for w in _wrap(para, CLASS_DOC_WIDTH)] + [""]
+        lines += [
+            f"{pad}{w}".rstrip()
+            for w in _paragraph_lines(para, CLASS_DOC_WIDTH)
+        ] + [""]
 
     if params:
         lines += [f"{pad}Parameters", f"{pad}----------"]
@@ -3115,29 +3207,18 @@ def class_docstring(
                 # gh-901: a note carrying newlines is a preserved structure —
                 # an enum's choice list is the case that introduced it — so
                 # each line wraps within itself instead of being re-flowed
-                # into one paragraph. Same rule and same primitive the member
-                # face uses for a bullet list (`_numpy_sections`); this
-                # builder simply never had a caller that needed it.
-                if "\n" in note:
-                    for sline in note.split("\n"):
-                        lines += [
-                            f"{pad}    {w}".rstrip()
-                            for w in wrap_structured_line(
-                                sline, CLASS_DESC_WIDTH
-                            )
-                        ]
-                    continue
+                # into one paragraph: the rule a member's body follows.
                 lines += [
-                    f"{pad}    {w}" for w in _wrap(note, CLASS_DESC_WIDTH)
+                    f"{pad}    {w}".rstrip()
+                    for w in _paragraph_lines(note, CLASS_DESC_WIDTH)
                 ]
         if blank_before_close or trailer or diagnostics:
             lines += [""]
 
-    # `typed_section` opens with its own blank separator, so it is dropped when
+    # Each section opens with its own blank separator, so it is dropped when
     # the block above already left one — two blanks between numpy sections is
     # a paragraph break, and numpydoc reads it as the section body ending.
-    for heading, entries in diagnostics:
-        sec = typed_section(heading, entries, CLASS_DESC_WIDTH)
+    for sec in diagnostics:
         if lines and lines[-1] == "":
             sec = sec[1:]
         lines += [f"{pad}{ln}".rstrip() for ln in sec]
@@ -3563,8 +3644,13 @@ def _clean(text: str) -> str:
     return _map_math(_strip_doxy_inline(text))
 
 
-def _tag_sections(block: DoxyBlock) -> tuple[dict[str, list[str]], list[str]]:
-    """Group a block's quarantined tags into numpy sections (gh-652).
+def _tag_sections(
+    tags: "Sequence[tuple[str, str]]",
+) -> tuple[dict[str, list[str]], list[str]]:
+    """Group a block's quarantined *tags* into numpy sections (gh-652).
+
+    A member's block and a class's constructor block both come through
+    here (gh-3080), so a tag lands in the same section on either.
 
     Returns
     -------
@@ -3575,7 +3661,7 @@ def _tag_sections(block: DoxyBlock) -> tuple[dict[str, list[str]], list[str]]:
     """
     sections: dict[str, list[str]] = {}
     retvals: list[str] = []
-    for cmd, raw in block.tags:
+    for cmd, raw in tags:
         text = raw.strip()  # already cleaned at parse time
         if not text or cmd in _TAG_DROPPED:
             continue
@@ -3593,6 +3679,95 @@ def _tag_sections(block: DoxyBlock) -> tuple[dict[str, list[str]], list[str]]:
             continue  # unrecognised -> still quarantined, still dropped
         sections.setdefault(dest, []).append(text)
     return sections, retvals
+
+
+def _paragraph_lines(para: str, width: int) -> list[str]:
+    """One extended-description paragraph, wrapped to *width*.
+
+    gh-653: a paragraph carrying newlines is a preserved structure -- a
+    bullet list or a table -- so its line breaks are the author's and
+    `group_paragraphs`'s, not this function's to re-flow. gh-717/gh-744:
+    each *item* is still wrapped within itself, because folding a wrapped
+    continuation back into its bullet makes the bullet longer than the 79
+    columns everything else is held to. A table row is the one thing left
+    verbatim -- see `wrap_structured_line`. A member's body and a class's
+    (gh-3080) are laid out by this one rule.
+
+    >>> _paragraph_lines("- one\\n- two", 40)
+    ['- one', '- two']
+    """
+    if "\n" not in para:
+        return _wrap(para, width)
+    out: list[str] = []
+    for sline in para.split("\n"):
+        out += wrap_structured_line(sline, width)
+    return out
+
+
+def _deprecated_lines(tag_secs: dict[str, list[str]], width: int) -> list[str]:
+    """Pop ``@deprecated`` from *tag_secs* as reST directives.
+
+    A directive rather than a section: numpydoc renders it as an admonition
+    wherever it appears, and it reads as part of the description rather than
+    as trailing metadata. Each directive opens with a blank separator.
+    """
+    out: list[str] = []
+    for note in tag_secs.pop("__deprecated__", []):
+        out += ["", ".. deprecated::"] + [
+            f"   {w}" for w in _wrap(note, width - 3)
+        ]
+    return out
+
+
+def _tag_section_blocks(
+    tag_secs: dict[str, list[str]], doc_width: int, desc_width: int
+) -> list[list[str]]:
+    """The numpy sections a block's tags fill, in numpydoc's order.
+
+    The one layout of ``Raises`` / ``Warns`` / ``See Also`` / ``Notes`` /
+    ``Warnings`` for a member docstring and a class docstring alike
+    (gh-3080: the class dropped all but the manifest's ``Raises`` and
+    ``Warns``). Each section is its own list of unindented lines, opening
+    with a blank separator, so a caller can drop that separator when the
+    line above it is already blank.
+
+    Examples
+    --------
+    >>> _tag_section_blocks({"Notes": ["A.", "B."]}, 40, 36)
+    [['', 'Notes', '-----', 'A.', '', 'B.']]
+    """
+    blocks: list[list[str]] = []
+    for heading in _SECTION_ORDER:
+        entries = tag_secs.get(heading)
+        if not entries:
+            continue
+        if heading in TYPED_SECTIONS:
+            # numpydoc wants `ExceptionType` then an indented description, not
+            # one run-on line. `@throws ValueError if n < 0` carries the type
+            # as its first token, which is the convention Doxygen users already
+            # follow — so splitting on the first space recovers the pair the
+            # shared layout wants.
+            blocks.append(
+                typed_section(
+                    heading,
+                    [
+                        (e.partition(" ")[0], e.partition(" ")[2])
+                        for e in entries
+                    ],
+                    desc_width,
+                )
+            )
+            continue
+        sec = ["", heading, "-" * len(heading)]
+        for i, entry in enumerate(entries):
+            # Notes and Warnings are free prose, so consecutive entries must be
+            # blank-line separated — otherwise two `@note`s render as one
+            # run-on paragraph, which is what the reader would blame on jm.
+            if i and heading in ("Notes", "Warnings"):
+                sec.append("")
+            sec += _wrap(entry, doc_width)
+        blocks.append(sec)
+    return blocks
 
 
 def _numpy_sections(
@@ -3655,7 +3830,7 @@ def _numpy_sections(
         summary = name_summary(name)
     # gh-652: quarantined block tags become real numpy sections. Rendered here
     # rather than in either face, so both get them from the one builder.
-    tag_secs, retvals = _tag_sections(block) if block is not None else ({}, [])
+    tag_secs, retvals = _tag_sections(block.tags if block else ())
     # gh-869: an exception the *manifest* declares. A header ``@throws`` is
     # the same section reached from the other direction, so it is merged into
     # the same list rather than rendered beside it — two ``Raises`` headings
@@ -3667,27 +3842,11 @@ def _numpy_sections(
     # gh-744: the summary wraps like every other section. It used to be the
     # single exception, spliced in at whatever length the header wrote it.
     out = authored or wrap_summary(summary)
-    if "__deprecated__" in tag_secs:
-        for note in tag_secs.pop("__deprecated__"):
-            out += ["", ".. deprecated::"] + [
-                f"   {w}" for w in _wrap(note, _DEPRECATED_WIDTH)
-            ]
+    out += _deprecated_lines(tag_secs, DOC_WIDTH)
     # `body` arrives already grouped into paragraphs by
     # render_numpy_method_doc, so re-group would be a no-op — wrap only.
     for para in body:
-        out.append("")
-        # gh-653: a paragraph carrying newlines is a preserved structure — a
-        # bullet list or a table — so its line breaks are the author's and
-        # `group_paragraphs`'s, not this function's to re-flow. gh-717/gh-744:
-        # each *item* is still wrapped within itself, because folding a
-        # wrapped continuation back into its bullet makes the bullet longer
-        # than the 79 columns everything else is held to. A table row is the
-        # one thing left verbatim — see `wrap_structured_line`.
-        if "\n" in para:
-            for sline in para.split("\n"):
-                out += wrap_structured_line(sline, DOC_WIDTH)
-        else:
-            out += _wrap(para, DOC_WIDTH)
+        out += [""] + _paragraph_lines(para, DOC_WIDTH)
     # gh-678: descriptions wrap on the same rule as the body. They used to be
     # emitted verbatim however long they were, so one docstring could carry a
     # wrapped summary directly above a 110-column parameter description. The
@@ -3758,30 +3917,8 @@ def _numpy_sections(
                 f"    {w}"
                 for w in _wrap(rest.strip() or "Return value.", DESC_WIDTH)
             ]
-    for heading in _SECTION_ORDER:
-        entries = tag_secs.get(heading)
-        if not entries:
-            continue
-        if heading in TYPED_SECTIONS:
-            # numpydoc wants `ExceptionType` then an indented description, not
-            # one run-on line. `@throws ValueError if n < 0` carries the type
-            # as its first token, which is the convention Doxygen users already
-            # follow — so splitting on the first space recovers the pair the
-            # shared layout wants.
-            out += typed_section(
-                heading,
-                [(e.partition(" ")[0], e.partition(" ")[2]) for e in entries],
-                DESC_WIDTH,
-            )
-            continue
-        out += ["", heading, "-" * len(heading)]
-        for i, entry in enumerate(entries):
-            # Notes and Warnings are free prose, so consecutive entries must be
-            # blank-line separated — otherwise two `@note`s render as one
-            # run-on paragraph, which is what the reader would blame on jm.
-            if i and heading in ("Notes", "Warnings"):
-                out.append("")
-            out += _wrap(entry, DOC_WIDTH)
+    for sec in _tag_section_blocks(tag_secs, DOC_WIDTH, DESC_WIDTH):
+        out += sec
     return out, examples
 
 

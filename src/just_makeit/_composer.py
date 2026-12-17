@@ -7401,7 +7401,8 @@ def _pyi_doc_lines(
     gh-2283: *raw_block* is the Doxygen block the type's struct opens with
     (:func:`resolve_field_docs`). Its ``@brief`` is the summary and its body
     the extended description -- the shape a handle takes from its
-    ``create_fn`` (``_handle._pyi_class_docstring``) -- and without one the
+    ``create_fn`` (``_handle._pyi_class_docstring``) -- and its block tags
+    the ``Notes`` / ``Warnings`` / ``See Also`` (gh-3080); without one the
     summary is ``"<Type>."``, as it always was.
     """
     from ._docstring import group_paragraphs, parse_doxygen_block
@@ -7409,6 +7410,7 @@ def _pyi_doc_lines(
     block = parse_doxygen_block(raw_block) if raw_block else None
     summary = block.brief if block and block.brief else f"{type_name}."
     body = group_paragraphs(block.body) if block and block.brief else []
+    tags = block.tags if block and block.brief else []
     params: list[ClassParam] = []
     for f in fields:
         ann = _pyi_field_type(f)
@@ -7442,7 +7444,7 @@ def _pyi_doc_lines(
                 notes.append(f"One of {choice_str}.")
         params.append(ClassParam(type_line, tuple(notes)))
     return class_docstring(
-        summary, body=body, params=params, raises=raises or ()
+        summary, body=body, params=params, raises=raises or (), tags=tags
     )
 
 
