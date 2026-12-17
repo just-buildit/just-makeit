@@ -16,6 +16,9 @@ sizes it by one rule, ``_outbuf.length``:
   ignored), or the first array param's length. With none it is REFUSED
   (``_outbuf.length_why_not``): by ``jm function`` before anything is
   written, and by ``apply`` and ``status``, whose replay goes through it;
+  gh-3081: with two or more arrays and none of those declared, the first
+  array's length is a guess, and is refused
+  (``tests/test_gh3081_first_array_guess.py``);
 * a method's fixed ``out_type`` reads the first array the call parses -- an
   array ``arg_type`` input among them, which it skipped, allocating nothing
   -- else the first integer param (gh-65).
@@ -119,6 +122,20 @@ _FUNCTIONS = [
         "impl": "(void)x; (void)x_len;\n"
         "    for (size_t i = 0; i < n; i++) out[i] = (float)i;",
     },
+    # gh-3081: two arrays, the length declared -- `out_size` on a fixed
+    # output, which it was not read for -- the shorter, so the call below
+    # is unequal and a first-array guess would return an unwritten tail.
+    {
+        "name": "shorter",
+        "out_type": "float",
+        "out_size": "a_len < b_len ? a_len : b_len",
+        "params": [
+            {"name": "a", "type": "float[]"},
+            {"name": "b", "type": "float[]"},
+        ],
+        "impl": "for (size_t i = 0; i < (a_len < b_len ? a_len : b_len); "
+        "i++)\n        out[i] = a[i] * b[i];",
+    },
     # a variable output's declared capacity
     {
         "name": "fill",
@@ -193,6 +210,17 @@ _METHODS = [
         "impl": "(void)state;\n"
         "    for (size_t i = 0; i < x_len; i++) out[i] = (float)k * x[i];",
     },
+    # gh-3081: an array `arg_type` beside an array param -- the block
+    # input sizes it, not a guess among peers
+    {
+        "name": "mix",
+        "arg_type": "float[]",
+        "return_type": "void",
+        "out_type": "float",
+        "params": [{"name": "h", "type": "float[]"}],
+        "impl": "(void)state; (void)h;\n"
+        "    for (size_t i = 0; i < x_len; i++) out[i] = x[i] + (float)h_len;",
+    },
     # an array param, divided
     {
         "name": "pairs",
@@ -212,6 +240,11 @@ _CALLS = {
     "ramp": ("m.ramp(5)", [0.0, 1.0, 2.0, 3.0, 4.0]),
     "twice": ("m.twice(np.array([1, 2, 3], np.float32))", [2.0, 4.0, 6.0]),
     "head": ("m.head(np.ones(2, np.float32), 4)", [0.0, 1.0, 2.0, 3.0]),
+    "shorter": (
+        "m.shorter(np.array([1, 2, 3], np.float32),"
+        " np.array([4, 5], np.float32))",
+        [4.0, 10.0],
+    ),
     "fill": ("m.fill(3)", [0.0, 1.0, 2.0]),
     "fill_named": ("m.fill_named(4)", [0.0, 1.0, 2.0, 3.0]),
     "vo_arr": ("m.vo_arr(np.array([1, 2], np.float32))", [2.0, 3.0]),
@@ -219,6 +252,10 @@ _CALLS = {
     "gen": ("O().gen(3)", [0.0, 1.0, 2.0]),
     "scale": ("O().scale(np.array([1, 2], np.float32))", [3.0, 6.0]),
     "scale_n": ("O().scale_n(np.array([1, 2], np.float32), 9)", [9.0, 18.0]),
+    "mix": (
+        "O().mix(np.array([1, 2], np.float32), np.zeros(3, np.float32))",
+        [4.0, 5.0],
+    ),
     "pairs": ("O().pairs(np.array([1, 2, 3, 4], np.int8))", [3.0, 7.0]),
 }
 

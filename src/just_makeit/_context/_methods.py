@@ -5293,11 +5293,15 @@ def make_methods_ctx(
                     # gh-2109: with neither, the binding allocated ZERO
                     # elements. Refused here, where `apply`'s replay and
                     # `status` render it, as `jm method` refuses it first.
+                    # gh-3081: and among two or more array params, the
+                    # first is a guess; an array `arg_type` is the block
+                    # input, which sizes it.
                     _why_len = _outbuf.length_why_not(
                         f"method '{component}.{name}'",
                         _sizing,
                         out_type=out_type,
                         method=True,
+                        block_input=has_arg and arg_type.endswith("[]"),
                     )
                     if _why_len:
                         raise Refusal(_why_len)

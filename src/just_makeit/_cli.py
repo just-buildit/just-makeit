@@ -290,7 +290,8 @@ Commands:
     --multi-output TYPE         Emit a second output array of this type.
     --out-type TYPE             Allocate an output array per call; length = in_len / out-divisor,
                                 in_len being the first array input's length, else the
-                                first integer --param.
+                                first integer --param. With two or more array --params
+                                and no array --arg-type it is refused, not guessed.
     --out-divisor N             Divide input length by N for output array (default: 1).
     --result-field name:type    Append a field to a returned record list; repeatable.
     --consumed-fn NAME          With --result-field and an --arg-type input: the C
@@ -413,12 +414,14 @@ Commands:
     --return-type TYPE          Return type (default: void).
     --out-type TYPE[N]          Return a fresh ndarray of TYPE, as long as the
                                 integer param N says ('float[n]'); without [N],
-                                as long as the first array param. One of the two
-                                is required.
+                                as long as --out-size, else the ONLY array param.
+                                With none of these, or two or more array params
+                                and neither, it is refused.
     --out-size EXPR             Length of that output, as a verbatim C expression
                                 over the function's own arguments — each array
                                 param's generated <name>_len included
-                                (e.g. "x_len * factor"). With --result-field,
+                                (e.g. "x_len * factor", or "a_len" with several
+                                arrays). With --result-field,
                                 the number of records the C is handed room
                                 for (default: max_results, 64).
     --check-return             Treat a non-zero int return as failure: raise

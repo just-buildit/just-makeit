@@ -118,9 +118,11 @@ positional-only).
     body in `_core.h` so the function inlines at every call site. Good
     for short, pure functions.
 - **`--out-type T`** — the function allocates and returns a fresh `T[]`
-    ndarray instead of writing through an `--out-param`, sized from the
-    first array param's length. `--out-type 'T[n]'` sizes it from the
-    integer param `n` instead: `jm function make_window --module win --param n:size_t --out-type 'float[n]'` generates `void my_dsp_make_window(float *out, size_t n)`, called from Python as `make_window(512)`. With neither, the function is refused: the C body is never told the length, so jm will not guess it (gh-1888).
+    ndarray instead of writing through an `--out-param`, sized from its
+    array param's length. `--out-size EXPR` sizes it from a C expression
+    over the arguments -- required with two or more array params, where
+    the first one's length would be a guess (gh-3081): `--out-size a_len`.
+    `--out-type 'T[n]'` sizes it from the integer param `n` instead: `jm function make_window --module win --param n:size_t --out-type 'float[n]'` generates `void my_dsp_make_window(float *out, size_t n)`, called from Python as `make_window(512)`. With neither, the function is refused: the C body is never told the length, so jm will not guess it (gh-1888).
 - **`--result-field name:type`** — emit a list of `{name, type}` records
     per call (repeatable). Requires `--return-type <struct>` naming the C
     struct one row is, declared in the sacred header.
@@ -136,7 +138,7 @@ positional-only).
 | `--param name:T`       | Any [scalar](../types.md#module-function-param-types) or any `T[]` [array shape](../types.md#array-element-types). Arrays get `const`. Also `name:path` (`str \| os.PathLike`, C `const char *`) and `name:enum:<name>` (a declared `[[enum]]`) — see [`jm function`](../commands/extend.md#just-makeit-function). | `const char *`, `T[][]`, `string_enum:…` (object-only).  | `n:size_t`       |
 | `--out-param name:T[]` | Array shapes only. Drops `const`.                                                                                                                                                                                                                                                                                  | All scalars (rejected at parse time per gh-72), `T[][]`. | `output:float[]` |
 | `--return-type T`      | Any [scalar](../types.md#module-function-param-types) including `void`.                                                                                                                                                                                                                                            | `const char *`, any `T[]`.                               | `void`           |
-| `--out-type T`         | Any [array element type](../types.md#array-element-types). Sizes the returned ndarray from the first array param's length, or from the integer param `n` named by `T[n]`. With neither it is refused (gh-1888).                                                                                                    | `bool`, `int`, `const char *`, `long double _Complex`.   | —                |
+| `--out-type T`         | Any [array element type](../types.md#array-element-types). Sizes the returned ndarray from `--out-size`, from the integer param `n` named by `T[n]`, or from its one array param's length. With none it is refused (gh-1888), and with two or more array params and neither of the first two (gh-3081).            | `bool`, `int`, `const char *`, `long double _Complex`.   | —                |
 
 The function preset has the **narrowest** slot allowlist of any
 template — no free-form strings (a filesystem path is `name:path`), no

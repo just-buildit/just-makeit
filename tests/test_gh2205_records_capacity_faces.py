@@ -453,8 +453,9 @@ def test_jm_function_takes_out_size_with_records(tmp_path):
 
 
 def test_out_size_still_needs_an_output(tmp_path):
-    """`--out-size` sizes an allocated output: a variable_output array, or
-    (gh-2205) a list of records. With neither there is nothing to size."""
+    """`--out-size` sizes an allocated output: an `--out-type` array, fixed
+    (gh-3081) or variable_output, or (gh-2205) a list of records. With
+    neither there is nothing to size."""
     root = tmp_path / "p"
     assert run_cli("new", "p", str(root)).returncode == 0
     assert run_cli("module", "m", cwd=root).returncode == 0
@@ -464,7 +465,7 @@ def test_out_size_still_needs_an_output(tmp_path):
     )  # fmt: skip
     out = " ".join((r.stdout + r.stderr).split())
     assert r.returncode != 0, out
-    assert "--out-size requires --variable-output or --result-field" in out
+    assert "--out-size requires --out-type or --result-field" in out
 
 
 def test_two_capacities_are_refused(tmp_path):

@@ -708,13 +708,16 @@ choices or 2-D arrays.
 | `--out-param name:T[]` | Array shapes **only**. Drops `const`. Rejected for scalars (gh-72).                                                                                           |
 
 `jm function --out-type T` makes the function return a fresh ndarray sized
-from the first array param's length. `--out-type 'T[n]'` names the integer
-param that holds the length instead (`make_window(512)` from
-`--param n:size_t --out-type 'float[n]'`). With `--variable-output`,
-`--out-size EXPR` sizes it with a C expression over the arguments instead,
-and the C function returns how many elements it wrote. The C function is
-handed only the pointer, never the length, so an output with none of these
-is refused rather than guessed at (gh-1888).
+from its array param's length. `--out-type 'T[n]'` names the integer param
+that holds the length instead (`make_window(512)` from
+`--param n:size_t --out-type 'float[n]'`), and `--out-size EXPR` sizes it
+with a C expression over the arguments (`a_len`, or
+`"a_len < b_len ? a_len : b_len"`); with `--variable-output` the C function
+also returns how many elements it wrote. The C function is handed only the
+pointer, never the length, so an output with none of these is refused rather
+than guessed at (gh-1888) -- and so is one with two or more array params and
+neither `[n]` nor `--out-size`, where the first array's length would be a
+guess (gh-3081).
 
 ______________________________________________________________________
 

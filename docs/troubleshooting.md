@@ -351,8 +351,35 @@ body filling the `n` it was called with wrote past it.
 jm function ramp --module m --param n:size_t --out-type 'float[n]'
 ```
 
-or, in the manifest, `out_type = "float[n]"`; a `variable_output` function
-gives `out_size = "EXPR"` instead.
+or, in the manifest, `out_type = "float[n]"`, or `out_size = "EXPR"`.
+
+______________________________________________________________________
+
+## `error: function 'cmul' takes 2 array parameters (a, b), and none of them declares its output's length`
+
+```
+error: function 'cmul' takes 2 array parameters (a, b), and none of them
+  declares its output's length. jm would allocate a_len, the first array's,
+  ...
+```
+
+**Cause:** the output is allocated by the binding and filled by C that is
+never told its length. With one array param that length is the array's;
+with two or more, the first array's was a guess (gh-3081). A kernel writing
+`min(a_len, b_len)` returned an uninitialized tail as data, and one writing
+`a_len` read `b` past its end. Before gh-3081 jm made that guess silently,
+and a manifest that relied on it is refused by `jm apply` now.
+
+**Fix:** declare the length, in the function's manifest row:
+
+```toml
+out_size = "a_len"                         # today's length, made explicit
+out_size = "a_len < b_len ? a_len : b_len" # or the shorter
+```
+
+or `--out-size` on `jm function`, or `out_type = "float[n]"` naming an
+integer param. A method's fixed `out_type` reads neither: make the array that
+sizes it the method's input, `arg_type = "float[]"`.
 
 ______________________________________________________________________
 
