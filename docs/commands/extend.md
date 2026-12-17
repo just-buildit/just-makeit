@@ -886,6 +886,29 @@ one-object-per-stream contract — jm cannot verify it, so you assert it by
 setting the flag. Generated, not hand-patched: the release is declarative and
 regenerates with the binding.
 
+To have jm **enforce** that contract instead of trusting it, declare the
+object `exclusive` (`jm object --exclusive`, or `exclusive = true` in its
+table, gh-3073). A `--nogil` call arriving while another is still running on
+the same object then raises `RuntimeError` — `"<Class> is in use by another thread; use one instance per thread"` — without entering the kernel:
+
+```c
+if (self->_jm_inflight.n > 0) {
+    PyErr_SetString(PyExc_RuntimeError,
+                    "Ddc is in use by another thread; "
+                    "use one instance per thread");
+    return NULL;
+}
+jm_inflight_enter(&self->_jm_inflight);
+```
+
+It refuses and never waits, and the check is one compare: it reads the
+in-flight count with the GIL held, right before the call is counted in, so
+no other call can start between the two. It covers every `--nogil` method of
+the object together, since they share its state. Without the key, calls on
+one object may overlap, for a kernel that allows it. A module fragment you
+own that lacks the refusal is reported by `apply` and is a `GUARD` finding
+in `jm status --check`: re-render it, or write the block above by hand.
+
 ______________________________________________________________________
 
 ## `just-makeit property`

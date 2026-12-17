@@ -98,6 +98,10 @@ Commands:
                                 elastic / pure-transducer face): a byte copy
                                 of the declared state when every field is
                                 plain, else a stub whose set_state() raises.
+    --exclusive                 A --nogil method refuses a second call on the
+                                same object while one is running (raises
+                                RuntimeError) instead of running a stateful
+                                kernel twice at once.
     --set-state-status-error STATUS:ExcName[:message]
                                 Raise ExcName when <obj>_set_state returns
                                 STATUS; repeatable, needs --serializable.

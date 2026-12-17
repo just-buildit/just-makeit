@@ -2167,6 +2167,7 @@ def run(
     mutable: bool = False,
     step_delegates: bool = False,
     serializable: bool = False,
+    exclusive: bool = False,
     set_state_status_errors: "list[dict] | None" = None,
     streamable: bool = False,
     async_stream: bool = False,
@@ -2388,6 +2389,9 @@ def run(
             csym=ctx["csym"],
             extra_methods=extra_methods,  # gh-1997
             set_state_status_errors=set_state_status_errors,  # gh-2470
+            # gh-3073: a new object declares no method yet, so there is no
+            # GIL-free call to refuse.
+            exclusive=False,
         )
     )
     # gh-1509: the C triplet that binding calls, declared in the sacred
@@ -2885,6 +2889,7 @@ def run(
         mutable_=mutable,
         step_delegates_=step_delegates,
         serializable_=serializable,
+        exclusive_=exclusive,
         set_state_status_errors_=set_state_status_errors,
         streamable_=streamable,
         async_stream_=async_stream,

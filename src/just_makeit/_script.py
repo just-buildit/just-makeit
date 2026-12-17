@@ -349,6 +349,8 @@ def _object_flags(
             parts.append(
                 _flag("--set-state-status-error", _status_error_spec(row))
             )
+    if C.is_exclusive(cfg, comp):
+        parts.append(_bool_flag("--exclusive"))  # gh-3073
 
     if C.step_delegates(cfg, comp):
         parts.append(_bool_flag("--step-delegates-to-steps"))

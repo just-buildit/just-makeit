@@ -539,6 +539,9 @@ def _build_ctx(
             # module path); None -> generic stub, unchanged.
             doc_blocks=doc_blocks,
             csym=ctx["csym"],
+            # gh-3073: `exclusive` is a manifest key, and `bind` reads no
+            # manifest; a header declares no such thing.
+            exclusive=False,
         )
     )
     ctx.update(

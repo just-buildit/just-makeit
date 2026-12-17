@@ -4802,6 +4802,22 @@ def declined_python_benches(root: Path, cfg: dict) -> "list[str]":
     return out
 
 
+def is_exclusive(cfg: dict, component: str) -> bool:
+    """Return True if the object's ``nogil`` calls refuse to overlap.
+
+    ``exclusive = true`` (gh-3073): a GIL-free method called while another
+    is still running on the same object raises ``RuntimeError`` instead of
+    running a stateful kernel twice at once. Off, calls on one object may
+    overlap, for a kernel that allows it.
+
+    >>> is_exclusive({"fft": {"exclusive": True}}, "fft")
+    True
+    >>> is_exclusive({"fft": {}}, "fft")
+    False
+    """
+    return _truthy(cfg.get(component, {}).get("exclusive"))
+
+
 def is_serializable(cfg: dict, component: str) -> bool:
     """Return True if the component exposes a serializable-state triplet.
 
@@ -11331,6 +11347,7 @@ def add_component(
     mutable_: bool = False,
     step_delegates_: bool = False,
     serializable_: bool = False,
+    exclusive_: bool = False,
     streamable_: bool = False,
     async_stream_: bool = False,
     stream_block_default_: "int | None" = None,
@@ -11414,6 +11431,8 @@ def add_component(
         entry["step_delegates_to_steps"] = "true"
     if serializable_:
         entry["serializable"] = "true"
+    if exclusive_:
+        entry["exclusive"] = "true"
     if set_state_status_errors_:
         # gh-2470: beside the flag it refines; refused at load without it.
         entry[SET_STATE_STATUS_ERRORS] = as_named_tables(
@@ -11790,7 +11809,7 @@ _OBJECT_ORDER = (
     "no_reset", "opaque_state", "process_global", "no_python_bench",
     "header_only",
     "core_macro", "core_header", "step_delegates_to_steps", "serializable",
-    "set_state_status_errors",
+    "set_state_status_errors", "exclusive",
     "streamable", "async_stream", "stream_block_default", "class_name",
     "create_fn", "create_error", "create_error_message", "create_why",
     "doc", "depends_on", "extra_link_libs", "extra_include_dirs", "core_args",

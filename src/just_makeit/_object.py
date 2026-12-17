@@ -2257,6 +2257,7 @@ def _make_view_ctx(
             properties=C.properties(cfg, obj),  # gh-1426
             csym=ctx["csym"],
             set_state_status_errors=C.set_state_status_errors(cfg, obj),
+            exclusive=C.is_exclusive(cfg, obj),  # gh-3073
         )
     )
     for _slot in unowned_slots(_override_slots, _view_owned):
@@ -2544,6 +2545,7 @@ def build_component_ctxs(
                 records=C.record_scope(cfg, obj),  # gh-1405, gh-2889
                 properties=C.properties(cfg, obj),  # gh-1426
                 csym=ctx["csym"],
+                exclusive=C.is_exclusive(cfg, obj),  # gh-3073
                 # gh-1997: the object's own; a view (above) has none.
                 extra_methods=C.extra_methods(cfg, obj),
                 set_state_status_errors=C.set_state_status_errors(cfg, obj),
@@ -4840,6 +4842,7 @@ def run(
     mutable: bool = False,
     step_delegates: bool = False,
     serializable: bool = False,
+    exclusive: bool = False,
     streamable: bool = False,
     async_stream: bool = False,
     stream_block_default: int | None = None,
@@ -5055,6 +5058,7 @@ def run(
             mutable=mutable,
             step_delegates=step_delegates,
             serializable=serializable,
+            exclusive=exclusive,
             set_state_status_errors=set_state_status_errors,
             streamable=streamable,
             async_stream=async_stream,
@@ -5208,6 +5212,9 @@ def run(
             serializable=serializable,
             csym=ctx["csym"],
             set_state_status_errors=set_state_status_errors,
+            # gh-3073: a new module object declares no method yet, so
+            # there is no GIL-free call to refuse.
+            exclusive=False,
         )
     )
     # gh-1509: the C triplet the binding calls, declared in the sacred
@@ -5583,6 +5590,7 @@ def run(
         mutable_=mutable,
         step_delegates_=step_delegates,
         serializable_=serializable,
+        exclusive_=exclusive,
         set_state_status_errors_=set_state_status_errors,
         streamable_=streamable,
         async_stream_=async_stream,

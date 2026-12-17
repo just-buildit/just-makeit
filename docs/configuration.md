@@ -886,6 +886,7 @@ still succeeds, and *neither* tree is formatted, so they still compare equal.
 | `header_only`                            | `jm object --header-only`                         | ✅ (gh-1311) | The core is all `static inline` in `_core.h`; no `_core.c`, and the CMake core library is INTERFACE.                                                                                                                                                                                                                                                    |
 | `serializable`                           | `jm object --serializable`                        | ✅           | `state_bytes()` / `get_state()` / `set_state()` over a C triplet in `_core.c`.                                                                                                                                                                                                                                                                          |
 | `set_state_status_errors`                | `jm object --set-state-status-error S:Exc[:msg]`  | ✅ (gh-2470) | Which exception each status `<obj>_set_state` returns raises; any other non-zero status keeps `ValueError`. Needs `serializable`.                                                                                                                                                                                                                       |
+| `exclusive`                              | `jm object --exclusive`                           | ✅ (gh-3073) | A `nogil` method refuses a second call on the same object while one is running (`RuntimeError`), instead of running its kernel twice at once.                                                                                                                                                                                                           |
 | `streamable`                             | `jm object --streamable`                          | ✅           | `stream(block, *, count, on_block)` and `__iter__`.                                                                                                                                                                                                                                                                                                     |
 | `stream_block_default`                   | `jm object --stream-block N`                      | ✅           | Default block for `__iter__` / `stream()`; implies `streamable`.                                                                                                                                                                                                                                                                                        |
 | `async_stream`                           | `jm object --async-stream`                        | ✅           | Adds `__aiter__` / `__anext__`; implies `streamable`.                                                                                                                                                                                                                                                                                                   |
@@ -2091,7 +2092,10 @@ thread is safe: its `destroy()` / `close()` / `__exit__` refuses new calls
 (`RuntimeError`), waits with the GIL released for a call still running, then
 frees (gh-2272), so a released kernel must return in bounded time. On a
 `varargs` or `manual_stub` method, whose CPython function is yours, it is
-refused: release the GIL in that function (gh-2259).
+refused: release the GIL in that function (gh-2259). The object's
+`exclusive = true` turns that contract into a check: a released call that
+arrives while another runs on the same object raises `RuntimeError` instead
+of entering the kernel (gh-3073).
 
 #### A defaulted param (gh-240, gh-2657)
 

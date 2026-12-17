@@ -84,6 +84,9 @@ OBJECT_KEYS = frozenset(
         # `set_state`, named for that member as `create_error` is for
         # `create()`. Refused at load without `serializable`.
         "set_state_status_errors",
+        # gh-3073: a `nogil` method refuses a second concurrent call on the
+        # same object instead of running its kernel twice at once.
+        "exclusive",
         "streamable",
         "stream_block_default",
         "async_stream",
@@ -1848,6 +1851,7 @@ FLAG_KEYS = frozenset(
         "process_global",
         "no_python_bench",
         "serializable",
+        "exclusive",
         "streamable",
         "async_stream",
         "step_delegates_to_steps",

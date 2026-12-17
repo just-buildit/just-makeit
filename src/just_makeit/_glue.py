@@ -209,6 +209,7 @@ def component_ctx(
             records=C.record_scope(cfg, object_name),  # gh-1405, gh-2889
             properties=C.properties(cfg, object_name),  # gh-1426
             csym=ctx["csym"],
+            exclusive=C.is_exclusive(cfg, object_name),  # gh-3073
             extra_methods=C.extra_methods(cfg, object_name),  # gh-1997
             # gh-2470
             set_state_status_errors=C.set_state_status_errors(

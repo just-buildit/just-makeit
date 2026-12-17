@@ -276,6 +276,8 @@ def render_pack(
     cdc: dict,
     guard: str,
     state_expr: str = "self->handle",
+    *,
+    exclusive: str = "",
 ) -> tuple[str, str, str]:
     """Render (C body, PyMethodDef line, ``.pyi`` line) for a codec-pack method.
 
@@ -287,6 +289,10 @@ def render_pack(
     to ``ValueError``. Elements coerce via ``PyFloat_AsDouble`` /
     ``PyLong_AsLongLong`` — the value type is fixed by the codec, not the
     manifest, which is exactly why the pack can be generated.
+
+    *exclusive* is `_methods._nogil_call`'s (gh-3073): the class name of an
+    ``exclusive = true`` object, whose ``nogil`` sink refuses a second
+    concurrent call, or ``""``.
     """
     validate_codec_method(component, m, cdc)
     name = m["name"]
@@ -353,7 +359,14 @@ def render_pack(
     # borrows its string from the argument and holds nothing.
     call_scalar = _reindent(
         _nogil_call(
-            "int", "_rc", sink_scalar, nogil, release="", why="", status=""
+            "int",
+            "_rc",
+            sink_scalar,
+            nogil,
+            release="",
+            why="",
+            status="",
+            exclusive=exclusive,
         )
     )
     # A codec's sink names no refusal: gh-2574's `why` is a method kernel's.
@@ -365,6 +378,7 @@ def render_pack(
         release="free(_buf); Py_XDECREF(_seq);",
         why="",
         status="",
+        exclusive=exclusive,
     )
     fail = (
         f'        PyErr_SetString(PyExc_ValueError, "{name} failed");\n'

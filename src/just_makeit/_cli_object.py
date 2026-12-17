@@ -151,6 +151,7 @@ def run(args: list[str]) -> None:
     mutable = False
     step_delegates = False
     serializable = False
+    exclusive = False
     set_state_status_errors: list[dict] = []
     streamable = False
     async_stream = False
@@ -302,6 +303,10 @@ def run(args: list[str]) -> None:
             i += 1
         elif tok == "--serializable":
             serializable = True
+            i += 1
+        elif tok == "--exclusive":
+            # gh-3073: a nogil method refuses a second concurrent call.
+            exclusive = True
             i += 1
         elif tok == "--set-state-status-error":
             # gh-2470: the colon spec `jm method --status-error` reads, for
@@ -535,6 +540,7 @@ def run(args: list[str]) -> None:
         mutable=mutable,
         step_delegates=step_delegates,
         serializable=serializable,
+        exclusive=exclusive,
         set_state_status_errors=set_state_status_errors or None,
         streamable=streamable,
         async_stream=async_stream,
