@@ -1807,9 +1807,12 @@ def authored_tags(
 
     The one filter between a constructor's block tags and a class
     docstring, and the one :func:`is_scaffold_doc` asks whether a tag is
-    authorship. A note is jm's only when it is the sentence naming one of
-    *destroy_fns* (`scaffold_destroy_fns` for an object). Without them
-    nothing is jm's, the safe direction: an author's note is never dropped.
+    authorship. A note's jm sentence is the one naming one of *destroy_fns*
+    (`scaffold_destroy_fns` for an object), matched exactly at the start of
+    the note: that sentence is removed, and a note with nothing after it is
+    dropped, while text an author wrote after it in the same note stays.
+    Without *destroy_fns* nothing is jm's, the safe direction: an author's
+    note is never dropped.
 
     Examples
     --------
@@ -1819,13 +1822,24 @@ def authored_tags(
     [('note', 'One instance per thread.')]
     >>> len(authored_tags(tags))
     2
+    >>> authored_tags([("note", "Caller must call fir_destroy() when done.  "
+    ...                          "Taps are copied.")], ["fir_destroy"])
+    [('note', 'Taps are copied.')]
     """
-    jm_notes = {scaffold_create_note(fn) for fn in destroy_fns}
-    return [
-        (cmd, text)
-        for cmd, text in tags
-        if not (cmd == "note" and " ".join(text.split()) in jm_notes)
-    ]
+    jm_notes = [scaffold_create_note(fn) for fn in destroy_fns]
+    out: list[tuple[str, str]] = []
+    for cmd, text in tags:
+        if cmd == "note":
+            lead = text.lstrip()
+            jm = next((n for n in jm_notes if lead.startswith(n)), None)
+            if jm is not None:
+                # An author who kept jm's sentence and went on writing in the
+                # same note: the sentence is jm's, the rest is theirs.
+                text = lead[len(jm) :].strip()
+                if not text:
+                    continue
+        out.append((cmd, text))
+    return out
 
 
 def scaffold_briefs(member: str, owner: str = "", cls: str = "") -> set[str]:
