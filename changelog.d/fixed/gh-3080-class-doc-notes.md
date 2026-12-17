@@ -7,6 +7,7 @@
     sections a method's use, so `help(Cls)` shows a class-wide contract such
     as "one instance per thread"; an author's `@note` under jm's own
     `create()` brief counts as authored too. `@return` stays out: a class
-    has no `Returns`. jm no longer scaffolds `@note Caller must call   <stem>_destroy() when done.` into `create()`'s block, and in a header
-    an older jm wrote that exact sentence is recognised and left out of the
-    Python docs, since the Python object frees itself.
+    has no `Returns`. jm no longer scaffolds its "Caller must call
+    `<stem>_destroy()` when done" note into `create()`'s block, and in a
+    header an older jm wrote that exact sentence is recognised and left
+    out of the Python docs, since the Python object frees itself.
