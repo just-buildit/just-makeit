@@ -38,10 +38,11 @@ RUN python -m pip install --no-cache-dir --upgrade pip && \
 # ── Install just-makeit from local source ────────────────────────────────────
 # Installing from source (not PyPI) ensures the image always reflects the
 # current HEAD — no version lag. `pip install .` only needs pyproject.toml,
-# README.md, and src/ (package data, incl. src/just_makeit/examples/) — so
-# editing tests/, docs/, the Makefile, CHANGELOG.md, etc. no longer
-# invalidates this layer.
-COPY pyproject.toml README.md /src/
+# README.md, LICENSE (pyproject's license-files: the backend refuses a
+# pattern that matches nothing, PEP 639) and src/ (package data, incl.
+# src/just_makeit/examples/) — so editing tests/, docs/, the Makefile,
+# CHANGELOG.md, etc. no longer invalidates this layer.
+COPY pyproject.toml README.md LICENSE /src/
 COPY src/ /src/src/
 RUN python -m pip install --no-cache-dir /src
 
