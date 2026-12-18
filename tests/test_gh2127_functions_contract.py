@@ -39,6 +39,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from _compilers import default_cc  # noqa: E402
 from _jmrun import run_cli  # noqa: E402
+from _norepair import no_repair  # noqa: E402
 from just_makeit import _fncontract as F  # noqa: E402
 from just_makeit._function import run as function_run  # noqa: E402
 from just_makeit._new import run as new_run  # noqa: E402
@@ -49,19 +50,6 @@ _NEEDS_BUILD = pytest.mark.skipif(
     shutil.which("cmake") is None or default_cc() is None,
     reason="the build gate needs cmake and a C compiler",
 )
-
-
-def _no_repair(root: Path) -> None:
-    """Turn off the wheel's repair step (auditwheel / delvewheel). It is not
-    under test here, and a CI image without patchelf dies in it; gh-1896's
-    tests make the same edit for the same reason."""
-    pp = root / "pyproject.toml"
-    body = pp.read_text(encoding="utf-8")
-    old = 'command = "make just-build"\n'
-    assert body.count(old) == 1, "scaffold's [tool.just-buildit] changed"
-    pp.write_text(
-        body.replace(old, old + "repair = false\n"), encoding="utf-8"
-    )
 
 
 _SCALE = {
@@ -400,7 +388,7 @@ class TestTheBuildRuns:
             params=[("n", "int"), ("x", "float")],
             return_type="float",
         )
-        _no_repair(root)
+        no_repair(root)
         built = run_cli("build", cwd=root)
         assert built.returncode == 0, built.stdout + built.stderr
         ran = run_cli("test", cwd=root)
@@ -424,7 +412,7 @@ class TestTheBuildRuns:
             return_type="int",
             check_return=True,
         )
-        _no_repair(root)
+        no_repair(root)
         built = run_cli("build", cwd=root)
         assert built.returncode == 0, built.stdout + built.stderr
         ran = run_cli("test", cwd=root)
@@ -448,7 +436,7 @@ class TestTheBuildRuns:
             params=[("n", "int")],
             return_type="float",
         )
-        _no_repair(root)
+        no_repair(root)
         built = run_cli("build", cwd=root)
         assert built.returncode == 0, built.stdout + built.stderr
         ran = run_cli("test", cwd=root)

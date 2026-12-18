@@ -37,6 +37,8 @@ from ._object import _regenerate_module
 from ._report import Refusal
 from ._keys import truthy
 from ._builtins import absorbable_members
+from . import _links as LK
+from . import _upgrade
 
 
 _STUB_MARKER = "/* TODO: implement"
@@ -120,18 +122,47 @@ def _rm_tree_keeping_hooks(path: Path) -> "list[Path]":
     """
     kept: list[Path] = []
     for child in sorted(path.iterdir()):
-        if child.is_dir():
+        # gh-2947: asked first, so a linked directory found in here is never
+        # gone into -- what it holds is not this component's to delete.
+        if child.is_symlink() or child.name.endswith(_HOOK_SUFFIXES):
+            kept += _behind(child)
+        elif child.is_dir():
             kept += _rm_tree_keeping_hooks(child)
-        elif child.name.endswith(_HOOK_SUFFIXES):
-            kept.append(child)
         else:
             child.unlink()
+    # gh-2947: a component directory that is itself a link is emptied
+    # through it, and stays: `rmtree` removes nothing for a link.
     if not kept:
         shutil.rmtree(path, ignore_errors=True)
     return kept
 
 
-def _rm(path: Path) -> None:
+def _behind(path: Path) -> "list[Path]":
+    """*path*, and every file behind it when it is a linked directory: what
+    keeping it keeps (gh-2947)."""
+    if not (path.is_symlink() and path.is_dir()):
+        return [path]
+    return [path] + sorted(
+        base / name
+        for base, _dirs, names in LK.walk(
+            path, why=LK.writes("the files behind a link remove keeps")
+        )
+        for name in names
+        if (base / name).is_file()
+    )
+
+
+def _why_kept(path: Path) -> str:
+    """Why `_rm` leaves *path* where it is, as it prints it."""
+    if path.is_symlink():
+        return "a symlink; jm never deletes one"
+    link = LK.linked_on(path)
+    if link is not None:
+        return f"behind the symlink {link}; jm never deletes through a link"
+    return "hand-written; jm never deletes one"
+
+
+def _rm(path: Path, *, rebuild: bool = False) -> None:
     """Delete a file or directory tree if it exists, logging what was removed.
 
     **A hand-written hook is never deleted** (gh-1216). ``*_extra.c``,
@@ -149,17 +180,37 @@ def _rm(path: Path) -> None:
     author's file, which is the safe direction — an orphan is recoverable and
     a deletion is not.
     """
+    # gh-2947: a removal deletes nothing that is, or is reached through, a
+    # link. A rebuild writes the files again, so it goes through one: the
+    # write hook refuses where that would leave the project.
+    if not rebuild and LK.linked_on(path) is not None:
+        if path.is_symlink() or path.exists():
+            files = _behind(path) if path.is_symlink() else [path]
+            if path.is_dir() and not path.is_symlink():
+                files = sorted(
+                    p
+                    for p in LK.rglob(
+                        path, "*", why=LK.writes("the files remove deletes")
+                    )
+                    if p.is_file()
+                )
+            for k in files:
+                print(f"  keep    {k}  ({_why_kept(k)})")
+        return
     if path.is_dir():
         kept = _rm_tree_keeping_hooks(path)
-        if kept:
+        if kept or path.is_symlink():
             print(f"  remove  {path}/  (contents; jm-generated files only)")
             for k in kept:
-                print(f"  keep    {k}  (hand-written; jm never deletes one)")
+                print(f"  keep    {k}  ({_why_kept(k)})")
+            if path.is_symlink():
+                print(f"  keep    {path}  ({_why_kept(path)})")
         else:
             print(f"  remove  {path}/")
-    elif path.exists():
-        if path.name.endswith(_HOOK_SUFFIXES):
-            print(f"  keep    {path}  (hand-written; jm never deletes one)")
+    elif path.is_symlink() or path.exists():
+        # A rebuild's own links are set aside before it gets here.
+        if path.is_symlink() or path.name.endswith(_HOOK_SUFFIXES):
+            print(f"  keep    {path}  ({_why_kept(path)})")
             return
         path.unlink()
         print(f"  remove  {path}")
@@ -421,7 +472,11 @@ def _prune_native_dirs(root: Path, cfg: dict, name: str) -> None:
             # Already gone (`_rm` took the header directory whole): its
             # parent may still be left empty.
             if d.exists():
-                if not d.is_dir() or any(d.iterdir()):
+                if (
+                    LK.linked_on(d) is not None
+                    or not d.is_dir()
+                    or any(d.iterdir())
+                ):
                     break
                 d.rmdir()
                 print(f"  remove  {d}/")
@@ -953,7 +1008,17 @@ def _refuse_what_stays_needing(
                     else ""
                 )
                 keyed.append(f"{where}: {key} = '{value}'{more}")
-    files = [f for f in INCS.project_c_files(root) if INCS.norm(f) not in gone]
+    files = [
+        f
+        for f in _upgrade._project_files(
+            root,
+            lambda p: p.suffix in INCS.C_SUFFIXES,
+            why=LK.check("the files that may still name what is removed"),
+        )
+        # A file reached through a link is one remove keeps and names
+        # (gh-2947), not one that stays by oversight.
+        if INCS.norm(f) not in gone and LK.linked_on(f) is None
+    ]
     found, unresolved = INCS.scan(root, after, files)
     pkg = C.project_name(after)
     umbrella = INC.path(root, f"{pkg}.h")
@@ -2091,8 +2156,11 @@ def _remove_function(
         # author's C, which a verb edits as asked rather than re-renders, so
         # only the module clause applies, not `status_allow` (gh-2843).
         if fn_c.exists() and C.may_write_module_file(cfg, module):
-            fn_c.unlink()
-            print(f"  delete  {fn_c}")
+            if LK.linked_on(fn_c) is not None:
+                print(f"  keep    {fn_c}  ({_why_kept(fn_c)})")
+            else:
+                fn_c.unlink()
+                print(f"  delete  {fn_c}")
         if C.may_write_module_file(cfg, module) and _strip_decl_from_header(
             core_h, name
         ):
