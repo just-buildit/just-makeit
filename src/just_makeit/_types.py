@@ -1985,6 +1985,43 @@ def is_multi_output_type(ctype: str) -> bool:
     return ctype in SUPPORTED_TYPES
 
 
+def result_field_array_hint(ctype: str) -> str:
+    """Where an array spelled as a ``result_fields`` type belongs, or ``""``.
+
+    A result field is one scalar member of a C struct, so ``float[]`` there
+    is refused. The author who wrote it wants several arrays from one call,
+    which a method already declares another way, and the bare "unknown type"
+    did not say so. Both refusals append this: the manifest's
+    (``_config._result_field_errors``) and ``--result-field``'s
+    (``_record.parse_result_field``).
+
+    Parameters
+    ----------
+    ctype : str
+        The refused field type, as written.
+
+    Returns
+    -------
+    str
+        One line naming ``multi_output``, or ``""`` when *ctype* is no array.
+
+    Examples
+    --------
+    >>> "multi_output" in result_field_array_hint("uint64_t[]")
+    True
+    >>> result_field_array_hint("wat_t")
+    ''
+    """
+    if not is_array_param_type(ctype):
+        return ""
+    return (
+        "A result field is a scalar. A method returns several arrays from "
+        "one call with variable_output = true and multi_output "
+        "(--variable-output --multi-output TYPE): return_type is the first "
+        "array's element type, each multi_output entry the next one's."
+    )
+
+
 #: Element type -> NPY enum for a FIXED-length state array ``T[N]``, whose
 #: getter hands the field out as an ndarray.
 #:

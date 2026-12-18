@@ -71,9 +71,11 @@ def parse_result_field(val: str) -> dict:
     # At most two splits, so the doc itself may contain colons.
     name, ctype, *rest = val.split(":", 2)
     if ctype not in T._CTYPE_META:
+        hint = T.result_field_array_hint(ctype)
         raise ValueError(
             f"--result-field type '{ctype}' is not a scalar.\n"
-            f"Supported: {', '.join(sorted(T._CTYPE_META))}"
+            + (f"{hint}\n" if hint else "")
+            + f"Supported: {', '.join(sorted(T._CTYPE_META))}"
         )
     out = {"name": name, "type": ctype}
     doc = rest[0].strip() if rest else ""
