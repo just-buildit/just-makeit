@@ -7623,6 +7623,9 @@ def _result_field_errors(entry: dict, what: str) -> list[str]:
         if ftype in _T.SUPPORTED_TYPES:
             continue
         help_text = _T.unsupported_return_type_help(ftype, allow_void=False)
+        hint = _T.result_field_array_hint(ftype)
+        if hint:
+            help_text = f"{hint}\n{help_text}"
         indented = "\n".join(f"  {line}" for line in help_text.splitlines())
         errors.append(
             f"{what}: result field {f.get('name', '?')!r} has unknown "
