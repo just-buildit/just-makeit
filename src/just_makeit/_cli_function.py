@@ -261,7 +261,7 @@ def run(args: list[str]) -> None:
             # `:doc` component, and only one of them would have got it.
             try:
                 fn_result_fields.append(
-                    _record.parse_result_field(remaining[i])
+                    _record.parse_result_field(remaining[i], "function")
                 )
             except ValueError as exc:
                 print(f"error: {exc}", file=sys.stderr)

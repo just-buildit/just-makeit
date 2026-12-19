@@ -1985,13 +1985,30 @@ def is_multi_output_type(ctype: str) -> bool:
     return ctype in SUPPORTED_TYPES
 
 
-def result_field_array_hint(ctype: str) -> str:
+#: What declares several arrays from one call, per kind of declaration. A
+#: function has no ``multi_output`` (``_keys.FUNCTION_KEYS``): its arrays are
+#: the caller's, written through out-params. A kind absent here has neither.
+_SEVERAL_ARRAYS: dict[str, str] = {
+    "method": (
+        "A method returns several arrays from one call with "
+        "variable_output = true and multi_output (--variable-output "
+        "--multi-output TYPE): out_type, else return_type, is the first "
+        "array's element type, each multi_output entry the next one's."
+    ),
+    "function": (
+        "A function fills several arrays the caller passes in, each a "
+        "param with out = true (--out-param name:TYPE[])."
+    ),
+}
+
+
+def result_field_array_hint(ctype: str, face: str) -> str:
     """Where an array spelled as a ``result_fields`` type belongs, or ``""``.
 
     A result field is one scalar member of a C struct, so ``float[]`` there
     is refused. The author who wrote it wants several arrays from one call,
-    which a method already declares another way, and the bare "unknown type"
-    did not say so. Both refusals append this: the manifest's
+    which jm already declares another way, and the bare "unknown type" did not
+    say so. Both refusals append this: the manifest's
     (``_config._result_field_errors``) and ``--result-field``'s
     (``_record.parse_result_field``).
 
@@ -1999,27 +2016,33 @@ def result_field_array_hint(ctype: str) -> str:
     ----------
     ctype : str
         The refused field type, as written.
+    face : str
+        ``"method"`` or ``"function"``: what the field was declared on, since
+        the two declare several arrays differently. Any other value (a
+        capsule, handle or composer method, which has neither way) gets no
+        hint.
 
     Returns
     -------
     str
-        One line naming ``multi_output``, or ``""`` when *ctype* is no array.
+        One line naming the keys and flags to use, or ``""`` when *ctype* is
+        no array or *face* has no way to declare several.
 
     Examples
     --------
-    >>> "multi_output" in result_field_array_hint("uint64_t[]")
+    >>> "multi_output" in result_field_array_hint("uint64_t[]", "method")
     True
-    >>> result_field_array_hint("wat_t")
+    >>> "--out-param" in result_field_array_hint("uint64_t[]", "function")
+    True
+    >>> result_field_array_hint("uint64_t[]", "")
+    ''
+    >>> result_field_array_hint("wat_t", "method")
     ''
     """
-    if not is_array_param_type(ctype):
+    way = _SEVERAL_ARRAYS.get(face, "")
+    if not way or not is_array_param_type(ctype):
         return ""
-    return (
-        "A result field is a scalar. A method returns several arrays from "
-        "one call with variable_output = true and multi_output "
-        "(--variable-output --multi-output TYPE): return_type is the first "
-        "array's element type, each multi_output entry the next one's."
-    )
+    return f"A result field is a scalar. {way}"
 
 
 #: Element type -> NPY enum for a FIXED-length state array ``T[N]``, whose

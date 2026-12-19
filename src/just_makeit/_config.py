@@ -7592,7 +7592,7 @@ def _return_type_error(
     return f"{what}: unknown return_type '{rt}'.\n{indented}"
 
 
-def _result_field_errors(entry: dict, what: str) -> list[str]:
+def _result_field_errors(entry: dict, what: str, face: str = "") -> list[str]:
     """Validate one entry's ``result_fields`` types (gh-598).
 
     Simpler than the ``return_type`` rule: a result field is always a scalar
@@ -7611,6 +7611,9 @@ def _result_field_errors(entry: dict, what: str) -> list[str]:
         A function/method table that may carry ``result_fields``.
     what : str
         Human-readable location, used to open each message.
+    face : str, optional
+        ``"method"`` or ``"function"``, for the hint an array type gets
+        (:func:`_types.result_field_array_hint`).
 
     Returns
     -------
@@ -7623,7 +7626,7 @@ def _result_field_errors(entry: dict, what: str) -> list[str]:
         if ftype in _T.SUPPORTED_TYPES:
             continue
         help_text = _T.unsupported_return_type_help(ftype, allow_void=False)
-        hint = _T.result_field_array_hint(ftype)
+        hint = _T.result_field_array_hint(ftype, face)
         if hint:
             help_text = f"{hint}\n{help_text}"
         indented = "\n".join(f"  {line}" for line in help_text.splitlines())
@@ -8642,7 +8645,7 @@ def manifest_type_errors(cfg: dict) -> list[str]:
         err = _return_type_error(entry, what, exempt, elements)
         if err:
             errors.append(err)
-        errors.extend(_result_field_errors(entry, what))
+        errors.extend(_result_field_errors(entry, what, outputs))
         # gh-1037: the input side of the same declaration. Left unchecked
         # these reached `_CTYPE_META[...]` in the renderer and raised a bare
         # `KeyError: 'unsigned'` -- and under `apply`, whose replay runs
