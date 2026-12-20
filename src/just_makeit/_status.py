@@ -1259,9 +1259,11 @@ def run(
     # gh-2954, gh-2962: a public header still including a dependency that
     # does not ship, or a param header nothing names, in a line jm will not
     # remove. Advisory.
-    from ._init import unlinked_includes
+    from ._init import omitted_param_headers, unlinked_includes
 
     _unlinked = unlinked_includes(root, cfg)
+    # gh-3003: a param header jm left out because it is not there. Advisory.
+    _omitted = omitted_param_headers(root, cfg)
     from . import _libwiring
     from . import _procglobal
 
@@ -1629,6 +1631,11 @@ def run(
                             "header": h or None,
                         }
                         for p, ln, d, _why, h in _unlinked
+                    ],
+                    # gh-3003: advisory, as `unlinked_includes`.
+                    "omitted_headers": [
+                        {"param": w, "header": h, "type": t, "path": p}
+                        for w, h, t, p, _note in _omitted
                     ],
                     "unparseable_stubs": [
                         {
@@ -2777,6 +2784,17 @@ def run(
         print(f"  {_report.verdict('UNLINKED INCLUDE')}")
         print()
 
+    # gh-3003: printed under --check too, as UNLINKED INCLUDE is.
+    if _omitted:
+        print(
+            f"OMITTED HEADER ({len(_omitted)}) — a param's header that is not"
+            " there, so jm wrote no #include of it:"
+        )
+        for *_row, note in _omitted:
+            print(f"  ~ {note}")
+        print(f"  {_report.verdict('OMITTED HEADER')}")
+        print()
+
     # gh-806: advisory, and printed beside the orphans because they are the
     # same discovery from opposite ends — one target covers nothing because
     # its content moved, the other because it never had any.
@@ -3238,6 +3256,7 @@ def run(
             f"; {len(_example_drift)} stale example" if _example_drift else ""
         )
         _sil += f"; {len(_unlinked)} unlinked include" if _unlinked else ""
+        _sil += f"; {len(_omitted)} omitted header" if _omitted else ""
         # gh-949: a file jm ships a newer version of is not "up to date",
         # even though `apply` cannot fix it. Same qualification as
         # `unreconciled` beside it, for the same gh-767 reason.
@@ -3461,6 +3480,7 @@ def run(
                 else ""
             )
             + (f", {len(_unlinked)} unlinked include" if _unlinked else "")
+            + (f", {len(_omitted)} omitted header" if _omitted else "")
             + (
                 f", {len(unparseable_entries)} unparseable{_report.mark('UNPARSEABLE')}"
                 if unparseable_entries

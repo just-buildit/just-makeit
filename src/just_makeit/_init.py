@@ -1497,6 +1497,62 @@ def unlinked_includes(
     return found
 
 
+def omitted_param_headers(root: Path, cfg: dict) -> "list[tuple]":
+    """``(param, header, C type, core, note)`` for each param whose ``header``
+    jm leaves out of the ``_core.h`` naming its type: the file is not under
+    ``native/inc`` (gh-3003). *note* is the advisory every command prints.
+
+    :func:`_core_h_includes` decides, for *root* itself: the copy `status`
+    replays on holds no submodule and no ``dist/``. Quiet where *core* includes
+    the header or names the type, other than in what jm writes of it: ``T *``,
+    or the end of a dotted capsule name.
+    """
+    # Still to be written by jm: `status`'s MISSING, not this.
+    generated = {INC.core_include(c, cfg) for c in C.object_order(cfg)}
+    # A producer's own C includes its header too: only writing it helps.
+    producers = {INC.core_include(c, cfg) for c in C.components(cfg)} | {
+        C.handle_header_resolved(cfg, m)
+        for m in C.modules(cfg)
+        if C.is_handle_module(cfg, m)
+    }
+    out = []
+    for comp in C.object_order(cfg):
+        path, core = INC.core_h(root, comp, cfg), INC.core_rel(comp, cfg)
+        # A note must not fail a command: a Latin-1 comment is the author's.
+        text = (
+            path.read_text(encoding="utf-8", errors="replace")
+            if path.is_file()
+            else ""
+        )
+        included = {spelled for _m, spelled, _tail in _include_lines(text)}
+        for who, header, ctype in C.param_header_rows(cfg, comp):
+            names = set(re.findall(r"\w+", ctype)) - _NON_TYPE_WORDS
+            if (
+                not names
+                or header in generated | included
+                or _core_h_includes(root, [], [header])
+                or any(
+                    re.search(
+                        rf"(?<![\w.]){n}\b(?!\s*(?:const\s*)?\*(?!/))", text
+                    )
+                    for n in names
+                )
+            ):
+                continue
+            note = (
+                f"`{comp}` {who} is a `{ctype}` from {header}, and there is no"
+                f" {INC.INC_DIR}/{header}, so {core} does not #include it."
+                " Write that file and run `jm apply`"
+            )
+            if header not in producers:
+                note += (
+                    "; or, if the type comes from elsewhere, declare or"
+                    f" include it in {core}, naming the type there"
+                )
+            out.append((f"`{comp}` {who}", header, ctype, core, f"{note}."))
+    return out
+
+
 #: C words that name no type a header could provide: what is left of a
 #: param's ``type`` once these are gone is the names it needs declared.
 _NON_TYPE_WORDS = frozenset(

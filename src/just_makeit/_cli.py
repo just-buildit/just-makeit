@@ -894,6 +894,14 @@ def main() -> None:
                 from ._apply import refuse_stale_hooks
 
                 refuse_stale_hooks(changes)
+                # gh-3003: the commands that declare a param, and `apply`.
+                if args[0] in ("apply", "object", "view", "method"):
+                    from . import _config, _report
+                    from ._init import omitted_param_headers
+
+                    cfg = _config.load(changes)
+                    for *_row, note in omitted_param_headers(changes, cfg):
+                        _report.warn(note)
             _undo.commit()
         except Refusal as exc:
             if _debug():
