@@ -4786,7 +4786,9 @@ def _reconcile_bench_cmake(root: Path, cfg: dict) -> list[Path]:
     from . import _render as R
 
     updated: list[Path] = []
-    for comp in C.components(cfg):
+    # gh-3092: `object_order`, so not a `no_generate` module's object, whose
+    # CMakeLists is the author's.
+    for comp in C.object_order(cfg):
         cmake_path = INC.src_path(root, comp, cfg) / "CMakeLists.txt"
         if not cmake_path.exists():
             continue
@@ -5706,9 +5708,11 @@ def _apply_manifest(
     # gh-1361: each component's link-check table, from the binding and header
     # as they now stand. From the real tree, so `status` -- which replays this
     # on a copy -- computes the same bytes.
+    # gh-3092: `object_order` leaves out a `no_generate` module's objects: the
+    # author writes their binding, and every other file of theirs.
     from . import _linkcheck
 
-    for obj in C.components(cfg):
+    for obj in C.object_order(cfg):
         # gh-2906: the table is held like any file `status_allow` names.
         updated += held_writes(
             cfg,
@@ -5727,7 +5731,7 @@ def _apply_manifest(
     from . import _invariants
 
     _pkg = C.project_name(cfg)
-    for obj in C.components(cfg):
+    for obj in C.object_order(cfg):
         updated += held_writes(
             cfg,
             root,
