@@ -975,6 +975,10 @@ def _new_places(
     for name in INC.native_names(cfg):
         if name in hand:
             continue
+        # gh-3003: and an object of a `no_generate` module, which `apply`
+        # writes nothing for -- unless a move would land files there.
+        if name not in landing and C.hand_written_module(cfg, name):
+            continue
         # A component with moves waiting is new where they land (a switch
         # can move its tests alone, and a project placed before the record
         # already has its headers here); one jm never put here is new in
