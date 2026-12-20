@@ -167,11 +167,27 @@ def _consumer(proj: Path, param: str, *where: str) -> None:
     _ok(proj, "method", "mm", "peek", *where, "--return-type", "int")
 
 
+#: The handle's backing, whole in its header, so the project builds.
+WR_H = """\
+#ifndef WR_H
+#define WR_H
+#include <stdlib.h>
+typedef struct wr { int n; } wr_t;
+static inline wr_t *wr_open(const char *path)
+{
+    (void)path;
+    return calloc(1, sizeof(wr_t));
+}
+static inline void wr_close(wr_t *w) { free(w); }
+#endif
+"""
+
+
 def _handle_producer(proj: Path, order: str, *where: str) -> None:
     """A ``kind = "handle"`` module never enters the replay's manifest."""
     hdr = proj / "native/inc/demo/wr/wr.h"
     hdr.parent.mkdir(parents=True)
-    hdr.write_text("typedef struct wr wr_t;\n", encoding="utf-8")
+    hdr.write_text(WR_H, encoding="utf-8")
     toml = proj / "just-makeit.toml"
     toml.write_text(
         toml.read_text(encoding="utf-8")
@@ -187,7 +203,10 @@ def _handle_producer(proj: Path, order: str, *where: str) -> None:
 
 
 def _hand_write(proj: Path, mod: str, *cores: str) -> None:
-    """Make *mod* ``no_generate``: its cores are the author's to ship."""
+    """Make *mod* ``no_generate``, and wire it as its author must: jm keeps
+    only the module's own ``add_subdirectory``, so its CMakeLists -- the
+    author's now -- adds its objects' directories, and the root puts its
+    cores in the project's C library."""
     toml = proj / f"modules/{mod}.toml"
     toml.write_text(
         toml.read_text(encoding="utf-8").replace(
@@ -195,6 +214,17 @@ def _hand_write(proj: Path, mod: str, *cores: str) -> None:
             f"[module.{mod}]\nno_generate = true\n"
             'no_generate_reason = "hand"\n',
         ),
+        encoding="utf-8",
+    )
+    cml = proj / f"native/src/{mod}/CMakeLists.txt"
+    objects = [c.removesuffix("_core") for c in cores]
+    cml.write_text(
+        "".join(
+            f"add_subdirectory(${{CMAKE_SOURCE_DIR}}/native/src/{o} {o})\n"
+            for o in objects
+            if o != mod
+        )
+        + cml.read_text(encoding="utf-8"),
         encoding="utf-8",
     )
     top = proj / "CMakeLists.txt"
@@ -309,26 +339,40 @@ def _run(proj: Path, *argv: str) -> None:
     assert r.returncode == 0, (argv, (r.stdout + r.stderr)[-4000:])
 
 
+def build(proj: Path) -> None:
+    """Configure and build *proj*, its Python extensions included."""
+    _run(proj, "cmake", "-S", ".", "-B", "build", PYTHON3_ARG)
+    _run(proj, "cmake", "--build", "build", "--config", "Release", "-j", "4")
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(_NO_TOOLCHAIN, reason="no cmake / C compiler")
+@pytest.mark.parametrize(
+    "shape, order",
+    [
+        (s, o)
+        for s, (_f, orders) in SHAPES.items()
+        for o in orders
+        # Built, and its class run, by the test below.
+        if s != "view-same-module"
+    ],
+)
+def test_every_accepted_shape_builds(tmp_path, shape, order):
+    """What `apply` accepts compiles, as the verbs and the author's own
+    wiring left it."""
+    proj = _new(tmp_path)
+    SHAPES[shape][0](proj, order)
+    _apply_and_check(proj)
+    build(proj)
+
+
 @pytest.mark.slow
 @pytest.mark.skipif(_NO_TOOLCHAIN, reason="no cmake / C compiler")
 @pytest.mark.parametrize("order", _BOTH)
 def test_the_view_builds_and_takes_the_producer(tmp_path, order):
-    """The issue's project compiled, and ``FromSrc(Src())`` run.
-
-    ``lo`` declares it links ``src``, whose state its constructor reads:
-    that is also what puts ``src_core.h`` in ``lo_core.h``.
-    """
+    """The issue's project compiled, and ``FromSrc(Src())`` run."""
     proj = _new(tmp_path)
     _view_same_module(proj, order)
-    toml = proj / "objects/lo.toml"
-    text, n = re.subn(
-        r"^\[lo\]\n",
-        '[lo]\ndepends_on = [{ name = "src", link = true }]\n',
-        toml.read_text(encoding="utf-8"),
-        flags=re.M,
-    )
-    assert n == 1
-    toml.write_text(text, encoding="utf-8")
     core = proj / "native/src/lo/lo_core.c"
     text, n = re.subn(
         r"(demo_lo_from_src\(demo_src_state_t \*s\)\n\{\n).*?\n\}\n",
@@ -339,8 +383,7 @@ def test_the_view_builds_and_takes_the_producer(tmp_path, order):
     assert n == 1
     core.write_text(text, encoding="utf-8")
     _apply_and_check(proj)
-    _run(proj, "cmake", "-S", ".", "-B", "build", PYTHON3_ARG)
-    _run(proj, "cmake", "--build", "build", "--config", "Release", "-j", "4")
+    build(proj)
     _run(
         proj,
         sys.executable,
