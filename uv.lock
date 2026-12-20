@@ -526,7 +526,7 @@ wheels = [
 
 [[package]]
 name = "just-makeit"
-version = "0.143.1"
+version = "0.143.2"
 source = { editable = "." }
 dependencies = [
     { name = "packaging" },

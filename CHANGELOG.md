@@ -1,5 +1,102 @@
 ## [Unreleased]
 
+## [0.143.2] — 2026-12-20
+
+### Fixed
+
+- **A symlink in a project no longer crashes a command or gets destroyed,
+    and jm never writes through one to change content it does not own
+    (gh-2947).** With `compile_commands.json -> build/compile_commands.json`
+    not yet built, `jm apply` ended in a `FileNotFoundError` traceback, as
+    did every mutating command and `status` for any dangling link. `remove`,
+    `regenerate` and `add` could go through a linked directory and delete
+    the files behind it, a linked file could become a regular one
+    (`clang-format -i` did it), a linked component raised `ValueError`, a
+    link to a file held elsewhere in the project (`held/`, `data/`) made
+    `apply` and `add` refuse it as a `c_prefix` collision with itself, an
+    `include` entry matching a link to a directory ended in a traceback, and
+    a dangling link among the benchmark snapshots hid the baseline `jm bench`
+    compares against. A dangling link now reads as no file. A link in place
+    of `build/`, `dist/`, `.pytest_cache/` or `.benchmarks/` is followed. A
+    write or delete through any other link out of the project is refused with
+    one `error:` line naming the file and its target, and the command's
+    changes inside are undone; `install-deps`, the format pass, and a `build`,
+    `test` or `bench` whose extension module, snapshot or named output
+    directory would land there, are refused before anything starts; what they
+    only read may be linked from anywhere.
+    `remove` deletes nothing through a link and names each file it keeps,
+    and a failed command puts every link back. A directory that exists and
+    cannot be read is no longer read as empty, and no longer ends in a
+    traceback: jm stops only if what is inside could change something it is
+    about to do or promise (a directory the command writes in or generates
+    from, one the manifest names, one it must show something absent from, the
+    whole project for `upgrade` and for the references `remove` looks for)
+    with one `error:` line naming it, and the project is as it was; skips a
+    closed `build/`, `dist/`, `.pytest_cache/` or `.benchmarks/` silently;
+    and for any other (`data/`, `.cache/`) warns once what it did not look at
+    and does what it does without that directory, `status` leaving it out of
+    its copy and listing it under `unchecked` in `--json`. A manifest
+    fragment directory that cannot be listed is refused too: `jm script`,
+    `jm manifest --json` and `jm dry-run` exited 0 without what it declared.
+
+- **An object of a `no_generate` module may hold only the header its author
+    wrote (gh-3003).** `apply` refused the project with "which already hold
+    `<obj>_core.h` -- files jm does not render there": the exemption for
+    hand-written modules covered the module's own name and not the objects in
+    it, although `apply` writes neither's source or header. Both are exempt now.
+    The rule that jm writes and moves only what it can show is its own still
+    holds: a pending move is asked where it would land, and `apply` no longer
+    records such an object as one it placed, so dropping `no_generate` asks
+    whose the files are before jm generates there.
+
+- **A param whose `header` is missing gets a note (gh-3003).** jm leaves the
+    `#include` out of `_core.h` when the file is not under `native/inc`, and said
+    nothing, so the first sign was the compiler's `unknown type name`. `apply`,
+    `status` (as `OMITTED HEADER`, and `omitted_headers` in `--json`) and the verbs
+    that declare a param now name the param, its type, the header and what to do.
+    It never changes an exit code: jm cannot know what the build supplies. It
+    covers `object` references, capsule params, method params and views.
+
+- **An argument row of a `handle` or `capsule` module with no `type` or no
+    `name` is refused by name (gh-3003).** `object = "src"` in a handle's
+    `create_args` ended `apply` in a `KeyError: 'type'` traceback, and a row with
+    no `name` in a `KeyError: 'name'`. So did a handle method's or factory's
+    argument and a capsule's `init_params`. The refusal names the module, the
+    table and the row, and says where an `object` reference is read.
+
+- **An `object` init-param is resolved the same whatever order its producer is
+    declared in (gh-3003).** `jm view` checked `object:<comp>` against the whole
+    manifest, while `apply` and `status` checked it against the part their replay
+    had rebuilt so far, so a manifest `jm view` had accepted was refused with
+    "component publishes no capsule". The same refusal, or "undeclared
+    component" / "generates no class", met a producer's view class declared
+    later, a standalone object naming a later or a module object, and a producer
+    in a `handle` or `no_generate` module. All three commands now read the
+    complete manifest.
+
+- **`jm apply` writes none of the files of an object in a `no_generate` module
+    (gh-3092).** It still wrote the object's link-check table
+    (`test_<obj>_symbols.c`) and its element-contract test
+    (`test_<obj>_invariants.py`), and added a `bench_<obj>_core` target to a
+    hand-written `CMakeLists.txt` that had none. All are the author's, as the
+    docs already said. A table an earlier jm wrote stays where it is; delete it
+    if your build does not name it.
+
+- **jm's wheel ships its MIT license.** jm's own `pyproject.toml` declared
+    a license only as a classifier, and the backend it builds with,
+    just-buildit, put no license file in any wheel (just-buildit#135). It
+    now declares `license = "MIT"` and `license-files = ["LICENSE"]` and
+    builds with just-buildit 0.8.0 or newer, so `LICENSE` is in the wheel's
+    `.dist-info/licenses/` and named in its metadata.
+
+- **An array given as a result field is pointed at what declares it.**
+    `result_fields` with a type such as `uint64_t[]`, and
+    `--result-field name:uint64_t[]`, were refused as an unknown type with
+    no word on what to write instead. On a method, both refusals now name
+    `variable_output` and `multi_output`, which return several arrays from
+    one call; on a module function, array params with `out = true`
+    (`--out-param`), which the caller passes in.
+
 ## [0.143.1] — 2026-12-17
 
 ### Breaking
