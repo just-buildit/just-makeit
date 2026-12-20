@@ -35,13 +35,13 @@ def _row(ftype: str) -> dict:
 
 
 def _manifest_error(face: str, ftype: str) -> str:
+    kind = {
+        "module": {"m": {"kind": face, "methods": [_row(ftype)]}},
+    }
     cfg = {
         "method": {"nms": {"methods": [_row(ftype)]}},
         "function": {"module": {"util": {"functions": [_row(ftype)]}}},
-        "capsule": {
-            "module": {"cap": {"kind": "capsule", "methods": [_row(ftype)]}}
-        },
-    }[face]
+    }.get(face, kind)
     (err,) = [e for e in C.manifest_type_errors(cfg) if "result field" in e]
     return err
 
@@ -75,8 +75,9 @@ def test_flag_array_field_names_its_own_way(face, ftype, tmp_path):
     assert WAY[other] not in err
 
 
-def test_a_kind_with_neither_way_gets_no_hint():
-    err = _manifest_error("capsule", "float[]")
+@pytest.mark.parametrize("kind", ["capsule", "handle", "composer"])
+def test_a_kind_with_neither_way_gets_no_hint(kind):
+    err = _manifest_error(kind, "float[]")
     assert not [w for w in WAY.values() if w in err]
 
 
@@ -93,7 +94,11 @@ def test_a_typo_gets_no_hint(face, tmp_path):
 def test_every_flag_and_key_named_is_one_the_command_has():
     """The advice cannot name what the command or manifest table refuses."""
     src = Path(C.__file__).parent
-    keys = {"method": _keys.METHOD_KEYS, "function": _keys.FUNCTION_KEYS}
+    keys = {
+        "method": _keys.METHOD_KEYS,
+        # `out` is a key of the param, not of the function.
+        "function": _keys.FUNCTION_KEYS | _keys.FUNCTION_PARAM_KEYS,
+    }
     for face in WAY:
         hint = T.result_field_array_hint("float[]", face)
         parser = (src / f"_cli_{face}.py").read_text(encoding="utf-8")
@@ -101,5 +106,8 @@ def test_every_flag_and_key_named_is_one_the_command_has():
         assert flags
         for flag in flags:
             assert f'"{flag}"' in parser, (face, flag)
-        for key in re.findall(r"\b[a-z]+_[a-z]+\b", hint):
+        # A key is spelled `key = true`, or is a snake_case word.
+        named = re.findall(r"\b([a-z_]+) = true|\b([a-z]+_[a-z]+)\b", hint)
+        assert named
+        for key in (a or b for a, b in named):
             assert key in keys[face], (face, key)
