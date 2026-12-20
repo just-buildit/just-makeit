@@ -34,8 +34,9 @@ The rules, and this module holds what they are asked through:
   Python audit hook sees each open-for-write, delete, rename and mkdir, and
   raises :class:`OutsideProject` instead of letting that operation happen. A
   program jm starts is another process the hook cannot see, so what it will
-  write is asked first: a formatter's files (:func:`refuse_outside`), a
-  build's or a test run's (:func:`refuse_toolchain`). Reads are not asked.
+  write is asked first: a formatter's files (:func:`refuse_outside`), and
+  the places a build, test run or benchmark is known to write
+  (:func:`ready_toolchain`). Reads are not asked, theirs included.
 - **A directory that cannot be read is not an empty one, and not always a
   reason to stop** (:func:`verdict`, decided once; a caller says only why it
   reads, :func:`writes`, :func:`absent`, :func:`whole`, :func:`needs`,
@@ -122,7 +123,7 @@ class OutsideProject(BaseException):
         super().__init__(
             f"{path} {what}, outside the project; jm does not write or"
             " delete outside the project because a link points there. Move"
-            " the file into the project, or make the change by hand."
+            " it into the project, or make the change by hand."
         )
 
 
@@ -1007,7 +1008,7 @@ def confined(root: "Optional[Path]") -> "Iterator[None]":
     theirs False
     """
     global _root, _hooked, _made
-    # `keep_venv_read_only` sets it for this command only.
+    # `ready_toolchain` sets it for this command only.
     bytecode = os.environ.get("PYTHONDONTWRITEBYTECODE")
     if not _hooked:
         sys.addaudithook(_audit)
@@ -1108,14 +1109,6 @@ def refuse_venv(venv: Path, why: str) -> None:
         raise VenvOutside(Path(_absolute(venv)), *found, why)
 
 
-def keep_venv_read_only(root: Path) -> None:
-    """When *root*'s ``.venv`` is behind a link out of the project, have
-    every interpreter this process starts write no bytecode: a build or a
-    test run only reads that venv, and the cache of an import is a write."""
-    if outside(root / ".venv") is not None:
-        os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
-
-
 def created(path: Path) -> bool:
     """Whether the running command was seen to create the file *path* names.
 
@@ -1140,36 +1133,32 @@ def refuse_outside(paths: "list[Path]") -> None:
             raise OutsideProject(Path(_absolute(path)), *found)
 
 
-#: The trees of a project that hold what its author wrote, or jm for them: a
-#: link in one that leads out of the project stops a build.
-_OWNED_TREES = ("src", "native", "tests", "objects", "modules")
+def _caches_outside(root: Path) -> bool:
+    """Whether an import a run of *root* makes may be cached outside it: its
+    ``.venv``, or a directory of its Python, is behind a link that leaves.
+    One that cannot be looked into is taken to hold such a link."""
+    why = needs("the packages a run may cache the bytecode of")
+    try:
+        return outside(root / ".venv") is not None or any(
+            outside(base) is not None
+            for top in ("src", "tests")
+            for base, _, _ in walk(root / top, why=why)
+        )
+    except Unlistable:
+        return True
 
 
-def _links_below(top: Path) -> "list[Path]":
-    """Every link under *top*, without going into one that leaves the
-    project."""
-    found: "list[Path]" = []
-    why = needs("the links a build, test run or benchmark would write through")
-    for base, dirnames, others in walk(top, why=why):
-        found += [
-            base / n for n in {*dirnames, *others} if is_symlink(base / n, why)
-        ]
-        dirnames[:] = [d for d in dirnames if outside(base / d) is None]
-    return sorted(found)
-
-
-def refuse_toolchain(
-    root: Path, also: "tuple" = (), uses: "tuple" = ()
+def ready_toolchain(
+    root: Path, writes: "tuple" = (), uses: "tuple" = ()
 ) -> None:
-    """Refuse before a build, test run or benchmark of *root* is started if
-    something it works on leaves the project through a link it should not.
+    """Ready *root* for a build, test run or benchmark, which is started
+    next and which the write hook does not see.
 
-    Asked about the root ``compile_commands.json``, about every link in the
-    trees that hold authored content and the manifest, and about *also*, a
-    place the user named for output. Nothing inside a :data:`DISPOSABLE`
-    directory is scanned: what the toolchain keeps there is its own (a venv
-    under ``build/`` links ``bin/python`` to the system's). jm's own writes
-    there are still asked, by the write hook.
+    *writes* is every place the run is known to write besides the
+    :data:`DISPOSABLE` directories: one a link takes out of the project is
+    refused. Whatever the run only reads may lead anywhere. The bytecode of
+    a package that is outside is read and not written: the interpreters this
+    process starts are told to write none.
 
     *uses* names the output directories this run cannot do without. Only
     those are asked whether they can be entered: a closed ``dist/`` does not
@@ -1177,10 +1166,16 @@ def refuse_toolchain(
 
     >>> import tempfile
     >>> base = Path(tempfile.mkdtemp())
-    >>> (base / "fast").mkdir(); (base / "p").mkdir()
-    >>> (base / "p" / "build").symlink_to("../fast")
+    >>> (base / "theirs").mkdir(); (base / "p").mkdir()
+    >>> (base / "p" / "build").symlink_to("../theirs")
+    >>> (base / "p" / "lib").symlink_to("../theirs")
     >>> with confined(base / "p"):
-    ...     refuse_toolchain(base / "p")
+    ...     ready_toolchain(base / "p", writes=(base / "p" / "build",))
+    ...     try:
+    ...         ready_toolchain(base / "p", writes=(base / "p" / "lib",))
+    ...     except OutsideProject as exc:
+    ...         exc.link.name
+    'lib'
     """
     # A tool jm starts writes in them and cannot do it where this process
     # cannot even enter: one clear line now, not the tool's own failure.
@@ -1190,10 +1185,9 @@ def refuse_toolchain(
             needs("the directory the toolchain writes in"),
             listed=False,
         )
-    paths = [root / "compile_commands.json", root / "just-makeit.toml"]
-    for name in _OWNED_TREES:
-        paths += [root / name, *_links_below(root / name)]
-    refuse_outside(paths + [Path(p) for p in also])
+    refuse_outside([Path(p) for p in writes])
+    if _caches_outside(root):
+        os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 
 
 def linked_on(path: Path) -> "Optional[Path]":

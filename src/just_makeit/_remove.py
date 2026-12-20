@@ -1008,6 +1008,17 @@ def _refuse_what_stays_needing(
                     else ""
                 )
                 keyed.append(f"{where}: {key} = '{value}'{more}")
+    planned = [INCS.norm(p) for p in plan]
+
+    def kept(f: Path) -> bool:
+        """Reached through a link and part of what is removed: remove keeps
+        it and names it (gh-2947). A linked file of anything else stays, and
+        still needs what it includes."""
+        at = INCS.norm(f)
+        return LK.linked_on(f) is not None and any(
+            at == p or at.startswith(p + os.sep) for p in planned
+        )
+
     files = [
         f
         for f in _upgrade._project_files(
@@ -1015,9 +1026,7 @@ def _refuse_what_stays_needing(
             lambda p: p.suffix in INCS.C_SUFFIXES,
             why=LK.whole("the files that may still name what is removed"),
         )
-        # A file reached through a link is one remove keeps and names
-        # (gh-2947), not one that stays by oversight.
-        if INCS.norm(f) not in gone and LK.linked_on(f) is None
+        if INCS.norm(f) not in gone and not kept(f)
     ]
     found, unresolved = INCS.scan(root, after, files)
     pkg = C.project_name(after)

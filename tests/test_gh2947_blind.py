@@ -438,10 +438,10 @@ def test_every_command_is_met():
 def test_a_command_that_starts_programs_meets_one_too(
     project, monkeypatch, verb, place, how
 ):
-    """A build, a test run or a benchmark needs its output directories, and
-    must see every link in the trees it works on: it stops before it starts
-    anything. A directory it does not need does not stop it: `test` runs
-    with ``dist/`` closed."""
+    """A build, a test run or a benchmark needs its output directories: it
+    stops before it starts anything. Any other closed directory does not
+    stop it: `test` runs with ``dist/`` closed, and what the tools read is
+    theirs to report."""
     import subprocess
 
     started = []
@@ -465,9 +465,12 @@ def test_a_command_that_starts_programs_meets_one_too(
     errors = [x for x in r.stderr.splitlines() if x.startswith("error:")]
     toolchain = verb in ("build", "test", "bench")
     uses = {"build": ("build", "dist")}.get(verb, ("build",))
-    needed = place.startswith("native") or (
-        place in uses and how not in _ENTERED
-    )
+    needed = place in uses and how not in _ENTERED
+    # jm's own reading, not the tools': every command looks for an unwired
+    # `*_extra.c` when it loads the manifest, and `bench` reads each build
+    # file for the benchmarks it declares.
+    needed |= place == "native" and how not in _ENTERED
+    needed |= verb == "bench" and place.startswith("native")
     if toolchain and needed:
         assert started == [] and r.returncode == 1, out
         assert len(errors) == 1 and f"/{place}" in errors[0], out
@@ -509,12 +512,12 @@ def test_build_tools_are_refused_for_a_directory_they_write_in(
     (tmp_path / "build").mkdir()
     make(tmp_path / "build")
     with LK.confined(tmp_path):
-        LK.refuse_toolchain(tmp_path, uses=("dist",))
+        LK.ready_toolchain(tmp_path, uses=("dist",))
         if how in _ENTERED:
-            LK.refuse_toolchain(tmp_path, uses=("build",))
+            LK.ready_toolchain(tmp_path, uses=("build",))
         else:
             with pytest.raises(LK.Unlistable) as refused:
-                LK.refuse_toolchain(tmp_path, uses=("build",))
+                LK.ready_toolchain(tmp_path, uses=("build",))
             assert refused.value.directory == tmp_path / "build"
     make.lift()
 
