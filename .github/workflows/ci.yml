@@ -227,7 +227,7 @@ jobs:
           # ubuntu-latest 26-40 min on an EPYC 9V45/9V74, 41-51 on a 7763;
           # macOS 45-55 on a 3-core runner, 21 on a 5-core one; arm
           # (Neoverse-N2) 23-31. The CPU a runner draws is the variance, so
-          # the slow two are split by test file (tests/_shard.py), and
+          # the suite is split by test file (tests/_shard.py), and
           # every budget holds the slowest measured leg under 60% of it,
           # so the margin step's 75% trips on growth, not on a slow draw:
           # one runner label draws a host 1.3x slower across every file
@@ -347,7 +347,7 @@ jobs:
     # cancels it. History: 30 cancelled macOS at the edge (gh-2125); 40 and
     # 55 followed the macOS legs' growth (gh-2567); 90 was gh-2949's stopgap,
     # after train #2946 lost two legs to the clock with every test passing.
-    # gh-2949 then cut the suite's cost and split the slow OSes in 2.
+    # gh-2949 then cut the suite's cost and split it in shards (MATRIX).
     timeout-minutes: ${{ matrix.timeout }}
     # gh-1796: a Linux leg runs in the pinned CI toolchain image, so its
     # compilers, cmake and every apt package are the snapshot the pin names,

@@ -392,7 +392,7 @@ GOLDEN_EXAMPLES   = stale_project
 TEST_GOLDENS_CMD  = $(PYTEST_EXAMPLES) tests/test_examples.py -v \
                     -k "$(GOLDEN_EXAMPLES)"
 # gh-2949: TEST_SHARD=K/N runs shard K of N of the suite (tests/_shard.py,
-# whole files by a digest of the path), one CI leg per K on the slow OSes;
+# whole files by a digest of the path), one CI leg per K (ci.yml's MATRIX);
 # the goldens ride in shard 1 alone. Empty, the whole suite and the goldens.
 TEST_SHARD       ?=
 TEST_CMD          = $(TEST_PYTHON_CMD) \
