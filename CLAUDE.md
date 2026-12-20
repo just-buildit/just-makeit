@@ -493,8 +493,9 @@ repo's `Makefile` is configuration only — feature flags, command variables,
 just-buildit/.github README under "Makefile standard".
 
 - **Never edit `standard.mk` in place.** It is vendored verbatim; the
-    `standard-check` drift gate fails `make lint` on any difference from
-    canonical. Per-repo variation is a variable in `Makefile`; a shared change
+    `standard-check` drift gate fails `make lint` on any edit, and passes with
+    a note while the whole vendored set is what canonical held at an earlier
+    commit: that is behind, not drifted. Per-repo variation is a variable in `Makefile`; a shared change
     goes to canonical and comes back through the vendored copy.
 
 - `HAS_PYTHON/DOCS/BENCH/RELEASE/EXAMPLES` are on here. `HAS_C` is off — jm
