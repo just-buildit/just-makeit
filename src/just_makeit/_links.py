@@ -39,12 +39,12 @@ The rules, and this module holds what they are asked through:
 - **A directory that cannot be read is not an empty one, and not always a
   reason to stop** (:func:`verdict`, decided once; a caller says only why it
   reads, :func:`writes`, :func:`absent`, :func:`whole`, :func:`needs`,
-  :func:`check`, :func:`record`). It is refused when what is inside could
+  :func:`compare`, :func:`check`, :func:`record`). It is refused when what is inside could
   change something jm is about to do or promise, skipped silently when it is
   a top-level :data:`DISPOSABLE` directory, and otherwise warned about once
   and left out (:func:`unreadable`, :func:`report_unchecked`). Listings
-  (:func:`files`, :func:`walk`, :func:`rglob`, :func:`copytree`,
-  :func:`move`) and probes (:func:`is_file`, :func:`exists`, :func:`stat`...)
+  (:func:`files`, :func:`walk`, :func:`rglob`, :func:`glob`,
+  :func:`copytree`, :func:`move`) and probes (:func:`is_file`, :func:`exists`, :func:`stat`...)
   answer it the same way; a directory the undo record left out is one jm
   then changes nothing in (:class:`UnrecordedWrite`).
 
@@ -87,6 +87,14 @@ JM_DIRS = frozenset(
         "src",
     }
 )
+
+
+#: Those of :data:`JM_DIRS` that jm generates FROM: the author's C, headers,
+#: Python and manifest fragments. Every command that changes a project may
+#: read one, so a check that cannot see into it cannot be passed. The rest
+#: (``docs``, ``cmake``, ``.github``...) matter only to a command that
+#: compares or writes them.
+SOURCE_DIRS = frozenset({"modules", "native", "objects", "src"})
 
 
 #: The output directories a user may put elsewhere by linking them: jm and
@@ -174,8 +182,9 @@ REFUSALS = (OutsideProject, Unlistable)
 #: much an unreadable one matters (:func:`verdict`).
 WRITES = "writes"  # jm writes, creates, moves or deletes there
 ABSENT = "absent"  # jm must show something is NOT there before it writes
-WHOLE = "whole"  # a rewrite of every file of the project
+WHOLE = "whole"  # every file of the project, rewritten or asked about
 NEEDS = "needs"  # the command's work is reading it (a build, a bench)
+COMPARE = "compare"  # what jm owns, compared with what it renders
 CHECK = "check"  # a check or report on what is there
 RECORD = "record"  # the undo record of what a command may change
 ROLLBACK = "rollback"  # putting the record back, after a command failed
@@ -185,7 +194,8 @@ class Why(NamedTuple):
     """Why a caller reads a directory: the *kind* (the rules ask only
     that) and a *reason*, the words a warning uses to say what was not
     checked. Made through :func:`writes`, :func:`absent`, :func:`whole`,
-    :func:`needs`, :func:`check`, :func:`record` and :func:`rollback`, so a
+    :func:`needs`, :func:`compare`, :func:`check`, :func:`record` and
+    :func:`rollback`, so a
     call reads ``LK.rglob(src, "*.c", why=LK.check("every C file's name"))``
     and the source gate can read the kind and the reason from it.
     """
@@ -206,8 +216,10 @@ def absent(reason: str) -> Why:
 
 
 def whole(reason: str) -> Why:
-    """Part of a rewrite of the whole project: missing one file would leave
-    the project half changed."""
+    """Part of a rewrite of the whole project, or of a question about all
+    of it that a command must answer before it changes anything (what still
+    names a file `jm remove` deletes): missing one file would leave the
+    project half changed, or broken."""
     return Why(WHOLE, reason)
 
 
@@ -216,16 +228,24 @@ def needs(reason: str) -> Why:
     return Why(NEEDS, reason)
 
 
+def compare(reason: str) -> Why:
+    """What jm owns, compared with what it renders: left out, a file would
+    be reported missing. Any directory jm writes in is used, so is refused;
+    another is named and left out."""
+    return Why(COMPARE, reason)
+
+
 def check(reason: str) -> Why:
     """A check or a report: what is not looked at is named, and the command
-    goes on, unless the directory is one jm writes in or the manifest
-    names."""
+    goes on, unless the directory is one jm generates from
+    (:data:`SOURCE_DIRS`) or the manifest names."""
     return Why(CHECK, reason)
 
 
 def record(reason: str) -> Why:
     """The undo record: a directory it cannot read is left out of it, and
-    jm then changes nothing in it (:class:`UnrecordedWrite`)."""
+    jm then changes nothing in it (:class:`UnrecordedWrite`). Recording is
+    not using: only a source directory that cannot be entered is refused."""
     return Why(RECORD, reason)
 
 
@@ -361,9 +381,15 @@ def verdict(path: "str | os.PathLike", why: Why) -> str:
        do or promise: jm writes, creates, moves or deletes there, inside or
        above it (:func:`writes`); it must show something is absent
        (:func:`absent`); the command's work is reading it (:func:`needs`);
-       it is part of a whole-project rewrite (:func:`whole`); it is a
-       directory jm writes in (:data:`JM_DIRS`) or the manifest names; or it
-       is not the project's at all (jm's own scratch tree).
+       it is part of something asked or done to the whole project
+       (:func:`whole`); the command uses it, and it is a directory jm
+       generates from (:data:`SOURCE_DIRS`) or the manifest names, or, for a
+       comparison (:func:`compare`), any jm writes in (:data:`JM_DIRS`); or
+       it is not the project's at all (jm's own scratch tree).
+       The undo record alone does not use a directory. It leaves one out
+       that can be entered, where every file is still found by its name;
+       below one that cannot, a file that is there looks like one that is
+       not, and a command would generate without it.
     2. **Skip**, silently, a top-level :data:`DISPOSABLE` directory and
        everything in it, when only a check or the record would look: what is
        there is regenerated, never authored. A caller that needs it is
@@ -378,10 +404,14 @@ def verdict(path: "str | os.PathLike", why: Why) -> str:
     ...     verdict(d / "build" / "x", check("a name check"))
     ...     verdict(d / "build", needs("a build"))
     ...     verdict(d / "native" / "src", check("a name check"))
+    ...     verdict(d / "docs", check("a name check"))
+    ...     verdict(d / "docs", compare("a comparison"))
     ...     verdict(d / "data", check("a name check"))
     ...     verdict(d / "data", writes("a move"))
     'skip'
     'refuse'
+    'refuse'
+    'warn'
     'refuse'
     'warn'
     'refuse'
@@ -396,9 +426,13 @@ def verdict(path: "str | os.PathLike", why: Why) -> str:
         return REFUSE if why.kind in (WRITES, ABSENT, NEEDS) else SKIP
     if why.kind in (WRITES, ABSENT, NEEDS, WHOLE) or not top:
         return REFUSE
-    if top in JM_DIRS or _is_named(rel):
+    if why.kind == COMPARE and top in JM_DIRS:
         return REFUSE
-    return WARN
+    if not (top in SOURCE_DIRS or _is_named(rel)):
+        return WARN
+    if why.kind == RECORD and os.access(path, os.X_OK):
+        return WARN
+    return REFUSE
 
 
 def _shown(path: "str | os.PathLike") -> str:
@@ -418,6 +452,8 @@ def unreadable(path: "str | os.PathLike", error: OSError, why: Why) -> None:
     """
     how = verdict(path, why)
     if how == REFUSE:
+        # Named by the refusal, so not warned about as well.
+        _unchecked.pop(_shown(path), None)
         raise Unlistable(path, error) from error
     if why.kind == RECORD:
         _unrecorded.add(os.path.realpath(path))
@@ -553,10 +589,14 @@ def explain(error: OSError) -> "Optional[str]":
     This is the net under :func:`unreadable`, not a second decision: a path
     the command itself names (a file it reads, one it writes, one under a
     directory it cannot enter) is refused, because a wrong answer there is
-    work lost or a project left inconsistent.
+    work lost or a project left inconsistent. A directory above it that the
+    command had gone on without is named by this, so not warned about too.
     """
     if error.errno not in UNREADABLE_ERRNOS or not error.filename:
         return None
+    at = _absolute(os.fsdecode(error.filename))
+    for path in [p for p, where in _where.items() if _within(at, where)]:
+        _unchecked.pop(path, None)
     return (
         f"{error.filename} cannot be reached ({error.strerror}); jm needs it"
         " and will not go on without it. Make it readable (and the"
@@ -749,6 +789,7 @@ def _refuse_unrecorded(path: str, takes: bool) -> None:
     real = os.path.realpath(path)
     for held in sorted(_unrecorded):
         if _within(real, held) or (takes and _within(held, real)):
+            _unchecked.pop(_shown(held), None)
             raise UnrecordedWrite(Path(path), Path(held))
 
 
@@ -1387,6 +1428,60 @@ def files(top: Path, pattern: str, *, why: Why) -> "list[Path]":
     >>> [p.name for p in files(d, "*.c", why=why)]
     ['x.c']
     """
+    return sorted(
+        p
+        for p in (
+            top / name
+            for name in _names_in(top, why)
+            if fnmatch.fnmatch(name, pattern)
+        )
+        if is_file(p, why) and _readable(p, why)
+    )
+
+
+def glob(top: Path, pattern: str, *, why: Why) -> "list[Path]":
+    """`Path.glob` of *pattern* below *top*, sorted, that does not hide a
+    directory it could not read: each one the pattern goes through is
+    answered by :func:`unreadable`.
+
+    Every match is returned, a dangling link and a directory too: what a
+    manifest's ``include`` names is the manifest's to judge.
+
+    >>> import tempfile
+    >>> d = Path(tempfile.mkdtemp())
+    >>> (d / "a" / "b").mkdir(parents=True)
+    >>> _ = (d / "a" / "b" / "x.toml").write_bytes(b"")
+    >>> why = needs("a doctest")
+    >>> [p.name for p in glob(d, "a/*/*.toml", why=why)]
+    ['x.toml']
+    >>> [p.name for p in glob(d, "**/*.toml", why=why)]
+    ['x.toml']
+    >>> glob(d, "gone/*.toml", why=why)
+    []
+    """
+    found = [top]
+    for part in Path(pattern).parts:
+        if part == "**":
+            found = [b for p in found for b, _dirs, _names in walk(p, why=why)]
+        elif any(c in part for c in "*?["):
+            found = [
+                p / name
+                for p in found
+                for name in _names_in(p, why)
+                if fnmatch.fnmatchcase(name, part)
+            ]
+        else:
+            found = [
+                p / part
+                for p in found
+                if is_symlink(p / part, why) or exists(p / part, why)
+            ]
+    return sorted(set(found))
+
+
+def _names_in(top: Path, why: Why) -> "list[str]":
+    """The names in *top*; none where it is missing, is no directory, or is
+    left out by :func:`unreadable`."""
     try:
         names = os.listdir(top)
     except (FileNotFoundError, NotADirectoryError):
@@ -1394,15 +1489,7 @@ def files(top: Path, pattern: str, *, why: Why) -> "list[Path]":
     except OSError as error:
         unreadable(top, error, why)
         return []
-    if not enterable(top, why):
-        return []
-    return sorted(
-        p
-        for p in (
-            top / name for name in names if fnmatch.fnmatch(name, pattern)
-        )
-        if is_file(p, why) and _readable(p, why)
-    )
+    return names if enterable(top, why) else []
 
 
 def copytree(src: Path, dst: Path, *, why: Why, ignore=None, **kwargs) -> Path:

@@ -7,22 +7,19 @@ classifies MUTATING or READ_ONLY -- over the gh-2057 case table, as
 cannot read, the way `_unlistable` makes one (the real modes 000, 100, 200,
 300, 400, with 500 as the readable control, and the listing error, the
 ``stat`` error and both injected: as root the modes are injected, never
-skipped), at each kind of place:
+skipped), or one file in it whose ``stat`` fails, at each kind of place
+(`_PLACES`), a directory or a link to one.
 
-``data``, ``.cache``, ``notebooks/private``, ``third_party/vendored``
-    top-level, hidden and nested directories the project owns nothing in:
-    a command GOES ON, says once what it did not look at, and does what it
-    does without the directory (exit code, output, every byte of the
-    project). `upgrade` is a rewrite of the whole project and stops.
-``build``, ``dist``
-    disposable: the same, with nothing said.
-``native/mine``, a component's own directory
-    a directory jm writes in: a command that lists it stops, with one
-    ``error:`` line naming it and every byte of the project as it was; one
-    that never does is as it was without the directory.
+What is asked is derived, from what the command does where it can read
+everything (`_must`): a command that changes something in the directory, or
+asks about the whole project, STOPS; one that cannot be touched by what is
+in it GOES ON, says once what it did not look at, and gives the exit code,
+the output and every byte it gives without the directory. Whatever stops
+does so on one ``error:`` line naming the directory, with every byte of the
+project as it was. Never a traceback.
 
-Never a traceback. With ``JM_VERB_GATE_FULL=1`` (`test_gh2057`'s switch)
-every command meets every place with every way, its cases taking turns.
+With ``JM_VERB_GATE_FULL=1`` (`test_gh2057`'s switch) every command meets
+every place with every way, its cases taking turns.
 """
 
 from __future__ import annotations
@@ -36,6 +33,7 @@ import pytest
 
 import _unlistable
 from _jmrun import run_cli
+from just_makeit import _cli
 from just_makeit import _config as C
 from just_makeit import _links as LK
 from test_gh2947_symlinks import (
@@ -52,36 +50,74 @@ pytestmark = pytest.mark.skipif(
     reason="mode bits and symlinks: not asked on Windows",
 )
 
-#: ``place -> rule`` for a command that lists it.
+#: ``place -> what it is``. ``theirs``: the project owns nothing in it.
+#: ``disposable``: regenerated. ``scaffold``: jm writes there, and generates
+#: nothing from it. ``source``: jm generates from it, or the manifest names
+#: it. ``@component`` is a component's own directory.
 _PLACES = {
-    "data": "warn",
-    ".cache": "warn",
-    "notebooks/private": "warn",
-    "third_party/vendored": "warn",
-    "build": "skip",
-    "dist": "skip",
-    "native/mine": "refuse",
+    "data": "theirs",
+    ".cache": "theirs",
+    "notebooks/private": "theirs",
+    "third_party/vendored": "theirs",
+    **{d: "disposable" for d in LK.DISPOSABLE},
+    **{d: "scaffold" for d in sorted(LK.JM_DIRS - LK.SOURCE_DIRS)},
+    **{d: "source" for d in sorted(LK.SOURCE_DIRS)},
+    "native/mine": "source",
+    "vendor/inc": "source",
+    "@component": "source",
 }
 
-#: The commands that rewrite or rely on the whole project, so stop at any
-#: directory they cannot read (rule 1: a half-done rewrite). Said here, not
-#: derived: a command added to it needs the reason.
-_WHOLE = {"upgrade": "respells the C of every file of the project"}
+#: The commands that rewrite, or ask about, the whole project, so stop at
+#: any directory they would have read (rule 1). Said here, not derived: a
+#: command added to it needs the reason.
+_WHOLE = {
+    "upgrade": "respells the C of every file of the project",
+    "remove": "must find what still names a file it deletes",
+}
 
-#: The default sweep: each command meets each of these once. The rest, with
-#: every case, is the full sweep.
+#: The default sweep: each command meets each of these once. The rest is the
+#: full sweep. ``+link``: the place is a link to a directory held elsewhere.
 _DEFAULT = [
     *[f"data@{how}" for how in _unlistable.MODES],
-    "build@000",
-    "build@stat",
-    "dist@list",
+    "data@file",
+    "data+link@000",
     ".cache@000",
     "notebooks/private@300",
     "third_party/vendored@io",
+    "build@000",
+    "build@stat",
+    "build+link@000",
+    "dist@list",
+    ".pytest_cache@300",
+    ".benchmarks@100",
+    "docs@300",
+    "docs@000",
+    "cmake@300",
+    ".github@list",
+    ".devcontainer@100",
+    "benchmarks@400",
+    "native@300",
+    "src@000",
+    "objects@300",
+    "modules@300",
     "native/mine@000",
-    "native/mine@list",
+    "native/mine@300",
+    "native/mine@file",
+    "native/mine+link@300",
+    "vendor/inc@300",
+    "vendor/inc@000",
+    "@component@300",
+    "@component@io",
 ]
-_EVERY = [f"{place}@{how}" for place in _PLACES for how in _unlistable.MODES]
+_EVERY = [
+    *_DEFAULT,
+    *(
+        kind
+        for place in _PLACES
+        for how in _unlistable.MODES
+        if (kind := f"{place}@{how}") not in _DEFAULT
+    ),
+]
 _KINDS = tuple(_EVERY if FULL else _DEFAULT)
 
 # Cases take turns even under FULL: what FULL adds is every place with
@@ -95,7 +131,9 @@ def test_every_command_meets_every_place_and_way():
     verbs = {*_MUTATING, *_READ_ONLY}
     assert swept == {(v, k) for v in verbs for k in _KINDS}
     assert set(_WHOLE) <= verbs
-    assert {k.partition("@")[2] for k in _KINDS} == set(_unlistable.MODES)
+    met = [k.rpartition("@") for k in _KINDS]
+    assert {how for _p, _, how in met} == {*_unlistable.MODES, "file"}
+    assert {p.partition("+")[0] for p, _, _h in met} == set(_PLACES)
 
 
 @pytest.fixture
@@ -143,6 +181,15 @@ def _inside(root: Path, place: str) -> "dict[str, bytes]":
     }
 
 
+def _stamps(root: Path, place: str) -> "dict[str, tuple]":
+    """`_inside`, with when each file was last written: `apply` writes what
+    it owns again with the same bytes, and that is writing there."""
+    return {
+        k: (v, (root / k).lstat().st_mtime_ns if v != b"<dir>" else 0)
+        for k, v in _inside(root, place).items()
+    }
+
+
 def _said(text: str, root: Path) -> str:
     """*text* with the project's path (and any scratch path) made one name,
     so two copies of a project read alike."""
@@ -156,24 +203,94 @@ def _warnings(r) -> "list[str]":
     return [x for x in r.stderr.splitlines() if "cannot be read" in x]
 
 
+def _named_dir(root: Path, place: str) -> str:
+    """*place*, or the directory ``@component`` stands for in *root*: the
+    first component's, or where the first one would go."""
+    if place != "@component":
+        return place
+    cores = sorted((root / "native/src").glob("*/*_core.c"))
+    if not cores:
+        return "native/src"
+    return cores[0].parent.relative_to(root).as_posix()
+
+
+def _name_vendor(root: Path) -> None:
+    """Have the manifest name ``vendor/inc``."""
+    path = root / C.FILENAME
+    text = path.read_text(encoding="utf-8")
+    line = 'extra_include_dirs = ["vendor/inc"]\n'
+    path.write_text(
+        text.replace("[project]\n", "[project]\n" + line, 1), encoding="utf-8"
+    )
+
+
+#: The words of a refusal: a listing's, a probe's, the write hook's.
+_REFUSAL = ("cannot be listed", "cannot be reached", "which jm could not read")
+
+#: Ways that leave a file findable by its name.
+_ENTERED = {
+    h for h, (_m, _l, enters, _e) in _unlistable.HOWS.items() if not enters
+}
+
+
+def _must(verb: str, what: str, how: str, wrote: bool) -> "str | None":
+    """Whether *verb* must ``stop`` at, or ``go`` on past, a directory that
+    is *what*, unreadable *how*; *wrote*: run where it can read everything,
+    it changes something there. None where either may be right, because only
+    the command knows whether it reads the directory."""
+    if what == "disposable":
+        return "go"
+    if wrote:
+        return "stop"
+    if verb in _WHOLE:
+        return None
+    if what == "theirs":
+        return "go"
+    if verb == "status":
+        return "stop"  # it compares everything jm owns
+    if what == "source":
+        # One it may generate from and cannot even enter.
+        stops = verb in _MUTATING and how not in _ENTERED
+        return "stop" if stops else None
+    return "go" if how in _ENTERED else None
+
+
 @pytest.mark.parametrize("verb, cname, sname, kind", _SWEEP)
 def test_a_command_meets_a_directory_it_cannot_read(
-    project, monkeypatch, verb, cname, sname, kind
+    project, tmp_path, monkeypatch, verb, cname, sname, kind
 ):
-    place, _, how = kind.partition("@")
-    rule = _PLACES[place]
-    make = next(_unlistable.blind_fixture(how, monkeypatch))
+    spot, _, how = kind.rpartition("@")
+    spot, _, linked = spot.partition("+")
     plain = project(sname, "plain")
     root = project(sname, "blind")
+    place, what = _named_dir(root, spot), _PLACES[spot]
+    make = next(
+        _unlistable.blind_fixture("500" if how == "file" else how, monkeypatch)
+    )
+    if spot == "vendor/inc":
+        _name_vendor(plain)
+        _name_vendor(root)
     argv = _argv(verb, cname, sname, root)
     if how == "500":
         # The control is the same project with the directory readable.
         _plant(plain, place)
+    was = _stamps(plain, place)
     control = run_cli(*_argv(verb, cname, sname, plain), cwd=plain)
-    _plant(root, place)
+    wrote = _stamps(plain, place) != was
+    blinded = root / place
+    if linked:
+        blinded = tmp_path / "held"
+        blinded.mkdir()
+        blinded.joinpath("theirs.txt").write_text("theirs\n", encoding="utf-8")
+        (root / place).parent.mkdir(parents=True, exist_ok=True)
+        (root / place).symlink_to(blinded, target_is_directory=True)
+    else:
+        _plant(root, place)
     before = _tree(root)
-    inside = _inside(root, place)
-    make(root / place)
+    if how == "file":
+        make.file(blinded / "theirs.txt")
+    else:
+        make(blinded)
 
     r = run_cli(*argv, cwd=root)
 
@@ -181,24 +298,26 @@ def test_a_command_meets_a_directory_it_cannot_read(
     out = (r.stdout + r.stderr)[-3000:]
     assert "Traceback" not in r.stderr, out
     errors = [x for x in r.stderr.splitlines() if x.startswith("error:")]
-    # Stopped at this directory, whatever the command would have done
-    # (one that fails by design fails here earlier).
-    refused = (
+    stopped = (
         r.returncode == 1
-        and errors
+        and bool(errors)
         and place in errors[0]
-        and "cannot be listed" in errors[0]
+        and any(words in errors[0] for words in _REFUSAL)
     )
-    if verb in _WHOLE and how != "500" and rule != "skip":
-        # Rule 1: a rewrite of the whole project. Stops or is not asked.
-        assert refused or r.returncode == control.returncode, out
-    if how != "500" and rule == "refuse" and refused:
-        # A directory jm writes in: one line naming it, nothing changed.
-        assert len(errors) == 1 and place in errors[0], out
-        assert _tree(root) == before, out
-        return
-    if refused and verb in _WHOLE:
-        assert len(errors) == 1 and place in errors[0], out
+    must = _must(verb, what, how, wrote)
+    if how == "500":
+        # Readable, not writable: only what is written there can stop.
+        must = None if wrote else "go"
+    if control.returncode != 0:
+        must = None if must == "stop" else must  # fails, here or there
+    assert must != "stop" or stopped, out
+    assert must != "go" or not stopped, out
+    if linked:
+        assert [p.name for p in blinded.iterdir()] == ["theirs.txt"]
+    if stopped:
+        # One line naming it, nothing changed, and not warned about too.
+        assert len(errors) == 1, out
+        assert not any(f"/{place} cannot be read" in x for x in _warnings(r))
         assert _tree(root) == before, out
         return
     # Anything else goes on, and does what it does without the directory.
@@ -210,12 +329,18 @@ def test_a_command_meets_a_directory_it_cannot_read(
         return
     assert _tree(root, leave=place) == _tree(plain, leave=place), out
     said = _warnings(r)
-    if rule == "skip":
+    if what == "disposable":
         assert said == [], out
+    elif verb in _MUTATING or verb == "status":
+        assert len(said) == 1 and place in said[0], out
     else:
         assert len(said) <= 1 and all(place in x for x in said), out
     # Whatever it was told, the unreadable directory itself is as it was.
-    assert _inside(root, place) == inside, out
+    assert {
+        k: v
+        for k, v in before.items()
+        if k == place or k.startswith(place + "/")
+    } == _inside(root, place), out
 
 
 @pytest.mark.parametrize("how", _unlistable.BLINDING)
@@ -249,6 +374,83 @@ def test_status_leaves_the_directory_out_and_says_so(
     assert check.returncode == check_plain.returncode
     assert len(_warnings(check)) == 1 and "data" in _warnings(check)[0]
     assert "data" not in check.stdout
+
+
+#: Each command the sweep leaves out, because it starts other programs or
+#: makes its project elsewhere, and what it is run as.
+_OTHERS = {
+    "build": ("build",),
+    "test": ("test",),
+    "bench": ("bench",),
+    "install-deps": ("install-deps",),
+    "new": ("new", "other"),
+    "example": ("example", "fir_filter"),
+}
+
+
+def test_every_command_is_met():
+    """The sweep and `_OTHERS` are `_cli.COMMANDS`, with nothing left."""
+    assert {*_MUTATING, *_READ_ONLY, *_OTHERS} == set(_cli.COMMANDS)
+
+
+@pytest.mark.parametrize("how", ["000", "300", "io"])
+@pytest.mark.parametrize(
+    "place", ["data", "docs", "dist", "build", "native", "native/mine"]
+)
+@pytest.mark.parametrize("verb", sorted(_OTHERS))
+def test_a_command_that_starts_programs_meets_one_too(
+    project, monkeypatch, verb, place, how
+):
+    """A build, a test run or a benchmark needs its output directories, and
+    must see every link in the trees it works on: it stops before it starts
+    anything. A directory it does not need does not stop it."""
+    import subprocess
+
+    started = []
+
+    def start(cmd, *a, **k):
+        started.append(cmd)
+        raise RuntimeError("a program was started")
+
+    make = next(_unlistable.blind_fixture(how, monkeypatch))
+    root = project("module", "blind")
+    _plant(root, place)
+    before = _tree(root)
+    make(root / place)
+    monkeypatch.setattr(subprocess, "run", start)
+    monkeypatch.setattr(os, "execlp", lambda *a: start(a))
+
+    r = run_cli(*_OTHERS[verb], cwd=root)
+
+    make.lift()
+    out = r.stdout + r.stderr
+    errors = [x for x in r.stderr.splitlines() if x.startswith("error:")]
+    toolchain = verb in ("build", "test", "bench")
+    if toolchain and place not in ("data", "docs"):
+        assert started == [] and r.returncode == 1, out
+        assert len(errors) == 1 and f"/{place}" in errors[0], out
+        assert any(words in errors[0] for words in _REFUSAL), out
+        assert _tree(root) == before
+        return
+    assert errors == [], out
+    assert started or (verb == "new" and r.returncode == 0), out
+
+
+@pytest.mark.parametrize("how", ["000", "300", "io"])
+def test_new_does_not_write_into_a_directory_it_cannot_see_into(
+    tmp_path, monkeypatch, how
+):
+    make = next(_unlistable.blind_fixture(how, monkeypatch))
+    _plant(tmp_path, "p")
+    make(tmp_path / "p")
+
+    r = run_cli("new", "p", cwd=tmp_path)
+
+    make.lift()
+    errors = [x for x in r.stderr.splitlines() if x.startswith("error:")]
+    assert r.returncode == 1 and len(errors) == 1, r.stdout + r.stderr
+    assert "Traceback" not in r.stderr and str(tmp_path / "p") in errors[0]
+    assert [x.name for x in (tmp_path / "p").iterdir()] == ["theirs.txt"]
 
 
 @pytest.mark.parametrize("how", _unlistable.BLINDING)
@@ -395,5 +597,5 @@ def test_a_check_of_a_directory_never_raises_what_the_os_gave(
             try:
                 assert probe(tmp_path / place) is False
             except LK.Unlistable:
-                assert _PLACES[place] == "refuse"
+                assert _PLACES[place] == "source"
     make.lift()

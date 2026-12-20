@@ -55,6 +55,7 @@ from typing import Callable, NamedTuple
 
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 
+from . import _links as LK
 from . import _textio
 
 if sys.version_info >= (3, 11):
@@ -432,6 +433,10 @@ CI_FILES: "tuple[tuple[str, Callable[[str], object]], ...]" = (
 )
 
 
+#: Why a CI file is asked for: it is kept equal to the classifiers.
+_CI_WHY = LK.needs("the CI files whose Pythons jm keeps")
+
+
 class CiPlan(NamedTuple):
     """What `apply` would do to one CI file.
 
@@ -460,7 +465,10 @@ def ci_plan(root: Path) -> "list[CiPlan]":
 
     Reads only; :func:`sync_ci` writes what this plans.
     """
-    present = [(rel, loc) for rel, loc in CI_FILES if (root / rel).is_file()]
+    # gh-2947: a CI file that cannot be reached is not one that is not there.
+    present = [
+        (rel, loc) for rel, loc in CI_FILES if LK.is_file(root / rel, _CI_WHY)
+    ]
     if not present:
         return []
     cp = ci_versions(root)

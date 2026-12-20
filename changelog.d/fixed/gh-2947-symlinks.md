@@ -20,11 +20,13 @@
     and a failed command puts every link back. A directory that exists and
     cannot be read is no longer read as empty, and no longer ends in a
     traceback: jm stops only if what is inside could change something it is
-    about to do or promise (a directory it writes in, one the manifest names,
-    one it must show something absent from, a whole-project rewrite such as
-    `upgrade`) with one `error:` line naming it, before it writes; skips a
+    about to do or promise (a directory the command writes in or generates
+    from, one the manifest names, one it must show something absent from, the
+    whole project for `upgrade` and for the references `remove` looks for)
+    with one `error:` line naming it, and the project is as it was; skips a
     closed `build/`, `dist/`, `.pytest_cache/` or `.benchmarks/` silently;
     and for any other (`data/`, `.cache/`) warns once what it did not look at
     and does what it does without that directory, `status` leaving it out of
-    its copy and listing it under `unchecked` in `--json`. `jm object` into
-    an unlistable directory overwrote the author's files and exited 0.
+    its copy and listing it under `unchecked` in `--json`. A manifest
+    fragment directory that cannot be listed is refused too: `jm script`,
+    `jm manifest --json` and `jm dry-run` exited 0 without what it declared.

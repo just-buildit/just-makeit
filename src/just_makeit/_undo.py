@@ -140,11 +140,15 @@ class Undo:
         #: The links whose target was not there.
         self._dangling: "set[Path]" = set()
         self._dirs: "set[Path]" = set()
+        #: Every entry that was there, held or not: one the record could
+        #: not read is no less there, so is not one the command created.
+        self._seen: "set[Path]" = set()
         reading = record("the files a failed command puts back")
         for base, names in walk(root, why=reading):
             self._dirs.add(base)
             for name in names:
                 path = base / name
+                self._seen.add(path)
                 if is_symlink(path, reading):
                     self._links[path] = (
                         os.readlink(path),
@@ -198,7 +202,7 @@ class Undo:
         # configuring `build/` while the command ran. Kept unless this
         # command was seen to create it.
         awaited = {os.path.realpath(p) for p in self._dangling}
-        for path in entries - self._files.keys() - self._links.keys():
+        for path in entries - self._seen:
             if os.path.realpath(path) in awaited and not created(path):
                 continue
             # `unlink` takes a link, never what it points at.
