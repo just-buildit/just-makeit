@@ -172,7 +172,7 @@ WRITERS = {
     "_split_objects.py:run": _MANIFEST
     + "; its reorder is settle_aggregate_order",
     "_status.py:run": _SCRATCH,
-    "_undo.py:rollback": "undo: puts back the tree it recorded",
+    "_undo.py:rollback.rewrite": "undo: puts back the tree it recorded",
     "_upgrade.py:_app_rows": _UPGRADE,
     "_upgrade.py:_apply_step": _UPGRADE,
     "_upgrade.py:_prefix_headers": _UPGRADE,

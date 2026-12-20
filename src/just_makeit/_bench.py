@@ -45,6 +45,7 @@ from pathlib import Path
 from . import _config as C
 from . import _hollow
 from . import _links as LK
+from . import _modplatforms
 
 
 # ── build helpers ─────────────────────────────────────────────────────────────
@@ -917,6 +918,31 @@ def _qualify_python_names(data: dict) -> None:
 # ── history (dated snapshots) ──────────────────────────────────────────────────
 
 
+def extension_dirs(root: Path) -> "tuple[Path, ...]":
+    """The directories of *root* its generated build puts an extension
+    module in, from what the templates name them by (gh-2947).
+
+    The package for a standalone object, and `C.module_package_resolved` for
+    a module. The ``make`` backend builds no module, a platform-restricted
+    one is built on its platforms, and a ``no_generate`` one has an author's
+    CMakeLists, whose outputs jm does not know.
+    """
+    cfg = C.load(root)
+    here = {"darwin": "macos", "win32": "windows"}.get(sys.platform, "linux")
+    built = [
+        "" for obj in C.components(cfg) if C.component_module(cfg, obj) is None
+    ]
+    if C.build_system(cfg) != "make":
+        built += [
+            C.module_package_resolved(cfg, m)
+            for m in C.modules(cfg)
+            if not C.is_no_generate_module(cfg, m)
+            and here in (_modplatforms.module_platforms(cfg, m) or (here,))
+        ]
+    package = root / "src" / C.project_name(cfg)
+    return tuple(package / d for d in sorted(set(built)))
+
+
 def _history_dir(root: Path) -> Path:
     return root / "benchmarks" / "history"
 
@@ -1446,12 +1472,15 @@ def run(
         print("error: no just-makeit.toml found.", file=sys.stderr)
         sys.exit(1)
     # gh-2947: cmake, pytest and the benchmarks are processes of their own.
-    LK.refuse_toolchain(
+    LK.ready_toolchain(
         root,
-        also=() if build_dir is None else (build_dir,),
+        writes=(
+            *extension_dirs(root),
+            root / (build_dir or "build"),
+            *(() if check else (_history_dir(root),)),
+        ),
         uses=(build_dir or "build",),
     )
-    LK.keep_venv_read_only(root)
     # Resolved before anything builds, so a malformed budget is refused in
     # the first second rather than after a twenty-minute build.
     budget = C.bench_timeout(cfg, timeout)

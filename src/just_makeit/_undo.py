@@ -54,6 +54,17 @@ from pathlib import Path
 from typing import Iterator, Optional
 
 
+def _why(exc: BaseException) -> str:
+    """Why a path could not be put back, as one phrase."""
+    from ._links import REFUSALS
+
+    if isinstance(exc, REFUSALS):
+        return str(exc)
+    if isinstance(exc, OSError):
+        return exc.strerror or str(exc)
+    return f"{type(exc).__name__}: {exc}"
+
+
 class Undo:
     """The project tree at *root* as it was, and how to put it back.
 
@@ -143,6 +154,8 @@ class Undo:
         #: Every entry that was there, held or not: one the record could
         #: not read is no less there, so is not one the command created.
         self._seen: "set[Path]" = set()
+        #: What :meth:`rollback` could not put back, and why.
+        self.left: "dict[Path, str]" = {}
         reading = record("the files a failed command puts back")
         for base, names in walk(root, why=reading):
             self._dirs.add(base)
@@ -181,10 +194,11 @@ class Undo:
         created through a dangling one is deleted; then each file changed
         or deleted is written back, through its link if it is one; and
         last a directory the command created is removed once it is empty,
-        deepest first, and one it deleted is made again.
+        deepest first, and one it deleted is made again. A path that cannot
+        be put back is added to :attr:`left`, and the rest still is.
         """
         from ._apply import walk
-        from ._links import created, rollback
+        from ._links import REFUSALS, created, rollback
 
         if self._files is None:
             return 0
@@ -197,19 +211,24 @@ class Undo:
         ):
             dirs.add(base)
             entries.update(base / name for name in names)
-        changed = 0
         # What a dangling link was waiting for may be anyone's: an IDE
         # configuring `build/` while the command ran. Kept unless this
         # command was seen to create it.
         awaited = {os.path.realpath(p) for p in self._dangling}
-        for path in entries - self._seen:
+        files, links = self._files, self._links
+
+        def delete(path: Path) -> int:
             if os.path.realpath(path) in awaited and not created(path):
-                continue
+                return 0
             # `unlink` takes a link, never what it points at.
-            if path.is_symlink() or path.is_file():
-                path.unlink()
-                changed += 1
-        for path, (target, is_dir) in self._links.items():
+            if not (path.is_symlink() or path.is_file()):
+                return 0
+            path.unlink()
+            return 1
+
+        def relink(path: Path) -> int:
+            target, is_dir = links[path]
+            changed = 0
             if not path.is_symlink() or os.readlink(path) != target:
                 if path.is_dir() and not path.is_symlink():
                     shutil.rmtree(path)
@@ -224,17 +243,39 @@ class Undo:
                 # it records.
                 path.resolve().unlink()
                 changed += 1
-        for path, data in self._files.items():
-            if path.is_file() and path.read_bytes() == data:
-                continue
+            return changed
+
+        def rewrite(path: Path) -> int:
+            if path.is_file() and path.read_bytes() == files[path]:
+                return 0
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
-            changed += 1
-        for d in sorted(dirs - self._dirs, key=lambda d: -len(d.parts)):
+            path.write_bytes(files[path])
+            return 1
+
+        def prune(d: Path) -> int:
             if d.is_dir() and not d.is_symlink() and not any(d.iterdir()):
                 d.rmdir()
-        for d in self._dirs - dirs:
+            return 0
+
+        def remake(d: Path) -> int:
             d.mkdir(parents=True, exist_ok=True)
+            return 0
+
+        changed = 0
+        for step, paths in (
+            (delete, sorted(entries - self._seen)),
+            (relink, links),
+            (rewrite, files),
+            (prune, sorted(dirs - self._dirs, key=lambda d: -len(d.parts))),
+            (remake, sorted(self._dirs - dirs)),
+        ):
+            for path in paths:
+                # One path that cannot be put back is no reason to leave
+                # the rest.
+                try:
+                    changed += step(path)
+                except (Exception, *REFUSALS) as exc:
+                    self.left.setdefault(path, _why(exc))
         self._files = None
         return changed
 
@@ -298,10 +339,10 @@ def guard(root: "Optional[Path]", *, creates: bool = False) -> Iterator[None]:
     the command had deleted, which is back. Not on stderr, whose last line
     stays the refusal for whatever reads it.
 
-    A put-back that itself fails (``OSError``: a link or permission change
-    under the tree, gh-2828) says which path it left, on one more line, and
-    does not raise: the command's own refusal or crash is the error the user
-    sees.
+    A path that cannot be put back (a link or permission change under the
+    tree, gh-2828) is named on a line of its own, the rest is still put
+    back, and nothing is raised: the command's own refusal or crash is the
+    error the user sees.
 
     The project `_links` confines a command to is what it was on entry
     when the guard leaves: :func:`creating` names a new one, and that is
@@ -337,25 +378,23 @@ def guard(root: "Optional[Path]", *, creates: bool = False) -> Iterator[None]:
             # gh-2828: this runs on the way out of a command that failed, so
             # an error raised here would replace the one the user needs. Say
             # what is left, on a line of its own, and let the command's own
-            # error leave. An `OSError` names the path it failed on; any
-            # other is a bug in the put-back, and the root it was putting
-            # back is what to look at.
+            # error leave. What stops the whole put-back, not one path of
+            # it, is the listing, or removing a created root: an `OSError`
+            # names the path it failed on, and for any other the root is
+            # what to look at.
             assert undo is not None
-            if isinstance(exc, OSError):
-                left = Path(exc.filename) if exc.filename else undo.root
-                why = exc.strerror or str(exc)
-            else:
-                left = undo.root
-                why = f"{type(exc).__name__}: {exc}"
-            print(
-                f"just-makeit: could not {'remove' if undo.creates else 'put back'}"
-                f" {left}: {why}; it is left behind."
-            )
+            at = exc.filename if isinstance(exc, OSError) else None
+            undo.left[Path(at) if at else undo.root] = _why(exc)
             restored = 0
         finally:
             # After the rollback, whose writes are asked of the new project.
             project_back(was)
             _active, _awaiting_root = outer
+        for path, why in undo.left.items() if undo is not None else ():
+            print(
+                f"just-makeit: could not {'remove' if undo.creates else 'put back'}"
+                f" {path}: {why.rstrip('.')}; it is left behind."
+            )
         if restored and undo is not None and undo.creates:
             print(
                 f"just-makeit: removed {undo.root} and the {restored}"
@@ -365,7 +404,12 @@ def guard(root: "Optional[Path]", *, creates: bool = False) -> Iterator[None]:
         elif restored:
             print(
                 f"just-makeit: put back the {restored} file(s) this command"
-                " had changed; the project is as it was before it ran."
+                " had changed; "
+                + (
+                    "what is named above is not as it was."
+                    if undo is not None and undo.left
+                    else "the project is as it was before it ran."
+                )
             )
 
 

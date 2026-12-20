@@ -14,16 +14,6 @@ def _run_sh(name: str) -> None:
         os.execlp("bash", "bash", str(path), *sys.argv[1:])
 
 
-def _refuse_outside(check) -> None:
-    """Run *check*, and end with one ``error:`` line if it refuses: these
-    entry points are not run by `_cli.main`, which would print it."""
-    try:
-        check()
-    except (LK.OutsideProject, LK.Unlistable) as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        sys.exit(1)
-
-
 def _venv_named(argv: "list[str]") -> "str | None":
     """The venv ``install-deps.sh`` would create for *argv* in the working
     directory, if it is one this directory holds: the script's order (the
@@ -55,11 +45,14 @@ def install_deps() -> None:
     # A project is what the script itself calls one; elsewhere a path the
     # user gives goes through the user's own links.
     if venv is not None and _holds("pyproject.toml", "just-makeit.toml"):
-        _refuse_outside(
-            lambda: LK.refuse_venv(
+        try:
+            LK.refuse_venv(
                 Path.cwd() / venv, "`python -m venv --clear` would empty it"
             )
-        )
+        except LK.OutsideProject as exc:
+            # Not run by `_cli.main`, which would print it.
+            print(f"error: {exc}", file=sys.stderr)
+            sys.exit(1)
     _run_sh("install-deps.sh")
 
 
@@ -86,9 +79,9 @@ def run_tests() -> None:
     """
     from . import _testrun
 
-    # gh-2947: pytest writes caches where it runs.
+    # gh-2947: an import is cached beside the package, linked or not.
     if _holds("just-makeit.toml"):
-        _refuse_outside(lambda: LK.refuse_toolchain(Path.cwd()))
+        LK.ready_toolchain(Path.cwd())
     # gh-2642: a run that collects nothing is not a pass.
     run = _testrun.pytest(
         [
