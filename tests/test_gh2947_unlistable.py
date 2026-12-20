@@ -416,10 +416,10 @@ def test_nothing_is_changed_in_a_directory_the_record_left_out(
 
 
 def test_a_file_the_record_could_not_read_does_not_stop_a_rollback(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, capsys
 ):
-    """It was there, so it is not one the command created: deleting it was
-    refused by the write hook, which left everything else not put back."""
+    """It was there, so it is not one the command created: it is neither
+    deleted nor said to be left behind."""
     make = next(_unlistable.blind_fixture("500", monkeypatch))
     (tmp_path / "data").mkdir()
     secret = tmp_path / "data" / "secret"
@@ -446,6 +446,7 @@ def test_a_file_the_record_could_not_read_does_not_stop_a_rollback(
                 raise RuntimeError
         assert (tmp_path / "kept.c").read_text(encoding="utf-8") == "kept\n"
         assert not (tmp_path / "new.c").exists(), how
+        assert "left behind" not in capsys.readouterr().out, how
         make.lift()
         assert secret.is_file()
 
@@ -588,27 +589,3 @@ def test_a_refused_command_leaves_no_temporary_file_behind(
     _refused_naming(r, root / "native")
     make.lift()
     assert list(scratch.iterdir()) == []
-
-
-# ── The entry points print it as one line ───────────────────────────────────
-
-
-def test_the_console_scripts_print_one_error_line(
-    tmp_path, monkeypatch, capsys
-):
-    from just_makeit import _scripts
-
-    make = next(_unlistable.blind_fixture("000", monkeypatch))
-    _jm(tmp_path, "new", "p")
-    root = tmp_path / "p"
-    make(root / "native")
-    monkeypatch.chdir(root)
-    monkeypatch.setattr(sys, "argv", ["jm-run-tests"])
-    with pytest.raises(SystemExit) as stopped:
-        _scripts.run_tests()
-    err = capsys.readouterr().err
-    assert stopped.value.code == 1
-    assert [x for x in err.splitlines() if x.startswith("error:")] == [
-        err.strip()
-    ] and "cannot be listed" in err
-    make.lift()

@@ -14,8 +14,10 @@
     of `build/`, `dist/`, `.pytest_cache/` or `.benchmarks/` is followed. A
     write or delete through any other link out of the project is refused with
     one `error:` line naming the file and its target, and the command's
-    changes inside are undone; `build`, `test`, `bench`, `install-deps` and
-    the format pass ask before they start a program that would write there.
+    changes inside are undone; `install-deps`, the format pass, and a `build`,
+    `test` or `bench` whose extension module, snapshot or named output
+    directory would land there, are refused before anything starts; what they
+    only read may be linked from anywhere.
     `remove` deletes nothing through a link and names each file it keeps,
     and a failed command puts every link back. A directory that exists and
     cannot be read is no longer read as empty, and no longer ends in a

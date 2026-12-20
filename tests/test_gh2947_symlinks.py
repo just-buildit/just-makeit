@@ -1377,7 +1377,7 @@ def test_where_there_is_no_project_the_users_links_are_not_asked(
     (home / "src").symlink_to(data, target_is_directory=True)
     ran = []
     monkeypatch.setattr(
-        _scripts, "_refuse_outside", lambda check: ran.append(check)
+        _links, "ready_toolchain", lambda *a, **k: ran.append(a)
     )
     from just_makeit import _testrun
 
@@ -1599,6 +1599,29 @@ def test_remove_deletes_nothing_through_a_link_that_stays_inside(eng):
     assert f"keep    {eng / 'native/src/eng/eng_core.c'}  (" in r.stdout
 
 
+@pytest.mark.parametrize("force", [(), ("--force",)], ids=["", "force"])
+@pytest.mark.parametrize("target", ["outside", "inside"])
+def test_remove_refuses_what_a_linked_file_that_stays_includes(
+    eng, target, force
+):
+    """The exemption is for a linked file of what is removed. Another
+    object's linked source stays, and includes the header about to go."""
+    _ok(eng, "object", "zed")
+    source = eng / "native/src/zed/zed_core.c"
+    text = source.read_text(encoding="utf-8")
+    source.write_text(f'#include "p/eng/eng_core.h"\n{text}', encoding="utf-8")
+    there = eng.parent / "shared" if target == "outside" else _held(eng)
+    there.mkdir(parents=True)
+    shutil.move(source, there / "zed_core.c")
+    source.symlink_to(there / "zed_core.c")
+    was = _bytes_of(eng.parent)
+
+    r = run_cli("remove", "object", "eng", *force, cwd=eng, stdin="y\n")
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert _bytes_of(eng.parent) == was
+    assert "native/src/zed/zed_core.c" in r.stderr, r.stderr
+
+
 def test_a_build_tree_outside_is_neither_read_into_the_record_nor_cleared(
     eng, monkeypatch
 ):
@@ -1755,7 +1778,11 @@ def test_no_write_is_made_through_a_resolved_path():
     """A resolved path no longer says which link it came through, so the
     write path cannot ask about it. The two that do, delete only what the
     command was seen to create, which the write path allowed."""
-    asked = {("_apply.py", "holding"), ("_undo.py", "rollback")}
+    asked = {
+        ("_apply.py", "holding"),
+        ("_undo.py", "rollback"),
+        ("_undo.py", "relink"),  # the step of `rollback` that does it
+    }
     found = set()
     src = Path(_links.__file__).parent
     for path in sorted(src.glob("*.py")):
@@ -1787,12 +1814,12 @@ _ASKS_NOTHING = "writes no file of a project"
 _LAUNCHES = {
     ("_cfmt.py", "_to_fixed_point"): ("_cfmt.py", "_run_formatter"),
     ("_pyfmt.py", "format_project"): ("_pyfmt.py", "format_project"),
-    ("_build.py", "_make"): ("_build.py", "_refuse_outputs"),
-    ("_build.py", "_cmake_configure"): ("_build.py", "_refuse_outputs"),
-    ("_build.py", "_cmake_build"): ("_build.py", "_refuse_outputs"),
-    ("_build.py", "cmd_build"): ("_build.py", "_refuse_outputs"),
-    ("_build.py", "cmd_test"): ("_build.py", "_refuse_outputs"),
-    ("_build.py", "_run_python_tests"): ("_build.py", "_refuse_outputs"),
+    ("_build.py", "_make"): ("_build.py", "cmd_build"),
+    ("_build.py", "_cmake_configure"): ("_build.py", "cmd_build"),
+    ("_build.py", "_cmake_build"): ("_build.py", "cmd_build"),
+    ("_build.py", "cmd_build"): ("_build.py", "cmd_build"),
+    ("_build.py", "cmd_test"): ("_build.py", "cmd_test"),
+    ("_build.py", "_run_python_tests"): ("_build.py", "cmd_test"),
     ("_build.py", "_has_pytest"): _ASKS_NOTHING,
     ("_build.py", "run_generated_pytest"): _SCRATCH,
     ("_bench.py", "_ensure_built"): ("_bench.py", "run"),
@@ -1869,7 +1896,7 @@ def test_every_launch_is_classified_and_the_writers_ask():
         }
         assert called & {
             "refuse_outside",
-            "refuse_toolchain",
+            "ready_toolchain",
             "refuse_venv",
         }, asker
 
@@ -1890,18 +1917,31 @@ def no_launch(monkeypatch):
     return started
 
 
-#: command -> a place it works on, linked out of the project.
+#: command -> a place it writes, linked out of the project.
 _REFUSED = [
-    (("build",), "src/p/data"),
-    (("build",), "native/src/vendored"),
-    (("test",), "tests"),
-    (("bench",), "native/inc/p/shared"),
-    (("build",), "objects/more.toml"),
-    (("build",), "modules/more.toml"),
-    (("test",), "compile_commands.json"),
+    (("build",), "src/p"),
+    (("test",), "src/p"),
+    (("bench",), "src"),
+    (("build", "wheels"), "wheels"),
+    (("bench",), "benchmarks"),
+    (("bench",), "benchmarks/history"),
     (("install-deps",), ".venv"),
     (("install-deps", "env"), "env"),
 ]
+
+
+def _link_out(eng: Path, rel: str) -> Path:
+    """Put *rel* of *eng* outside the project, what it holds with it, and a
+    link in its place."""
+    there = eng.parent / "theirs" / Path(rel).name
+    there.parent.mkdir(exist_ok=True)
+    if (eng / rel).exists():
+        shutil.move(eng / rel, there)
+    else:
+        there.mkdir()
+        (eng / rel).parent.mkdir(parents=True, exist_ok=True)
+    (eng / rel).symlink_to(there, target_is_directory=True)
+    return there
 
 
 @pytest.mark.parametrize(
@@ -1910,19 +1950,115 @@ _REFUSED = [
 def test_no_program_is_started_on_a_link_that_leaves_the_project(
     eng, no_launch, argv, rel
 ):
-    theirs = eng.parent / "theirs"
-    theirs.mkdir()
-    there = theirs / "there"
-    if rel.endswith(".toml"):
-        there.write_text("", encoding="utf-8")
-    (eng / rel).parent.mkdir(parents=True, exist_ok=True)
-    (eng / rel).symlink_to(there, target_is_directory=not rel.endswith("l"))
+    there = _link_out(eng, rel)
+    was = _bytes_of(there, pycache=True)
 
     r = run_cli(*argv, cwd=eng)
     errors = [x for x in r.stderr.splitlines() if x.startswith("error:")]
     assert r.returncode == 1 and len(errors) == 1, r.stdout + r.stderr
     assert str(eng / rel) in errors[0] and str(there) in errors[0]
     assert no_launch == []
+    assert _bytes_of(there, pycache=True) == was
+
+
+def test_the_build_puts_extensions_where_it_is_asked_about(tmp_path):
+    """`_bench.extension_dirs` against a real build: every directory under
+    ``src/`` that holds an extension afterwards, and no other."""
+    from just_makeit import _bench
+
+    _ok(tmp_path, "new", "p", "--object", "eng")
+    root = tmp_path / "p"
+    no_repair(root)
+    _ok(root, "module", "flat")
+    _ok(root, "object", "osc", "--module", "flat")
+    _ok(root, "module", "dsp.filters")
+    _ok(root, "object", "fir", "--module", "dsp.filters")
+    _ok(root, "module", "guest")
+    _ok(root, "function", "twice", "--module", "guest")
+    _ok(root, "module", "away")
+    _ok(root, "function", "thrice", "--module", "away")
+    elsewhere = "windows" if sys.platform != "win32" else "linux"
+    for module, line in (
+        ("guest", 'package = "flat"'),
+        ("away", f'platforms = ["{elsewhere}"]'),
+    ):
+        fragment = root / "modules" / f"{module}.toml"
+        text = fragment.read_text(encoding="utf-8")
+        head = f"[module.{module}]\n"
+        assert text.count(head) == 1, text
+        fragment.write_text(
+            text.replace(head, f"{head}{line}\n"), encoding="utf-8"
+        )
+    _ok(root, "apply")
+
+    _ok(root, "build")
+    held = {p.parent for p in (root / "src").rglob("*.so")}
+    held |= {p.parent for p in (root / "src").rglob("*.pyd")}
+    assert held == set(_bench.extension_dirs(root))
+    assert held == {root / "src/p" / d for d in ("", "flat", "dsp/filters")}
+
+
+@pytest.mark.parametrize("backend", ["cmake", "make"])
+def test_a_place_a_run_only_reads_may_be_linked_out(
+    tmp_path, backend, monkeypatch
+):
+    """The real toolchain over everything a run reads, each linked out of
+    the project: every command passes and writes nothing there. A linked
+    extension is replaced by the linker, not written through."""
+    _ok(tmp_path, "new", "p", "--object", "eng", "--build-system", backend)
+    root = tmp_path / "p"
+    no_repair(root)
+    _ok(root, "build")
+    (extension,) = (root / "src/p").glob("eng.*[!i]")
+    made = {
+        "native/vendor/v.h": "/* v */\n",
+        "tests/data/t.txt": "t\n",
+        "src/p/data/d.txt": "d\n",
+        "src/p/util.py": "X = 1\n",
+        "src/p/helpers/__init__.py": "Y = 1\n",
+        "src/b/__init__.py": "Z = 1\n",
+        "native/inc/b/b.h": "/* b */\n",
+        "compile_commands.json": "[]\n",
+    }
+    for rel, text in made.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+    (root / "src/p/tests/test_links.py").write_text(
+        "import unittest\n\nimport b\nimport p.helpers\nimport p.util\n\n\n"
+        "class TestLinks(unittest.TestCase):\n"
+        "    def test_links(self):\n"
+        "        self.assertEqual((b.Z, p.helpers.Y, p.util.X), (1, 1, 1))\n",
+        encoding="utf-8",
+    )
+    theirs = tmp_path / "theirs"
+    for rel in (
+        "native/vendor",
+        "native/inc/p/eng/eng_core.h",
+        "native/src/eng",
+        "native/inc/b",
+        "tests/data",
+        "src/p/data",
+        "src/p/util.py",
+        "src/p/helpers",
+        "src/p/tests",
+        "src/b",
+        "compile_commands.json",
+        extension.relative_to(root).as_posix(),
+    ):
+        (theirs / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(root / rel, theirs / rel)
+        (root / rel).symlink_to(theirs / rel)
+    with (theirs / "native/src/eng/eng_core.c").open(
+        "a", encoding="utf-8"
+    ) as fh:
+        fh.write("/* so it is linked again */\n")
+    monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+    was = _bytes_of(theirs, pycache=True)
+
+    for verb in ("build", "test", *(["bench"] if backend == "cmake" else [])):
+        _ok(root, verb)
+        assert _bytes_of(theirs, pycache=True) == was, verb
+    assert not extension.is_symlink(), "the linker replaces it"
 
 
 @pytest.mark.parametrize("name", _links.DISPOSABLE)
@@ -1932,7 +2068,7 @@ def test_a_linked_disposable_directory_is_followed(eng, name):
     (eng / name).symlink_to(theirs, target_is_directory=True)
 
     with _links.confined(eng):
-        _links.refuse_toolchain(eng)
+        _links.ready_toolchain(eng)
         # jm's own writes follow it too, and no other way out is opened.
         (eng / name / "made").write_bytes(b"jm")
     assert (theirs / "made").read_bytes() == b"jm"
@@ -1963,7 +2099,7 @@ def test_a_link_nested_in_a_disposable_directory(eng, at):
     far.symlink_to(other, target_is_directory=True)
 
     with _links.confined(eng):
-        _links.refuse_toolchain(eng)
+        _links.ready_toolchain(eng)
         (eng / "build/own/near/made").write_bytes(b"jm")
     with pytest.raises(_links.OutsideProject) as refused:
         with _links.confined(eng):
@@ -2124,14 +2260,6 @@ def test_a_build_writes_nothing_into_a_venv_outside(tmp_path, monkeypatch):
     assert "PYTHONDONTWRITEBYTECODE" not in os.environ
 
 
-def test_a_manifest_linked_outside_stops_a_build(eng, no_launch):
-    target = _outside(eng, C.FILENAME)
-
-    r = run_cli("build", cwd=eng)
-    assert r.returncode == 1 and str(target) in r.stderr, r.stderr
-    assert no_launch == []
-
-
 def test_bench_tells_the_interpreters_it_starts_to_cache_nothing(
     eng, monkeypatch
 ):
@@ -2151,33 +2279,30 @@ def test_bench_tells_the_interpreters_it_starts_to_cache_nothing(
     assert seen == ["1"]
 
 
-def test_a_named_output_directory_is_asked_too(eng, no_launch):
-    """``jm build out``: the wheel goes where the user said."""
-    theirs = eng.parent / "theirs"
-    theirs.mkdir()
-    (eng / "wheels").symlink_to(theirs, target_is_directory=True)
-
-    r = run_cli("build", "wheels", cwd=eng)
-    assert r.returncode == 1 and str(eng / "wheels") in r.stderr, r.stderr
-    assert no_launch == []
-
-
 def test_the_standalone_scripts_ask_too(eng, no_launch, monkeypatch, capsys):
-    """``jm-install-deps`` and ``jm-run-tests`` are not run by `main`."""
+    """``jm-install-deps`` and ``jm-run-tests`` are not run by `main`: one
+    would empty the linked venv; the other only reads, and caches nothing
+    there."""
     from just_makeit import _scripts
 
-    theirs = eng.parent / "theirs"
-    theirs.mkdir()
-    for rel in (".venv", "src/p/data"):
-        (eng / rel).symlink_to(theirs, target_is_directory=True)
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "")
     monkeypatch.chdir(eng)
     monkeypatch.setattr(sys, "argv", ["jm"])
-    for entry in (_scripts.install_deps, _scripts.run_tests):
-        with pytest.raises(SystemExit) as exit_:
-            entry()
-        assert exit_.value.code == 1
-        assert capsys.readouterr().err.startswith(f"error: {eng}")
-    assert no_launch == []
+    with pytest.raises(AssertionError, match="started"):
+        _scripts.run_tests()
+    assert not os.environ["PYTHONDONTWRITEBYTECODE"], "nothing is linked"
+    no_launch.clear()
+
+    for rel in (".venv", "tests"):
+        _link_out(eng, rel)
+    with pytest.raises(SystemExit) as exit_:
+        _scripts.install_deps()
+    assert exit_.value.code == 1 and no_launch == []
+    assert capsys.readouterr().err.startswith(f"error: {eng}")
+    (eng / ".venv").unlink()
+    with pytest.raises(AssertionError, match="started"):
+        _scripts.run_tests()
+    assert os.environ["PYTHONDONTWRITEBYTECODE"] == "1"
 
 
 #: A formatter that writes over the file it is given, as ``ruff format`` does:
@@ -2241,10 +2366,24 @@ _DOTDOT = {
     "rename to": lambda up, own: own.rename(up / "y.h"),
     "rmtree": lambda up, own: shutil.rmtree(up / "tree"),
     "ask": lambda up, own: _links.refuse_outside([up / "x.h"]),
-    "toolchain": lambda up, own: _links.refuse_toolchain(
-        own.parent, also=(up / "wheels",)
+    "toolchain": lambda up, own: _links.ready_toolchain(
+        own.parent, writes=(up / "wheels",)
     ),
 }
+
+
+def test_a_path_given_as_bytes_is_asked_too(tmp_path):
+    root, theirs = _two_places(tmp_path)
+    out = os.fsencode(root / "native/inc/o/x.h")
+    was = _bytes_of(theirs)
+    for write in (
+        lambda: open(out, "wb"),
+        lambda: os.open(out, os.O_WRONLY | os.O_CREAT),
+        lambda: os.rename(os.fsencode(root / "own.h"), out),
+    ):
+        with pytest.raises(_links.OutsideProject), _links.confined(root):
+            write()
+    assert _bytes_of(theirs) == was and (root / "own.h").is_file()
 
 
 @pytest.mark.parametrize("how", sorted(_DOTDOT))
@@ -2581,6 +2720,77 @@ def test_a_put_back_that_breaks_does_not_replace_the_commands_error(
     assert "left behind" in out, out
 
 
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="root, and Windows, write to a read-only file",
+)
+@pytest.mark.parametrize("what", ["read-only", "swapped", "link", "new"])
+def test_one_path_that_cannot_be_put_back_leaves_the_rest_put_back(
+    tmp_path, capsys, what
+):
+    """Another program changes one path while the command runs: the first its
+    step of the put-back comes to, with three more after it. Each of those is
+    restored, and so is every step after, and the one is named."""
+    from just_makeit import _undo
+
+    root, theirs = tmp_path / "p", tmp_path / "theirs"
+    theirs.mkdir()
+    (theirs / "x").write_bytes(_THEIRS)
+    dirs = [root / f"d{i}" for i in range(4)]
+    # A link to a file is recorded as both, and named once.
+    target = "f" if what == "link" else "../keep"
+    for d in dirs:
+        d.mkdir(parents=True)
+        (d / "f").write_bytes(b"before")
+        (d / "l").symlink_to(target)
+    (root / "gone").mkdir()
+    (root / "keep").mkdir()
+    shut = root / "d0"
+    try:
+        with pytest.raises(RuntimeError, match="the command's own"):
+            with _links.confined(root), _undo.guard(root):
+                for d in dirs:
+                    (d / "f").write_bytes(b"changed")
+                    (d / "l").unlink()
+                (root / "gone").rmdir()
+                for name in ("a_new", "b_new", "c_new"):
+                    (root / name).mkdir()
+                    (root / name / "x").write_bytes(b"jm")
+                victim = next(iter(_undo._active._files))
+                if what == "read-only":
+                    victim.chmod(0o400)
+                elif what == "swapped":
+                    victim.unlink()
+                    victim.symlink_to(theirs / "x")
+                else:
+                    victim = root / "a_new/x"
+                    if what == "link":
+                        victim = next(iter(_undo._active._links))
+                    shut = victim.parent
+                    shut.chmod(0o500)
+                raise RuntimeError("the command's own")
+    finally:
+        shut.chmod(0o700)
+    out = capsys.readouterr().out
+    named = [x for x in out.splitlines() if "could not put back" in x]
+    assert len(named) == 1, out
+    (named,) = named
+    assert f"put back {victim}: " in named, out
+    assert named.endswith("; it is left behind."), out
+    assert "what is named above is not as it was." in out
+    assert "the project is as it was" not in out
+
+    for d in dirs:
+        if d / "f" != victim:
+            assert (d / "f").read_bytes() == b"before", out
+        if d / "l" != victim:
+            assert os.readlink(d / "l") == target, out
+    assert (root / "a_new").exists() == (what == "new")
+    assert not (root / "b_new").exists() and not (root / "c_new").exists()
+    assert (root / "gone").is_dir()
+    assert _bytes_of(theirs) == {"x": _THEIRS}
+
+
 @pytest.mark.parametrize("linked", ["files", "refused"])
 def test_a_project_reached_through_a_linked_parent(tmp_path, linked):
     """The root spelled through an alias: the same project, the same rule."""
@@ -2698,7 +2908,7 @@ _LISTS_OWN = {
     ("_new.py", "run", "iterdir"): (1, _NAMES_ONLY),
     ("_remove.py", "_prune_native_dirs", "iterdir"): (1, _NAMES_ONLY),
     ("_remove.py", "_prune_parent_packages", "iterdir"): (1, _NAMES_ONLY),
-    ("_undo.py", "rollback", "iterdir"): (1, _NAMES_ONLY),
+    ("_undo.py", "prune", "iterdir"): (1, _NAMES_ONLY),
     ("_remove.py", "_deleted_files", "walk"): (
         1,
         "names what `_rm` deletes, a link by its own name and never "

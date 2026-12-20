@@ -18,7 +18,7 @@ from . import _config as C
 from . import _incpath as INC
 from . import _links as LK
 from . import _testrun
-from ._bench import _project_python
+from ._bench import _project_python, extension_dirs
 
 # gh-1896. Packaging runs under the PROJECT's interpreter, because
 # just_buildit lives in the project's environment, not in jm's own (a
@@ -115,21 +115,6 @@ def _ensure_built(root: Path, build_dir: Path) -> None:
     _cmake_build(root, build_dir)
 
 
-def _refuse_outputs(root: Path, also: tuple = (), uses: tuple = ()) -> None:
-    """Ask `_links` about everything a build of *root* works on (gh-2947).
-
-    A ``.venv`` behind a link is the project's environment. The ``make``
-    backend's Makefile may install numpy or pytest into it, which is what it
-    is for. The ``cmake`` backend only runs the venv's interpreter, so when
-    that venv is outside the project the interpreter is told to write no
-    bytecode there. *uses*: the output directories it needs beside
-    ``build/`` (`_links.refuse_toolchain`).
-    """
-    LK.refuse_toolchain(root, also=also, uses=("build", *uses))
-    if _backend(root) != "make":
-        LK.keep_venv_read_only(root)
-
-
 def cmd_build(rest: list[str]) -> None:
     """Build the project with its declared backend, then package a wheel.
 
@@ -140,7 +125,11 @@ def cmd_build(rest: list[str]) -> None:
     """
     root = Path.cwd()
     # gh-2947: cmake, make and the packaging are processes of their own.
-    _refuse_outputs(root, also=tuple(rest[:1]), uses=(*rest[:1],) or ("dist",))
+    LK.ready_toolchain(
+        root,
+        writes=(*extension_dirs(root), *rest[:1]),
+        uses=("build", *(rest[:1] or ("dist",))),
+    )
     python = _project_python(root)
 
     if _backend(root) == "make":
@@ -286,7 +275,7 @@ def cmd_test(rest: list[str]) -> None:
     runs CTest and then the Python suite, as before.
     """
     root = Path.cwd()
-    _refuse_outputs(root)
+    LK.ready_toolchain(root, writes=extension_dirs(root), uses=("build",))
 
     if _backend(root) == "make":
         if rest:
