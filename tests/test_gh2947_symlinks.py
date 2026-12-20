@@ -1108,6 +1108,49 @@ def test_a_header_linked_in_includes_what_sits_beside_the_link(tmp_path):
     assert "beside" in _property._header_closure(tmp_path, "o/a.h")
 
 
+@pytest.mark.parametrize("linked", ["core", "includer"])
+def test_an_include_cycle_through_a_linked_header_is_found(tmp_path, linked):
+    """gh-3001's check follows includes by the names the project has, and
+    two names of one file are that file: a cycle through a link held outside
+    the project is found, and named by those names."""
+    from just_makeit import _incpath, _init
+
+    inc = tmp_path / "p" / _incpath.INC_DIR
+    (inc / "o").mkdir(parents=True)
+    core, other = inc / "o" / "o_core.h", inc / "o" / "other.h"
+    for path, says in ((core, "x.h"), (other, "o_core.h")):
+        held = path
+        if path is (core if linked == "core" else other):
+            held = tmp_path / path.name
+            path.symlink_to(held)
+        held.write_text(f'#include "{says}"\n', encoding="utf-8")
+
+    root = tmp_path / "p"
+    chain = _init._cycle_through(root, core, "o/other.h")
+    assert chain is not None
+    names = [_links.name_in(c, root) for c in chain]
+    assert names == [
+        f"{_incpath.INC_DIR}/o/{n}" for n in (other.name, core.name)
+    ]
+
+
+@pytest.mark.parametrize("spelled", ["relative", "absolute", "dotted"])
+def test_a_named_benchmark_file_is_named_by_where_it_is(tmp_path, spelled):
+    """gh-3047's filter compares with pytest's listing, which names a linked
+    file by its place in the project, not by its target."""
+    (tmp_path / "held").mkdir()
+    (tmp_path / "held" / "bench_x.py").write_text("", encoding="utf-8")
+    (tmp_path / "src").mkdir()
+    link = tmp_path / "src" / "bench_x.py"
+    link.symlink_to("../held/bench_x.py")
+    given = {
+        "relative": "src/bench_x.py",
+        "absolute": str(link),
+        "dotted": "src/../src/bench_x.py",
+    }[spelled]
+    assert _bench._named_files(tmp_path, [given]) == ["src/bench_x.py"]
+
+
 def test_a_component_linked_to_a_checkout_is_put_back(
     eng, tmp_path, monkeypatch
 ):
@@ -2667,10 +2710,6 @@ _LISTS_OWN = {
     ("_undo.py", "_remove_owned", "walk"): (1, _LINKS_ARE_ITS),
     ("_upgrade.py", "_prefix_headers", "iterdir"): (2, _LINKS_ARE_ITS),
     ("_incpath.py", "src_dirs", "iterdir"): (1, "keeps directories only"),
-    ("_config.py", "_resolve_includes", "glob"): (
-        1,
-        "a fragment the manifest includes is one jm needs, dangling or not",
-    ),
 }
 
 

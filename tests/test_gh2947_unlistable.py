@@ -98,8 +98,15 @@ _RULES = [
     ("data", LK.whole("a rewrite"), LK.REFUSE),
     ("data", LK.needs("a build"), LK.REFUSE),
     ("native/mine", LK.check("a check"), LK.REFUSE),
-    ("native/mine", LK.record("the record"), LK.REFUSE),
-    ("docs", LK.check("a check"), LK.REFUSE),
+    # Left out where its files can still be found by name, refused where
+    # one that is there would look like one that is not: `_want`.
+    ("native/mine", LK.record("the record"), "by entry"),
+    ("vendor/inc", LK.record("the record"), "by entry"),
+    ("docs", LK.compare("a comparison"), LK.REFUSE),
+    ("docs", LK.check("a check"), LK.WARN),
+    ("docs", LK.record("the record"), LK.WARN),
+    ("data", LK.compare("a comparison"), LK.WARN),
+    ("build", LK.compare("a comparison"), LK.SKIP),
     ("frag", LK.check("a check"), LK.REFUSE),
     ("vendor/inc", LK.check("a check"), LK.REFUSE),
     ("vendor", LK.check("a check"), LK.REFUSE),
@@ -142,6 +149,8 @@ def _ids(rule):
 @pytest.mark.parametrize("rule", _RULES, ids=_ids)
 def test_each_unreadable_place_is_answered_by_its_rule(rule, tmp_path, blind):
     place, why, want = rule
+    if want == "by entry":
+        want = LK.REFUSE if blind.enters else LK.WARN
     root = _project(tmp_path)
     blind(root / place)
     with LK.confined(root):
@@ -402,6 +411,41 @@ def test_nothing_is_changed_in_a_directory_the_record_left_out(
     assert (inside / "theirs.c").read_text(encoding="utf-8") == "theirs\n"
     assert sorted(p.name for p in inside.iterdir()) == ["theirs.c"]
     assert (root / "stray").is_file() and not (root / "moved").exists()
+
+
+def test_a_file_the_record_could_not_read_does_not_stop_a_rollback(
+    tmp_path, monkeypatch
+):
+    """It was there, so it is not one the command created: deleting it was
+    refused by the write hook, which left everything else not put back."""
+    make = next(_unlistable.blind_fixture("500", monkeypatch))
+    (tmp_path / "data").mkdir()
+    secret = tmp_path / "data" / "secret"
+    secret.write_text("theirs\n", encoding="utf-8")
+    (tmp_path / "kept.c").write_text("kept\n", encoding="utf-8")
+    real = Path.read_bytes
+
+    def read_bytes(self):
+        if self == secret:
+            raise PermissionError(errno.EACCES, "Permission denied", str(self))
+        return real(self)
+
+    for how in ("read", "stat"):
+        if how == "stat":
+            monkeypatch.undo()
+            make = next(_unlistable.blind_fixture("500", monkeypatch))
+            make.file(secret)
+        else:
+            monkeypatch.setattr(Path, "read_bytes", read_bytes)
+        with pytest.raises(RuntimeError), LK.confined(tmp_path):
+            with _undo.guard(tmp_path):
+                (tmp_path / "kept.c").write_text("jm\n", encoding="utf-8")
+                (tmp_path / "new.c").write_text("jm\n", encoding="utf-8")
+                raise RuntimeError
+        assert (tmp_path / "kept.c").read_text(encoding="utf-8") == "kept\n"
+        assert not (tmp_path / "new.c").exists(), how
+        make.lift()
+        assert secret.is_file()
 
 
 def test_a_directory_the_record_read_is_written_as_before(tmp_path):
