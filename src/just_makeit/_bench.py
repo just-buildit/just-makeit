@@ -918,29 +918,72 @@ def _qualify_python_names(data: dict) -> None:
 # ── history (dated snapshots) ──────────────────────────────────────────────────
 
 
-def extension_dirs(root: Path) -> "tuple[Path, ...]":
-    """The directories of *root* its generated build puts an extension
-    module in, from what the templates name them by (gh-2947).
+def extensions(root: Path) -> "list[Path]":
+    """Each extension module the generated build of *root* makes, as its
+    path up to the first dot, from what the templates name it by (gh-2947).
 
-    The package for a standalone object, and `C.module_package_resolved` for
-    a module. The ``make`` backend builds no module, a platform-restricted
-    one is built on its platforms, and a ``no_generate`` one has an author's
-    CMakeLists, whose outputs jm does not know.
+    In the package for a standalone object, and in
+    `C.module_package_resolved` for a module. The ``make`` backend builds no
+    module, a platform-restricted one is built on its platforms, and a
+    ``no_generate`` one has an author's CMakeLists, whose outputs jm does not
+    know.
     """
     cfg = C.load(root)
     here = {"darwin": "macos", "win32": "windows"}.get(sys.platform, "linux")
+    package = root / "src" / C.project_name(cfg)
     built = [
-        "" for obj in C.components(cfg) if C.component_module(cfg, obj) is None
+        package / obj
+        for obj in C.components(cfg)
+        if C.component_module(cfg, obj) is None
     ]
     if C.build_system(cfg) != "make":
         built += [
-            C.module_package_resolved(cfg, m)
+            package
+            / C.module_package_resolved(cfg, m)
+            / C.module_paths(m).leaf
             for m in C.modules(cfg)
             if not C.is_no_generate_module(cfg, m)
             and here in (_modplatforms.module_platforms(cfg, m) or (here,))
         ]
-    package = root / "src" / C.project_name(cfg)
-    return tuple(package / d for d in sorted(set(built)))
+    return built
+
+
+def build_writes(root: Path, tests: bool = False) -> "list[Path]":
+    """What a build of *root* writes in its source tree: for
+    `_links.ready_toolchain` to refuse where a link takes it outside.
+
+    The directory of each extension; and an extension file that is there
+    with nothing in it, or a link to nowhere. GNU ld unlinks its output
+    first, so a link to a file with content is replaced -- but not an empty
+    or missing one, which it writes through the link. The file counts for
+    any Python: the one an existing build tree was configured for is the one
+    written. With *tests*, also the C test programs, which the ``make``
+    backend links in the project's root.
+    """
+    built = extensions(root)
+    files = []
+    for directory in {b.parent for b in built}:
+        names = {b.name for b in built if b.parent == directory}
+        for base, _, found in LK.walk(
+            directory,
+            why=LK.needs("the extension files a build writes"),
+            prune=lambda n, names=names: (
+                n.split(".")[0] not in names or not n.endswith((".so", ".pyd"))
+            ),
+        ):
+            files += [base / n for n in found]
+    if tests and C.build_system(C.load(root)) == "make":
+        files += [root / f"test_{b.name}_core" for b in built]
+
+    def has_content(path: Path) -> bool:
+        try:
+            return path.stat().st_size > 0
+        except OSError:
+            return False
+
+    return sorted(
+        {b.parent for b in built} | {f for f in files if not has_content(f)}
+    )
 
 
 def _history_dir(root: Path) -> Path:
@@ -1475,7 +1518,7 @@ def run(
     LK.ready_toolchain(
         root,
         writes=(
-            *extension_dirs(root),
+            *build_writes(root),
             root / (build_dir or "build"),
             *(() if check else (_history_dir(root),)),
         ),

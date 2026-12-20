@@ -293,6 +293,13 @@ def _table() -> "dict[str, tuple]":
             reason="the benchmark binary the build made",
             rule="refuse",
         ),
+        "_bench.py:build_writes": _call(
+            lambda c: _bench.build_writes(c.root),
+            "src/p/mod",
+            kind="needs",
+            reason="the extension files a build writes",
+            rule="refuse",
+        ),
         "_bench.py:_python_bench_files": _call(
             lambda c: _python_bench_files_over_budget(c),
             "src/p",
