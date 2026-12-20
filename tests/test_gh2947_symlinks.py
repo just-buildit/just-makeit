@@ -2129,6 +2129,22 @@ def test_a_file_the_linker_writes_linked_out(tmp_path, rel, backend, target):
         assert _bytes_of(theirs) == was, verb
 
 
+def test_a_make_build_does_not_ask_about_the_test_program(tmp_path):
+    """`jm build` with the ``make`` backend links no test program, so a link
+    to nowhere in its place does not stop it, and nothing is written there.
+    `jm test` does link it, and is refused above."""
+    _ok(tmp_path, "new", "p", "--object", "eng", "--build-system", "make")
+    root = tmp_path / "p"
+    no_repair(root)
+    theirs = tmp_path / "theirs"
+    theirs.mkdir()
+    link = root / "test_eng_core"
+    link.symlink_to(theirs / "test_eng_core")
+
+    _ok(root, "build")
+    assert link.is_symlink() and _bytes_of(theirs) == {}
+
+
 def test_bench_check_reads_a_linked_history(tmp_path):
     """It compares with a snapshot and saves none, so it is not refused."""
     _ok(tmp_path, "new", "p", "--object", "eng")

@@ -2796,7 +2796,10 @@ command's changes inside the project are undone.**
         a module whose CMakeLists is yours (`no_generate`), jm does not ask;
     - an extension file there (`<name>.*.so`, `.pyd`) that is a link to a
         missing or empty file, which GNU ld writes through. A link to one with
-        content is fine: the linker replaces the link;
+        content is fine: the linker replaces the link. The name is refused for
+        any Python version, even one this run would not write: jm does not
+        reconfigure an existing `build/`, which may be configured for another
+        Python;
     - with the `make` backend, for `jm test`, a `test_<name>_core` in the
         project's root that is such a link;
     - `benchmarks/history/`, for a `jm bench` that saves a snapshot;
