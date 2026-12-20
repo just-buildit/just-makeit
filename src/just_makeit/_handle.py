@@ -229,9 +229,10 @@ def _scalar_arg(
     at *home* (gh-2009).
     """
     d = a.get("default")
-    meta = _capsule.scalar_meta(a["type"], f"{where} row '{a['name']}'", home)
+    ctype = C.kind_row_type(a, where)
+    meta = _capsule.scalar_meta(ctype, f"{where} row '{a['name']}'", home)
     return scalar_arg_c(
-        a["name"], a["type"], "" if d is None else str(d), fail=fail, meta=meta
+        a["name"], ctype, "" if d is None else str(d), fail=fail, meta=meta
     )
 
 

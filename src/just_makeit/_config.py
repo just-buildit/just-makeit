@@ -4258,6 +4258,24 @@ parameter, so the scaffold would not compile."]
     return out
 
 
+def _nameless_row_errors(where: str, rows) -> "list[str]":
+    """Each argument row of a kind module with no ``name`` (gh-3003), which
+    left `apply` as a bare ``KeyError: 'name'``. It has none to be reported
+    by, so it is given by its place in the list.
+
+    >>> _nameless_row_errors("handle module 'h' create_args",
+    ...                      [{"name": "a"}, {"type": "int"}])
+    ["handle module 'h' create_args row 2: no `name`, which its C argument \
+and its Python keyword are called."]
+    """
+    return [
+        f"{where} row {i}: no `name`, which its C argument and its Python"
+        " keyword are called."
+        for i, row in enumerate(rows or [], 1)
+        if isinstance(row, dict) and not row.get("name")
+    ]
+
+
 def _kind_duplicate_errors(cfg: dict, mod: str) -> "list[str]":
     """:func:`duplicate_name_errors` for a handle, capsule or composer.
 
@@ -4287,12 +4305,16 @@ def _kind_duplicate_errors(cfg: dict, mod: str) -> "list[str]":
     "handle module 'h' create_args: 'n' is declar"
     """
     rows_of = duplicate_row_errors
+
+    def args_of(where: str, rows) -> "list[str]":
+        return _nameless_row_errors(where, rows) + rows_of(where, rows)
+
     kind = module_kind(cfg, mod)
     who = f"{kind} module '{mod}'"
     out: "list[str]" = []
     if kind == "capsule":
         sec = cfg.get("module", {}).get(mod, {})
-        out += rows_of(f"{who} init_params", sec.get("init_params"))
+        out += args_of(f"{who} init_params", sec.get("init_params"))
         out += rows_of(f"{who} methods", sec.get("methods"))
         out += rows_of(f"{who} properties", sec.get("properties"))
         # gh-2838: and the functions those lists derive, across both.
@@ -4300,15 +4322,15 @@ def _kind_duplicate_errors(cfg: dict, mod: str) -> "list[str]":
 
         out += _capsule_collisions(cfg, mod)
     elif kind == "handle":
-        out += rows_of(f"{who} create_args", handle_create_args(cfg, mod))
+        out += args_of(f"{who} create_args", handle_create_args(cfg, mod))
         for m in handle_methods(cfg, mod):
             if isinstance(m, dict):
                 what = f"{who} method '{m.get('name')}' args"
-                out += rows_of(what, m.get("args"))
+                out += args_of(what, m.get("args"))
         for f in handle_factories(cfg, mod):
             if isinstance(f, dict):
                 what = f"{who} factory '{f.get('name')}' init_params"
-                out += rows_of(what, f.get("init_params"))
+                out += args_of(what, f.get("init_params"))
         out += rows_of(f"{who} methods", handle_methods(cfg, mod))
         out += rows_of(f"{who} factories", handle_factories(cfg, mod))
         props = [
@@ -5264,11 +5286,45 @@ def module_properties(cfg: dict, module: str) -> list[dict]:
     return list(cfg.get("module", {}).get(module, {}).get("properties", []))
 
 
+def kind_row_type(row: dict, where: str) -> str:
+    """The C type of one argument row a capsule or handle module converts.
+
+    gh-3003: a row that gives none is refused here, where every such row is
+    read, as `_composer._field_fmt` refuses a composer field's (gh-1234). An
+    ``object`` written on a handle's ``create_args`` left `apply` as a bare
+    ``KeyError: 'type'``, though a reference is read on other tables.
+
+    >>> kind_row_type({"name": "n", "type": "int"}, "handle module 'h' args")
+    'int'
+    >>> try:
+    ...     kind_row_type({"name": "s", "object": "src"}, "handle module 'h'"
+    ...                   " create_args")
+    ... except Refusal as e:
+    ...     print(str(e).split(";")[0])
+    handle module 'h' create_args row 's': `object = "src"` is not read here
+    """
+    ctype = row.get("type")
+    if ctype:
+        return str(ctype)
+    name = row.get("name", "<unnamed>")
+    ref = row.get("object")
+    why = (
+        f'`object = "{ref}"` is not read here; an object reference is read '
+        f"on an object's or a view's `init_params` and on a composer's "
+        f"source field. This row crosses as one C value, so it needs a "
+        f"`type`"
+        if ref
+        else "no `type`, the C type this row crosses as"
+    )
+    raise Refusal(f"{where} row '{name}': {why}.")
+
+
 def module_init_params(cfg: dict, module: str) -> list[tuple]:
     """Return a capsule module's create() ``[[module.X.init_params]]`` as
     ``(name, type, default)`` triples — the args of ``<backing>_create``."""
+    where = f"capsule module '{module}' init_params"
     return [
-        (p["name"], p["type"], p.get("default", ""))
+        (p["name"], kind_row_type(p, where), p.get("default", ""))
         for p in cfg.get("module", {}).get(module, {}).get("init_params", [])
     ]
 
