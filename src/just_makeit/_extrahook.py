@@ -79,9 +79,9 @@ def unwired_hooks(
     Returns paths relative to *root*, sorted, so the caller's output is stable.
     """
     src = INC.src_root(root)
-    if not src.is_dir():
-        return []
     why = LK.check("the hooks the binding does not include")
+    if not LK.is_dir(src, why):
+        return []
     found: list[tuple[Path, Path]] = []
     # gh-2459: the nested layout's component directories sit deeper; the
     # manifest in hand says where.

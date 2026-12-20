@@ -94,6 +94,7 @@ _DEFAULT = [
     "docs@000",
     "cmake@300",
     ".github@list",
+    ".github@000",
     ".devcontainer@100",
     "benchmarks@400",
     "native@300",
@@ -376,6 +377,42 @@ def test_status_leaves_the_directory_out_and_says_so(
     assert "data" not in check.stdout
 
 
+@pytest.mark.parametrize("how", ["000", "400", "io"])
+@pytest.mark.parametrize("place", ["native", "native/src"])
+@pytest.mark.parametrize(
+    "argv", [("script",), ("manifest", "--json"), ("dry-run",)]
+)
+def test_the_answer_does_not_depend_on_the_python(
+    project, monkeypatch, argv, place, how
+):
+    """From Python 3.14 ``Path.is_dir``, ``is_file`` and ``exists`` answer
+    False for EVERY ``OSError``, so a raw one read a ``native/`` that cannot
+    be entered as no ``native/`` ("native/src/ not found", exit 0) where
+    3.13 stopped. They are made to answer so here, on any Python."""
+
+    def hiding(real):
+        def ask(self, *a, **k):
+            try:
+                return real(self, *a, **k)
+            except OSError:
+                return False
+
+        return ask
+
+    for name in ("is_dir", "is_file", "exists"):
+        monkeypatch.setattr(Path, name, hiding(getattr(Path, name)))
+    make = next(_unlistable.blind_fixture(how, monkeypatch))
+    root = project("module", "blind")
+    make(root / place)
+
+    r = run_cli(*argv, cwd=root)
+
+    make.lift()
+    errors = [x for x in r.stderr.splitlines() if x.startswith("error:")]
+    assert r.returncode == 1 and len(errors) == 1, r.stdout + r.stderr
+    assert f"/{place}" in errors[0]
+
+
 #: Each command the sweep leaves out, because it starts other programs or
 #: makes its project elsewhere, and what it is run as.
 _OTHERS = {
@@ -403,7 +440,8 @@ def test_a_command_that_starts_programs_meets_one_too(
 ):
     """A build, a test run or a benchmark needs its output directories, and
     must see every link in the trees it works on: it stops before it starts
-    anything. A directory it does not need does not stop it."""
+    anything. A directory it does not need does not stop it: `test` runs
+    with ``dist/`` closed."""
     import subprocess
 
     started = []
@@ -426,7 +464,11 @@ def test_a_command_that_starts_programs_meets_one_too(
     out = r.stdout + r.stderr
     errors = [x for x in r.stderr.splitlines() if x.startswith("error:")]
     toolchain = verb in ("build", "test", "bench")
-    if toolchain and place not in ("data", "docs"):
+    uses = {"build": ("build", "dist")}.get(verb, ("build",))
+    needed = place.startswith("native") or (
+        place in uses and how not in _ENTERED
+    )
+    if toolchain and needed:
         assert started == [] and r.returncode == 1, out
         assert len(errors) == 1 and f"/{place}" in errors[0], out
         assert any(words in errors[0] for words in _REFUSAL), out
@@ -453,25 +495,28 @@ def test_new_does_not_write_into_a_directory_it_cannot_see_into(
     assert [x.name for x in (tmp_path / "p").iterdir()] == ["theirs.txt"]
 
 
-@pytest.mark.parametrize("how", _unlistable.BLINDING)
+@pytest.mark.parametrize("how", _unlistable.MODES)
 def test_build_tools_are_refused_for_a_directory_they_write_in(
     tmp_path, monkeypatch, how
 ):
-    """A build or a test run writes in `build/`: a tool jm starts that needs
-    it is refused with one clear line, where a command that only checks is
-    not."""
+    """A build or a test run writes in `build/`: one that cannot be entered
+    is refused with one clear line. One that can be, listed or not, is the
+    tool's, and so is a disposable directory this run does not use."""
     make = next(_unlistable.blind_fixture(how, monkeypatch))
     (tmp_path / "just-makeit.toml").write_text(
         '[project]\nname = "p"\n', encoding="utf-8"
     )
     (tmp_path / "build").mkdir()
     make(tmp_path / "build")
-    with LK.confined(tmp_path), pytest.raises(LK.Unlistable) as refused:
-        LK.refuse_toolchain(tmp_path)
-    assert refused.value.directory == tmp_path / "build"
-    make.lift()
     with LK.confined(tmp_path):
-        LK.refuse_toolchain(tmp_path)
+        LK.refuse_toolchain(tmp_path, uses=("dist",))
+        if how in _ENTERED:
+            LK.refuse_toolchain(tmp_path, uses=("build",))
+        else:
+            with pytest.raises(LK.Unlistable) as refused:
+                LK.refuse_toolchain(tmp_path, uses=("build",))
+            assert refused.value.directory == tmp_path / "build"
+    make.lift()
 
 
 def test_a_file_that_cannot_be_read_is_left_out_of_a_check(
