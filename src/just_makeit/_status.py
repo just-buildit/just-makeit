@@ -118,7 +118,7 @@ _COPY_IGNORE_NAMES = shutil.ignore_patterns(
 
 
 #: What `_COPY_IGNORE` asks of a name before it copies it.
-_COPY_WHY = LK.check("the project's files, copied to compare")
+_COPY_WHY = LK.compare("the project's files, copied to compare")
 
 
 def _COPY_IGNORE(root: Path, directory: str, names: list) -> set:

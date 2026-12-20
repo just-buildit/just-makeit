@@ -6,7 +6,7 @@ stops: a walk over ``native/`` is met before the check under it. That shows
 a command stops, not that EACH listing does, and a listing that went on
 would be hidden behind the one before it.
 
-So here each function that lists a directory through `_links` -- all 46,
+So here each function that lists a directory through `_links` -- all of them,
 read from the source -- is run on its own, and must stop:
 
 ``call``
@@ -24,7 +24,7 @@ The one listing that goes on is `_apply.walk`, the undo record
 (`_links.walk(lenient=True)`); the same run shows the command carrying on.
 
 GATE: the table holds exactly the functions that call `LK.rglob`, `walk`,
-      `files` or `copytree`, so a new listing is tested the day it is
+      `files`, `glob` or `copytree`, so a new listing is tested the day it is
       written.
 """
 
@@ -54,6 +54,9 @@ pytestmark = pytest.mark.skipif(
 
 _SRC = Path(LK.__file__).parent
 
+#: The listings of `_links`.
+_LISTING = ("rglob", "walk", "files", "glob", "copytree")
+
 
 # ── Where the listings are, from the source ─────────────────────────────────
 
@@ -77,7 +80,7 @@ def _sites() -> "set[str]":
                 and isinstance(node.func, ast.Attribute)
                 and isinstance(node.func.value, ast.Name)
                 and node.func.value.id == "LK"
-                and node.func.attr in ("rglob", "walk", "files", "copytree")
+                and node.func.attr in _LISTING
             ):
                 found.add(f"{path.name}:{fn}")
             for child in ast.iter_child_nodes(node):
@@ -341,6 +344,13 @@ def _table() -> "dict[str, tuple]":
             reason="the generated Python the formatter rewrites",
             rule="refuse",
         ),
+        "_config.py:_resolve_includes": _call(
+            lambda c: C._resolve_includes(c.root, ["frag/*.toml"]),
+            "frag",
+            kind="needs",
+            reason="the fragments the manifest includes",
+            rule="refuse",
+        ),
         # -- checks ------------------------------------------------------
         "_codecheck.py:scan": _call(
             lambda c: _codecheck.scan(c.root, c.cfg, 79),
@@ -515,7 +525,7 @@ def _table() -> "dict[str, tuple]":
         ),
         "_status.py:run": _command(
             ("status",),
-            kind="check",
+            kind="compare",
             reason="the project's files, copied to compare",
             rule="refuse",
         ),
@@ -574,7 +584,16 @@ def test_the_table_is_every_function_that_lists():
     assert set(_table()) == _sites()
 
 
-_KINDS = ("writes", "absent", "whole", "needs", "check", "record", "rollback")
+_KINDS = (
+    "writes",
+    "absent",
+    "whole",
+    "needs",
+    "compare",
+    "check",
+    "record",
+    "rollback",
+)
 
 #: Functions that take a ``why`` and hand it to a listing: what their
 #: callers say is what the listing is for, so each CALL is held too.
@@ -662,7 +681,7 @@ def _whys() -> "dict[str, set[tuple[str, str]]]":
                     isinstance(f, ast.Attribute)
                     and isinstance(f.value, ast.Name)
                     and f.value.id == "LK"
-                    and f.attr in ("rglob", "walk", "files", "copytree")
+                    and f.attr in _LISTING
                 )
                 name = (
                     f.attr
@@ -710,7 +729,7 @@ _FORWARDED = {
         "the author's C files a refusal names",
     ),
     "_remove.py:_refuse_what_stays_needing": (
-        "check",
+        "whole",
         "the files that may still name what is removed",
     ),
     "_csym.py:project_macros": ("check", "the macros that paste a name"),
@@ -825,7 +844,7 @@ def test_a_listing_stops_even_where_only_it_can_fail(
     place that is refused whatever the reason."""
     _kind, fn, _dir, shape, prep, _k, _r, _rule = _table()[site]
     c = _ctx(project, tmp_path, shape, prep)
-    for rel in ("build/sub", "benchmarks/history", "vault"):
+    for rel in ("build/sub", "benchmarks/history", "vault", "frag"):
         (c.root / rel).mkdir(parents=True, exist_ok=True)
     state = fail_listing_in(site)
     with LK.confined(c.root), pytest.raises(LK.Unlistable):
@@ -928,7 +947,7 @@ def _probed() -> "dict[tuple[str, str], int]":
             and isinstance(n.func, ast.Attribute)
             and isinstance(n.func.value, ast.Name)
             and n.func.value.id == "LK"
-            and n.func.attr in ("rglob", "walk", "files", "copytree")
+            and n.func.attr in _LISTING
             for n in ast.walk(node)
         )
 

@@ -1013,7 +1013,7 @@ def _refuse_what_stays_needing(
         for f in _upgrade._project_files(
             root,
             lambda p: p.suffix in INCS.C_SUFFIXES,
-            why=LK.check("the files that may still name what is removed"),
+            why=LK.whole("the files that may still name what is removed"),
         )
         # A file reached through a link is one remove keeps and names
         # (gh-2947), not one that stays by oversight.

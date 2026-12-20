@@ -64,6 +64,11 @@ FILENAME = "just-makeit.toml"
 CURRENT_SCHEMA = 9
 
 
+#: gh-2947: a fragment directory that cannot be read is not one without
+#: fragments, which would drop what they declare and say nothing.
+_INCLUDED = LK.needs("the fragments the manifest includes")
+
+
 def _resolve_includes(root: Path, includes: list[str]) -> list[Path]:
     """Expand `include` entries (globs and explicit paths, relative to root)
     into a de-duplicated, sorted list of fragment files."""
@@ -71,10 +76,10 @@ def _resolve_includes(root: Path, includes: list[str]) -> list[Path]:
     out: list[Path] = []
     for entry in includes:
         if any(c in entry for c in "*?["):
-            matches = sorted(root.glob(entry))
+            matches = LK.glob(root, entry, why=_INCLUDED)
         else:
             matches = [root / entry]
-            if not matches[0].exists():
+            if not LK.exists(matches[0], _INCLUDED):
                 raise FileNotFoundError(
                     f"include not found: {entry} (relative to {root})"
                 )
