@@ -801,6 +801,14 @@ def _refuse_unrecorded(path: str, takes: bool) -> None:
             raise UnrecordedWrite(Path(path), Path(held))
 
 
+#: The audit events raised by descriptor on the way down a `shutil.rmtree`,
+#: and how many `rmtree` calls are under way when one is a step of it. It
+#: deletes; and where it may not, `tempfile.TemporaryDirectory` resets the
+#: entry's mode from inside it and tries again, with a second `rmtree` for a
+#: directory. An `rmtree` raises its own event from inside itself, so it is
+#: a step only of another one.
+_STEPS = {"os.remove": 1, "os.rmdir": 1, "os.chmod": 1, "shutil.rmtree": 2}
+
 #: The audit events that remove or move what is at the path, and so can
 #: take a directory below it as well.
 _TAKES = frozenset({"os.remove", "os.rmdir", "os.rename", "shutil.rmtree"})
@@ -869,26 +877,28 @@ def _lands_inside(real: str) -> bool:
     )
 
 
-def _rmtree_is_calling() -> bool:
-    """Whether the write now asked about is one `shutil.rmtree` is making on
-    its way down a tree it was asked about whole."""
+def _rmtrees_under_way() -> int:
+    """How many `shutil.rmtree` calls the write now asked about is inside;
+    the outermost was asked about whole."""
+    found = 0
     frame = sys._getframe(1)
     while frame is not None:
         code = frame.f_code
-        if code.co_filename == shutil.__file__ and "rmtree" in code.co_name:
-            return True
+        if code.co_filename == shutil.__file__ and code.co_name == "rmtree":
+            found += 1
         frame = frame.f_back
-    return False
+    return found
 
 
-def _named(raw: object, fd: object, *, step: bool = False) -> object:
+def _named(raw: object, fd: object, *, step: int = 0) -> object:
     """*raw* as the path it is: joined to the directory *fd* holds when it
     is relative to one.
 
     A descriptor no longer says how its directory was reached, so the
     question is where the write lands: outside the project it is refused, as
-    is a descriptor this system cannot place. *step* marks a delete that
-    `shutil.rmtree` may be making, whose tree was asked about whole.
+    is a descriptor this system cannot place. *step* is the
+    event's `_STEPS` entry: a call made inside that many `shutil.rmtree` is
+    part of a tree already asked about whole.
     """
     if (
         fd is None
@@ -899,7 +909,7 @@ def _named(raw: object, fd: object, *, step: bool = False) -> object:
     name = os.fsdecode(raw)
     if os.path.isabs(name) or _root is None:
         return name
-    if step and _rmtree_is_calling():
+    if step and _rmtrees_under_way() >= step:
         return None
     held = _directory_of(fd)
     if held is None:
@@ -969,7 +979,7 @@ def _audit(event: str, args: tuple) -> None:
     for k, i in enumerate(paths):
         at = fds[k] if k < len(fds) else None
         fd = args[at] if at is not None and at < len(args) else None
-        raw = _named(args[i], fd, step=event in ("os.remove", "os.rmdir"))
+        raw = _named(args[i], fd, step=_STEPS.get(event, 0))
         if not isinstance(raw, (str, bytes, os.PathLike)):
             continue
         # `mkdir(exist_ok=True)` over a directory that is there changes
