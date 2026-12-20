@@ -2059,6 +2059,9 @@ def test_a_place_a_run_only_reads_may_be_linked_out(
         "a", encoding="utf-8"
     ) as fh:
         fh.write("/* so it is linked again */\n")
+    # Older than that source by more than the second it may have been built
+    # in: macOS's make 3.81 compares whole seconds, and links nothing again.
+    os.utime(theirs / extension.relative_to(root), (0, 0))
     monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
     was = _bytes_of(theirs, pycache=True)
 
