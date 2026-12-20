@@ -8891,29 +8891,11 @@ def param_header_types(cfg: dict, component: str) -> "dict[str, list[str]]":
     >>> param_header_types(cfg, "o")
     {'t.h': ['t_t *']}
     """
-    # An init-param is a TUPLE and a method param is a DICT, so the two are
-    # gathered apart and then read one way each.
-    ctor_rows = list(init_params(cfg, component))
-    method_rows = list(methods(cfg, component))
-    for owner in components(cfg):
-        for view in views(cfg, owner):
-            own = view.get("init_params")
-            if own and view_create_core(cfg, owner, view) == component:
-                ctor_rows += view_init_params(cfg, owner, view)
-            if owner == component:
-                method_rows += view_methods(view)
-    named = [(ip[11], ip[1]) if len(ip) > 11 else ("", "") for ip in ctor_rows]
-    named += [
-        (mp.get("header", ""), mp.get("type", ""))
-        for m in method_rows
-        for mp in m.get("params") or []
-    ]
     out: "dict[str, list[str]]" = {}
-    for header, ctype in named:
-        if header:
-            types = out.setdefault(header, [])
-            if ctype and ctype not in types:
-                types.append(ctype)
+    for _where, header, ctype in param_header_rows(cfg, component):
+        types = out.setdefault(header, [])
+        if ctype and ctype not in types:
+            types.append(ctype)
     # gh-1310: a macro family's header is one more include the sacred header
     # cannot parse without -- its `DECLARE_...(...)` line invokes a macro
     # defined there. Same list, so every path that includes the headers above
@@ -8922,6 +8904,48 @@ def param_header_types(cfg: dict, component: str) -> "dict[str, list[str]]":
     if fam and fam.header:
         out.setdefault(fam.header, [])
     return out
+
+
+def param_header_rows(
+    cfg: dict, component: str
+) -> "list[tuple[str, str, str]]":
+    """``(param, header, C type)`` for each param that puts a foreign type in
+    *component*'s ``_core.h`` (gh-3003): the one list of them, which
+    :func:`param_header_types` groups by header. *param* is how a message
+    names it. A param with no ``header`` is not one.
+
+    >>> param_header_rows({"o": {"methods": [{"name": "m", "params": [
+    ...     {"name": "u", "type": "u_t *", "header": "u.h"}]}]}}, "o")
+    [('method `m` param `u`', 'u.h', 'u_t *')]
+    """
+    # An init-param is a TUPLE and a method param is a DICT, so the two are
+    # gathered apart and then read one way each.
+    ctor_rows = [("", ip) for ip in init_params(cfg, component)]
+    method_rows = [("", m) for m in methods(cfg, component)]
+    for owner in components(cfg):
+        for view in views(cfg, owner):
+            who = f"view `{view.get('class_name', '?')}` "
+            own = view.get("init_params")
+            if own and view_create_core(cfg, owner, view) == component:
+                own = view_init_params(cfg, owner, view)
+                ctor_rows += [(who, ip) for ip in own]
+            if owner == component:
+                method_rows += [(who, m) for m in view_methods(view)]
+    rows = [
+        (f"{who}init_param `{ip[0]}`", ip[11], ip[1])
+        for who, ip in ctor_rows
+        if len(ip) > 11
+    ]
+    rows += [
+        (
+            f"{who}method `{m.get('name', '?')}` param `{mp.get('name', '?')}`",
+            mp.get("header", ""),
+            mp.get("type", ""),
+        )
+        for who, m in method_rows
+        for mp in m.get("params") or []
+    ]
+    return [row for row in rows if row[1]]
 
 
 def records(cfg: dict, component: str) -> list[dict]:
