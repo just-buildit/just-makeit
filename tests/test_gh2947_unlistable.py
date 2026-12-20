@@ -16,9 +16,11 @@ once, each caller saying only why it reads):
 
 1. **Refuse** when what is inside could change something jm is about to do
    or promise: it writes, creates, moves or deletes there, inside or above
-   it; it must show something absent before it changes files; it is a
-   directory jm writes in (`_links.JM_DIRS`) or the manifest names; it is
-   part of a rewrite of the whole project.
+   it; it must show something absent before it changes files; the command
+   uses it, and it is a directory jm generates from (`_links.SOURCE_DIRS`)
+   or the manifest names; `status` compares what jm owns there
+   (`_links.JM_DIRS`); it is part of something asked or done to the whole
+   project (`upgrade`, the references `remove` looks for).
 2. **Skip**, silently, a top-level disposable directory and what is in it;
    a command that needs it is refused.
 3. **Warn** once about any other, saying what was not checked, and go on.
@@ -524,6 +526,32 @@ def test_a_refusal_raised_while_putting_back_does_not_replace_the_error(
     out = capsys.readouterr().out
     assert "could not put back" in out and "it is left behind" in out
     assert LK.project() is None and _undo._active is None
+
+
+def test_the_refusal_is_said_before_what_was_put_back(tmp_path, monkeypatch):
+    """On a terminal the two streams are one: the reason comes first."""
+    import contextlib
+    import io
+
+    from just_makeit import _cli
+
+    (tmp_path / "just-makeit.toml").write_text("", encoding="utf-8")
+    (tmp_path / "kept.c").write_text("kept\n", encoding="utf-8")
+
+    def command():
+        (tmp_path / "kept.c").write_text("jm\n", encoding="utf-8")
+        raise LK.Unlistable(tmp_path / "data", OSError(errno.EIO, "io"))
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["jm", "apply"])
+    monkeypatch.setattr(_cli, "_main", command)
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+        with pytest.raises(SystemExit):
+            _cli.main()
+    error, put_back = said.getvalue().splitlines()
+    assert error.startswith("error:") and "put back the 1 file" in put_back
+    assert (tmp_path / "kept.c").read_text(encoding="utf-8") == "kept\n"
 
 
 def test_an_outer_guard_still_rolls_back_after_an_inner_one_refuses(tmp_path):

@@ -441,6 +441,14 @@ def _shown(path: "str | os.PathLike") -> str:
     return os.fspath(path) if rel is None else rel
 
 
+def _refused_at(path: "str | os.PathLike") -> None:
+    """A refusal names *path*, so no directory holding it is warned about
+    as well: the command did not go on without it."""
+    at = os.path.realpath(path)
+    for shown in [p for p, where in _where.items() if _within(at, where)]:
+        _unchecked.pop(shown, None)
+
+
 def unreadable(path: "str | os.PathLike", error: OSError, why: Why) -> None:
     """The one answer to *path* being unreadable, for a caller that reads it
     for *why*: raise :class:`Unlistable` when :func:`verdict` says refuse;
@@ -452,8 +460,7 @@ def unreadable(path: "str | os.PathLike", error: OSError, why: Why) -> None:
     """
     how = verdict(path, why)
     if how == REFUSE:
-        # Named by the refusal, so not warned about as well.
-        _unchecked.pop(_shown(path), None)
+        _refused_at(path)
         raise Unlistable(path, error) from error
     if why.kind == RECORD:
         _unrecorded.add(os.path.realpath(path))
@@ -496,15 +503,17 @@ def report_unchecked(stream=None) -> None:
     _where.clear()
 
 
-def enterable(path: "str | os.PathLike", why: Why) -> bool:
+def enterable(
+    path: "str | os.PathLike", why: Why, listed: bool = True
+) -> bool:
     """Whether this process can list *path* and reach what is in it (read
-    and search permission). A directory it cannot is answered by
+    and search permission); only reach it with *listed* False. A directory it cannot is answered by
     :func:`unreadable`, and False is returned when that lets the caller go
     on. Asked of every directory a walk is about to yield, so that what a
     caller probes below it (``CMakeCache.txt``, ``.git``) is not met as a
     ``PermissionError``.
     """
-    if os.access(path, os.R_OK | os.X_OK):
+    if os.access(path, os.X_OK | (os.R_OK if listed else 0)):
         return True
     if not os.path.isdir(path):
         return True  # not a directory: the caller's own question
@@ -594,9 +603,7 @@ def explain(error: OSError) -> "Optional[str]":
     """
     if error.errno not in UNREADABLE_ERRNOS or not error.filename:
         return None
-    at = _absolute(os.fsdecode(error.filename))
-    for path in [p for p, where in _where.items() if _within(at, where)]:
-        _unchecked.pop(path, None)
+    _refused_at(os.fsdecode(error.filename))
     return (
         f"{error.filename} cannot be reached ({error.strerror}); jm needs it"
         " and will not go on without it. Make it readable (and the"
@@ -789,7 +796,7 @@ def _refuse_unrecorded(path: str, takes: bool) -> None:
     real = os.path.realpath(path)
     for held in sorted(_unrecorded):
         if _within(real, held) or (takes and _within(held, real)):
-            _unchecked.pop(_shown(held), None)
+            _refused_at(held)
             raise UnrecordedWrite(Path(path), Path(held))
 
 
@@ -1151,7 +1158,9 @@ def _links_below(top: Path) -> "list[Path]":
     return sorted(found)
 
 
-def refuse_toolchain(root: Path, also: "tuple" = ()) -> None:
+def refuse_toolchain(
+    root: Path, also: "tuple" = (), uses: "tuple" = ()
+) -> None:
     """Refuse before a build, test run or benchmark of *root* is started if
     something it works on leaves the project through a link it should not.
 
@@ -1162,6 +1171,10 @@ def refuse_toolchain(root: Path, also: "tuple" = ()) -> None:
     under ``build/`` links ``bin/python`` to the system's). jm's own writes
     there are still asked, by the write hook.
 
+    *uses* names the output directories this run cannot do without. Only
+    those are asked whether they can be entered: a closed ``dist/`` does not
+    stop a test run. One that can be entered and not listed works.
+
     >>> import tempfile
     >>> base = Path(tempfile.mkdtemp())
     >>> (base / "fast").mkdir(); (base / "p").mkdir()
@@ -1171,8 +1184,12 @@ def refuse_toolchain(root: Path, also: "tuple" = ()) -> None:
     """
     # A tool jm starts writes in them and cannot do it where this process
     # cannot even enter: one clear line now, not the tool's own failure.
-    for name in DISPOSABLE:
-        enterable(root / name, needs("the directory the toolchain writes in"))
+    for name in uses:
+        enterable(
+            root / name,
+            needs("the directory the toolchain writes in"),
+            listed=False,
+        )
     paths = [root / "compile_commands.json", root / "just-makeit.toml"]
     for name in _OWNED_TREES:
         paths += [root / name, *_links_below(root / name)]
