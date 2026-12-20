@@ -771,7 +771,7 @@ def run(
         # as `apply` itself does.
         from . import _linkcheck
 
-        for _comp in C.components(cfg):
+        for _comp in C.object_order(cfg):
             _srcs = _linkcheck.binding_sources(snap, cfg, _comp)
             if any(
                 s.relative_to(snap).as_posix() in unreconciled for s in _srcs
