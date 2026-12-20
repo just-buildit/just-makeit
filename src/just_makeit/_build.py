@@ -18,7 +18,7 @@ from . import _config as C
 from . import _incpath as INC
 from . import _links as LK
 from . import _testrun
-from ._bench import _project_python, extension_dirs
+from ._bench import _project_python, build_writes
 
 # gh-1896. Packaging runs under the PROJECT's interpreter, because
 # just_buildit lives in the project's environment, not in jm's own (a
@@ -127,7 +127,7 @@ def cmd_build(rest: list[str]) -> None:
     # gh-2947: cmake, make and the packaging are processes of their own.
     LK.ready_toolchain(
         root,
-        writes=(*extension_dirs(root), *rest[:1]),
+        writes=(*build_writes(root), *rest[:1]),
         uses=("build", *(rest[:1] or ("dist",))),
     )
     python = _project_python(root)
@@ -275,7 +275,9 @@ def cmd_test(rest: list[str]) -> None:
     runs CTest and then the Python suite, as before.
     """
     root = Path.cwd()
-    LK.ready_toolchain(root, writes=extension_dirs(root), uses=("build",))
+    LK.ready_toolchain(
+        root, writes=build_writes(root, tests=True), uses=("build",)
+    )
 
     if _backend(root) == "make":
         if rest:

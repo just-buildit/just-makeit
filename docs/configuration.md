@@ -2792,13 +2792,19 @@ command's changes inside the project are undone.**
     a place they write:
 
     - the directory the build puts an extension module in -- `src/<pkg>/` for
-        a standalone object, the module's package directory for a module. A
-        linked extension *file* is fine: the linker replaces the link;
+        a standalone object, the module's package directory for a module. For
+        a module whose CMakeLists is yours (`no_generate`), jm does not ask;
+    - an extension file there (`<name>.*.so`, `.pyd`) that is a link to a
+        missing or empty file, which GNU ld writes through. A link to one with
+        content is fine: the linker replaces the link;
+    - with the `make` backend, for `jm test`, a `test_<name>_core` in the
+        project's root that is such a link;
     - `benchmarks/history/`, for a `jm bench` that saves a snapshot;
     - the output directory you name: `jm build DIR`.
 
-    Python caches bytecode beside a package it imports, so when a package
-    under `src/` or `tests/` is outside, the run writes no bytecode at all.
+    Python caches bytecode beside a package it imports, so when a directory
+    under `src/` or `tests/` is outside, a data directory included, the run
+    writes no bytecode at all.
 
 - A linked `.venv` is the project's environment. `jm install-deps` refuses
     one linked out of the project, because `python -m venv --clear` would

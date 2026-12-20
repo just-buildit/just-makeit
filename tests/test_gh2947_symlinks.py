@@ -58,6 +58,7 @@ import os
 import re
 import shutil
 import sys
+import sysconfig
 from collections import Counter
 from pathlib import Path
 from unittest import mock
@@ -1962,8 +1963,8 @@ def test_no_program_is_started_on_a_link_that_leaves_the_project(
 
 
 def test_the_build_puts_extensions_where_it_is_asked_about(tmp_path):
-    """`_bench.extension_dirs` against a real build: every directory under
-    ``src/`` that holds an extension afterwards, and no other."""
+    """`_bench.extensions` against a real build: every extension under
+    ``src/`` afterwards, and no other."""
     from just_makeit import _bench
 
     _ok(tmp_path, "new", "p", "--object", "eng")
@@ -1992,10 +1993,16 @@ def test_the_build_puts_extensions_where_it_is_asked_about(tmp_path):
     _ok(root, "apply")
 
     _ok(root, "build")
-    held = {p.parent for p in (root / "src").rglob("*.so")}
-    held |= {p.parent for p in (root / "src").rglob("*.pyd")}
-    assert held == set(_bench.extension_dirs(root))
-    assert held == {root / "src/p" / d for d in ("", "flat", "dsp/filters")}
+    held = {
+        p.with_name(p.name.split(".")[0])
+        for pattern in ("*.so", "*.pyd")
+        for p in (root / "src").rglob(pattern)
+    }
+    assert held == set(_bench.extensions(root))
+    assert held == {
+        root / "src/p" / f
+        for f in ("eng", "flat/flat", "dsp/filters/filters", "flat/guest")
+    }
 
 
 @pytest.mark.parametrize("backend", ["cmake", "make"])
@@ -2059,6 +2066,80 @@ def test_a_place_a_run_only_reads_may_be_linked_out(
         _ok(root, verb)
         assert _bytes_of(theirs, pycache=True) == was, verb
     assert not extension.is_symlink(), "the linker replaces it"
+
+
+_SUFFIX = sysconfig.get_config_var("EXT_SUFFIX")
+
+
+@pytest.mark.parametrize("target", ["missing", "empty", "with content"])
+@pytest.mark.parametrize(
+    "rel, backend",
+    [
+        (f"src/p/eng{_SUFFIX}", "cmake"),
+        (f"src/p/dsp/filters/filters{_SUFFIX}", "cmake"),
+        (f"src/p/eng{_SUFFIX}", "make"),
+        ("test_eng_core", "make"),
+    ],
+    ids=["cmake-object", "cmake-module", "make-object", "make-test"],
+)
+def test_a_file_the_linker_writes_linked_out(tmp_path, rel, backend, target):
+    """GNU ld writes its output through a link to a missing or an empty
+    file, and replaces a link to one with content. By the real toolchain,
+    beside links to nowhere that no build writes."""
+    _ok(tmp_path, "new", "p", "--object", "eng", "--build-system", backend)
+    root = tmp_path / "p"
+    no_repair(root)
+    if backend == "cmake":
+        _ok(root, "module", "dsp.filters")
+        _ok(root, "object", "fir", "--module", "dsp.filters")
+    theirs = tmp_path / "theirs"
+    theirs.mkdir()
+    output = root / rel
+    there = theirs / output.name
+    if target != "missing":
+        there.write_bytes(_THEIRS if target == "with content" else b"")
+        # Older than the sources, or `make` has nothing to do.
+        os.utime(there, (0, 0))
+    output.symlink_to(there)
+    beside = [
+        output.with_name(n)
+        for n in (f"other{_SUFFIX}", "eng.so.bak", "eng_old.so", "filters.txt")
+    ]
+    for link in beside:
+        link.symlink_to(theirs / f"not {link.name}")
+    was = _bytes_of(theirs)
+
+    verbs = ["test", "bench"] if backend == "cmake" else ["test"]
+    # `jm build` links no test program, and copies every link of the package
+    # into the wheel, where one to nowhere fails on main too.
+    if rel != "test_eng_core":
+        verbs.append("build")
+    for verb in verbs:
+        if target == "with content":
+            if verb == "build":
+                for link in beside:
+                    link.unlink()
+            _ok(root, verb)
+            assert not output.is_symlink(), "the linker replaces it"
+        else:
+            r = run_cli(verb, cwd=root)
+            assert r.returncode == 1, (verb, r.stdout, r.stderr)
+            assert f"error: {output} is a symlink to {there}" in r.stderr
+            assert output.is_symlink()
+        assert _bytes_of(theirs) == was, verb
+
+
+def test_bench_check_reads_a_linked_history(tmp_path):
+    """It compares with a snapshot and saves none, so it is not refused."""
+    _ok(tmp_path, "new", "p", "--object", "eng")
+    root = tmp_path / "p"
+    _ok(root, "bench", "--c-only")
+    there = _link_out(root, "benchmarks/history")
+    was = _bytes_of(there)
+    assert was, "a snapshot to compare with"
+
+    r = _ok(root, "bench", "--c-only", "--check", "--threshold", "1000000")
+    assert "eng" in r.stdout and _bytes_of(there) == was
 
 
 @pytest.mark.parametrize("name", _links.DISPOSABLE)
