@@ -2196,8 +2196,14 @@ sees. A closed handle's own `RuntimeError` still propagates untouched.
 The `.pyi` annotates the param `object | None` (`object` under
 `required = true`, below). The `header` key injects
 `#include "path/hdr.h"` into the object's `_core.h` alongside the gh-170
-`depends_on` includes (skipped when the file doesn't exist under
-`native/inc`). A view's params are included the same way (gh-3001): its
+`depends_on` includes. When the file doesn't exist under `native/inc` the
+line is left out, and `apply` and `status` say so in a note (`OMITTED HEADER`,
+gh-3003), as `jm object`, `jm view` and `jm method` do. It is never an error: jm
+cannot know what your build supplies. Write the file and run `jm apply`, or, when
+the type comes from elsewhere, declare or include it in that `_core.h`; the note
+stops once that file includes the header, spelled as `header` is, or names the
+type, which a comment can do. A type that needs no
+header (`void *`, `uint8_t *`) gets none. A view's params are included the same way (gh-3001): its
 own `init_params` in the `_core.h` that declares its `create_fn` (the
 parent's, or the `create_core` object's), and its methods' params in the
 parent's. jm tags the line it writes
