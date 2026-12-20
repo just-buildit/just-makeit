@@ -46,12 +46,20 @@ class RecordField(NamedTuple):
     doc: str
 
 
-def parse_result_field(val: str) -> dict:
+def parse_result_field(val: str, face: str) -> dict:
     """Parse one ``--result-field name:type[:doc]`` argument.
 
     ``jm method`` and ``jm function`` both take this flag and each had its own
     copy of the split-and-validate, so gh-646's optional third component would
     have had to be added twice.
+
+    Parameters
+    ----------
+    val : str
+        The flag's argument.
+    face : str
+        ``"method"`` or ``"function"``, the command reading it: an array
+        type is refused naming what that command takes instead.
 
     Raises
     ------
@@ -61,9 +69,9 @@ def parse_result_field(val: str) -> dict:
 
     Examples
     --------
-    >>> parse_result_field("enob:double")
+    >>> parse_result_field("enob:double", "method")
     {'name': 'enob', 'type': 'double'}
-    >>> parse_result_field("enob:double:Effective bits.")
+    >>> parse_result_field("enob:double:Effective bits.", "method")
     {'name': 'enob', 'type': 'double', 'doc': 'Effective bits.'}
     """
     if ":" not in val:
@@ -71,9 +79,11 @@ def parse_result_field(val: str) -> dict:
     # At most two splits, so the doc itself may contain colons.
     name, ctype, *rest = val.split(":", 2)
     if ctype not in T._CTYPE_META:
+        hint = T.result_field_array_hint(ctype, face)
         raise ValueError(
             f"--result-field type '{ctype}' is not a scalar.\n"
-            f"Supported: {', '.join(sorted(T._CTYPE_META))}"
+            + (f"{hint}\n" if hint else "")
+            + f"Supported: {', '.join(sorted(T._CTYPE_META))}"
         )
     out = {"name": name, "type": ctype}
     doc = rest[0].strip() if rest else ""

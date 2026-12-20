@@ -156,6 +156,6 @@ class TestRoundTrip:
                 specs.append(toks[1])
 
         # The function's two fields are emitted too; the method's come first.
-        parsed = [_record.parse_result_field(s) for s in specs]
+        parsed = [_record.parse_result_field(s, "method") for s in specs]
         assert parsed[: len(original)] == original
         assert {"name": "idx", "type": "int"} in parsed

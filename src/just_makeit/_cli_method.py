@@ -600,7 +600,9 @@ def run(args: list[str]) -> None:
                 )
                 sys.exit(1)
             try:
-                result_fields.append(_record.parse_result_field(remaining[i]))
+                result_fields.append(
+                    _record.parse_result_field(remaining[i], "method")
+                )
             except ValueError as exc:
                 print(f"error: {exc}", file=sys.stderr)
                 sys.exit(1)
