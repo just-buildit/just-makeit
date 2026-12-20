@@ -2055,12 +2055,8 @@ def test_a_place_a_run_only_reads_may_be_linked_out(
         (theirs / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.move(root / rel, theirs / rel)
         (root / rel).symlink_to(theirs / rel)
-    with (theirs / "native/src/eng/eng_core.c").open(
-        "a", encoding="utf-8"
-    ) as fh:
-        fh.write("/* so it is linked again */\n")
-    # Older than that source by more than the second it may have been built
-    # in: macOS's make 3.81 compares whole seconds, and links nothing again.
+    # Older than its sources, so it is linked again -- by more than the second
+    # it was built in: macOS's make 3.81 compares whole seconds.
     os.utime(theirs / extension.relative_to(root), (0, 0))
     monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
     was = _bytes_of(theirs, pycache=True)
@@ -2632,7 +2628,13 @@ def test_a_write_relative_to_a_descriptor_is_asked_where_it_lands(
         assert _bytes_of(theirs) == was
         (root / "d/x").write_bytes(b"own")
         with _links.confined(root):
-            _by_fd(name)(inside)
+            if getattr(os, name) in os.supports_dir_fd:
+                _by_fd(name)(inside)
+            else:
+                # Python's own answer, passed on: 3.12 on macOS is built
+                # without `mkfifoat`, where 3.13 has it.
+                with pytest.raises(NotImplementedError):
+                    _by_fd(name)(inside)
     finally:
         os.close(fd)
         os.close(inside)
