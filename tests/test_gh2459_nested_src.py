@@ -1524,3 +1524,132 @@ def test_the_wait_fails_closed(tmp_path, monkeypatch):
     monkeypatch.setattr(INC, "relocations", broken)
     with pytest.raises(RuntimeError, match="cannot read the record"):
         _cli._refuse_while_files_wait(["object", "amp"])
+
+
+# ── 8. a hand-written module's objects (gh-3003) ────────────────────────────
+
+#: The author's own header, under a guard jm never renders.
+_HAND_H = (
+    "#ifndef HAND_SRC_H\n#define HAND_SRC_H\n"
+    "typedef struct { int n; } p_src_state_t;\n#endif\n"
+)
+
+
+def _hand_module(tmp_path: Path, layout: str) -> "tuple[Path, Path]":
+    """A project declaring ``gen`` ``no_generate`` over ``src``, of which the
+    author has written the header alone; and that header."""
+    _jm(tmp_path, "new", "p")
+    root = tmp_path / "p"
+    _declare(root, layout)
+    toml = root / "just-makeit.toml"
+    toml.write_text(
+        toml.read_text("utf-8") + '\n[module.gen]\nobjects = ["src"]\n'
+        'no_generate = true\nno_generate_reason = "by hand"\n\n[src]\n',
+        "utf-8",
+    )
+    header = INC.core_h(root, "src", C.load(root))
+    header.parent.mkdir(parents=True)
+    header.write_text(_HAND_H, "utf-8")
+    return root, header
+
+
+@pytest.mark.parametrize("layout", ["", "mirrored", "nested"])
+def test_a_hand_written_modules_object_is_not_asked_whose_it_is(
+    tmp_path, layout
+):
+    """`apply` writes nothing for an object of a ``no_generate`` module, so
+    the header its author wrote is not in the way. The exemption covered
+    the module's own name and not its objects."""
+    root, header = _hand_module(tmp_path, layout)
+    for _ in range(2):
+        _jm(root, "apply")
+        assert header.read_text("utf-8") == _HAND_H
+        assert list(header.parent.iterdir()) == [header]
+        assert not INC.src_path(root, "src", C.load(root)).exists()
+    _jm(root, "status", "--check")
+
+
+@pytest.mark.parametrize("layout", ["", "mirrored", "nested"])
+def test_dropping_no_generate_asks_whose_the_header_is(tmp_path, layout):
+    """The rule still holds: once jm would generate there, the author's
+    header is one jm cannot show is its own -- an `apply` that wrote
+    nothing recorded no placing."""
+    root, header = _hand_module(tmp_path, layout)
+    _jm(root, "apply")
+    toml = root / "just-makeit.toml"
+    text, n = re.subn(
+        r"^no_generate.*\n", "", toml.read_text("utf-8"), flags=re.M
+    )
+    assert n == 2
+    toml.write_text(text, "utf-8")
+    before = _digest(root)
+    r = run_cli("apply", cwd=root)
+    assert r.returncode != 0, r.stdout
+    assert "already hold" in r.stderr and "src_core.h" in r.stderr, r.stderr
+    assert _digest(root) == before
+
+
+def test_a_hand_written_object_never_moves_onto_a_foreign_header(tmp_path):
+    """An object jm placed, then taken over by hand, still moves with its
+    module's package -- and not into a directory holding someone else's."""
+    _jm(tmp_path, "new", "p")
+    root = tmp_path / "p"
+    _declare(root, "nested")
+    _jm(root, "module", "gen")
+    _jm(root, "object", "src", "--module", "gen")
+    _jm(root, "apply")
+    frag = root / "modules" / "gen.toml"
+    text = frag.read_text("utf-8")
+    assert text.count("[module.gen]\n") == 1
+    frag.write_text(
+        text.replace(
+            "[module.gen]\n",
+            '[module.gen]\nno_generate = true\npackage = "other"\n'
+            'no_generate_reason = "by hand"\n',
+        ),
+        "utf-8",
+    )
+    # Header-only now: with a source directory there, jm asks about that
+    # first, and refuses before it looks at where the header would land.
+    shutil.rmtree(root / "native" / "src" / "gen")
+    foreign = INC.core_h(root, "src", C.load(root))
+    assert "other/src" in foreign.as_posix()
+    foreign.parent.mkdir(parents=True)
+    foreign.write_text(_HAND_H, "utf-8")
+    before = _digest(root)
+    r = run_cli("apply", cwd=root)
+    assert r.returncode != 0, r.stdout
+    assert f"already hold {INC.core_rel('src', C.load(root))}" in " ".join(
+        r.stderr.split()
+    ), r.stderr
+    assert _digest(root) == before
+
+
+def test_an_object_jm_placed_stays_recorded_once_it_is_by_hand(tmp_path):
+    """jm put these files where they are, and still knows it after
+    ``no_generate``: a new ``package`` is refused while they are there.
+    Forgotten, `apply` recorded the new package and left them behind."""
+    _jm(tmp_path, "new", "p")
+    root = tmp_path / "p"
+    _declare(root, "nested")
+    _jm(root, "module", "gen")
+    _jm(root, "object", "src", "--module", "gen")
+    _jm(root, "apply")
+    frag = root / "modules" / "gen.toml"
+
+    def declare(lines: str) -> None:
+        text = frag.read_text("utf-8")
+        assert text.count("[module.gen]\n") == 1
+        frag.write_text(
+            text.replace("[module.gen]\n", f"[module.gen]\n{lines}"), "utf-8"
+        )
+
+    declare('no_generate = true\nno_generate_reason = "by hand"\n')
+    _jm(root, "apply")
+    assert C.load(root)["module"]["gen"]["applied_objects"] == ["src"]
+    declare('package = "other"\n')
+    before = _digest(root)
+    r = run_cli("apply", cwd=root)
+    assert r.returncode != 0, r.stdout
+    assert "last placed `src` at native/src/gen/src/" in r.stderr, r.stderr
+    assert _digest(root) == before

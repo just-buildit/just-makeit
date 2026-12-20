@@ -10286,6 +10286,9 @@ def record_applied(
       package, under ``nested`` only -- where a member's source directory is
       its module's, not the flat ``native/src/<name>`` -- so a member
       declared since is not taken as placed (`_incpath.placed`);
+      An object of a ``no_generate`` module is not one `apply` places, so
+      it is never added (gh-3003): the files are the author's, and a record
+      claiming them would let jm write there once the key is dropped;
     - ``[module.X] applied_reexports`` (:data:`APPLIED_REEXPORTS`), in
       every layout: the ``reexports`` submodules whose import this `apply`
       rendered into the module's ``__init__.py``, removed when there are
@@ -10319,6 +10322,12 @@ def record_applied(
     for mod in modules(cfg):
         table = cfg.setdefault("module", {}).setdefault(mod, {})
         nested = now == "nested"
+        had = table.get(INC.APPLIED_OBJECTS, ())
+        members = [
+            o
+            for o in module_objects(cfg, mod)
+            if o in had or not is_no_generate_module(cfg, mod)
+        ]
         wants = (
             (
                 INC.APPLIED_PACKAGE,
@@ -10328,7 +10337,7 @@ def record_applied(
             ),
             (
                 INC.APPLIED_OBJECTS,
-                sorted(module_objects(cfg, mod)) if nested else None,
+                sorted(members) if nested else None,
             ),
             (APPLIED_REEXPORTS, sorted(module_reexports(cfg, mod)) or None),
         )
