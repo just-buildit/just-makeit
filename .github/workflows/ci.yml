@@ -241,13 +241,17 @@ jobs:
           # biggest shard is set by where they hash; of N = 3..8 only 6
           # and 8 leave the biggest under 5k worker-s (44%), where 3 and
           # 4 leave it near 7k (61-63%, 80% on a 1.3x slow draw).
+          # gh-2947's tests grew the plain suite as well (run 50616488642,
+          # 2026-12-20): arm unsharded took 30-42 min of 55 and one leg
+          # tripped the margin, so it runs in 2; ubuntu-latest in 2 took up
+          # to 34 of 50 (68%), so it runs in 3.
           MATRIX: >-
             {"os": ["ubuntu-latest", "macos-latest", "ubuntu-24.04-arm"],
             "exclude": [{"os": "macos-latest", "python-version": "3.9"}],
             "include": [
-            {"os": "ubuntu-latest", "shards": 2, "timeout": 50},
+            {"os": "ubuntu-latest", "shards": 3, "timeout": 50},
             {"os": "macos-latest", "shards": 3, "timeout": 50},
-            {"os": "ubuntu-24.04-arm", "timeout": 55},
+            {"os": "ubuntu-24.04-arm", "shards": 2, "timeout": 55},
             {"os": "ubuntu-latest", "python-version": "middle",
             "verb_gate_full": true, "shards": 6}]}
           LEGS_EXAMPLES: >-

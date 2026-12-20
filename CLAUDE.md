@@ -542,8 +542,8 @@ just-buildit/.github README under "Makefile standard".
     budget (`timeout`) and `shards` are an `include` in that `MATRIX`
     (gh-2949): the job's `timeout-minutes` and its last step,
     `make ci-leg-margin` (fails past 75% of the budget, naming the CPU),
-    read the one value, and ubuntu-latest and macOS run the suite in two
-    shards (`make test TEST_SHARD=K/N`). The examples
+    read the one value, and every OS runs the suite in the shards it
+    declares there (`make test TEST_SHARD=K/N`). The examples
     build at the middle Python everywhere and the newest on ubuntu and
     Windows. Windows: the examples, under clang-cl, in a job that feeds
     `CI passed` (see the Windows section).
