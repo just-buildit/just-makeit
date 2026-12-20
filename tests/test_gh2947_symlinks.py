@@ -59,6 +59,7 @@ import re
 import shutil
 import sys
 import sysconfig
+import tempfile
 from collections import Counter
 from pathlib import Path
 from unittest import mock
@@ -2650,6 +2651,118 @@ def test_a_tree_outside_the_project_is_still_cleared_by_rmtree(tmp_path):
     with _links.confined(root):
         shutil.rmtree(scratch)
     assert not scratch.exists()
+
+
+@pytest.mark.skipif(
+    os.open not in os.supports_dir_fd, reason="no dir_fd on this platform"
+)
+def test_a_mode_reset_inside_rmtree_is_part_of_it(tmp_path, monkeypatch):
+    """`TemporaryDirectory` resets the mode of what it may not delete, on
+    macOS by name relative to a descriptor. `jm status` cleans up its copy
+    of a read-only directory that way, and was refused. The same call with
+    no `rmtree` under way is refused above."""
+    root, _ = _probe_tree(tmp_path)
+    scratch = tmp_path / "scratch"
+    (scratch / "data").mkdir(parents=True)
+    (scratch / "data/f").write_bytes(b"jm")
+    real, refused = os.unlink, []
+
+    def unlink(path, *args, **kwargs):
+        # Injected, so that it happens as root too.
+        if os.path.basename(path) == "f" and not refused:
+            refused.append(path)
+            raise PermissionError(13, "injected", path)
+        return real(path, *args, **kwargs)
+
+    def reset(_func, path, _exc):
+        fd = os.open(os.path.dirname(path), os.O_RDONLY)
+        try:
+            os.chmod(os.path.basename(path), 0o700, dir_fd=fd)
+            os.unlink(os.path.basename(path), dir_fd=fd)
+        finally:
+            os.close(fd)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    handler = "onexc" if sys.version_info >= (3, 12) else "onerror"
+    with _links.confined(root):
+        shutil.rmtree(scratch, **{handler: reset})
+    assert refused and not scratch.exists()
+
+
+@pytest.mark.parametrize("shape", ["f", "sub/", "sub/f", "sub/deeper/f"])
+def test_a_temporary_directory_holding_a_read_only_one_is_removed(
+    tmp_path, monkeypatch, shape
+):
+    """`TemporaryDirectory` itself, over each thing a read-only directory can
+    hold: a directory it may not delete gets a second `rmtree`."""
+    root, _ = _probe_tree(tmp_path)
+    refused = []
+
+    def held(real):
+        def call(path, *args, dir_fd=None):
+            parent = os.path.dirname(path) or "."
+            at = os.stat(parent if dir_fd is None else dir_fd)
+            if not at.st_mode & 0o200:
+                # Said here, so that root is refused too.
+                refused.append(path)
+                raise PermissionError(13, "read-only parent", path)
+            return real(path, *args, dir_fd=dir_fd)
+
+        return call
+
+    for name in ("unlink", "rmdir"):
+        monkeypatch.setattr(os, name, held(getattr(os, name)))
+    with _links.confined(root):
+        with tempfile.TemporaryDirectory(dir=tmp_path) as tmp:
+            data = Path(tmp) / "data"
+            if shape.endswith("/"):
+                (data / shape).mkdir(parents=True)
+            else:
+                (data / shape).parent.mkdir(parents=True)
+                (data / shape).write_bytes(b"jm")
+            for d in [p for p in data.rglob("*") if p.is_dir()] + [data]:
+                d.chmod(0o500)
+    assert refused and not Path(tmp).exists()
+
+
+@pytest.mark.skipif(
+    os.open not in os.supports_dir_fd, reason="no dir_fd on this platform"
+)
+def test_an_rmtree_by_descriptor_is_not_a_step_of_itself(tmp_path):
+    root, theirs = _probe_tree(tmp_path)
+    (theirs / "kept").mkdir()
+    (theirs / "kept/f").write_bytes(b"theirs")
+    fd = os.open(theirs, os.O_RDONLY)
+    # `rmtree` takes a `dir_fd` from Python 3.11.
+    answer = (
+        _links.OutsideProject if sys.version_info >= (3, 11) else TypeError
+    )
+    try:
+        with pytest.raises(answer), _links.confined(root):
+            shutil.rmtree("kept", dir_fd=fd)
+    finally:
+        os.close(fd)
+    assert (theirs / "kept/f").read_bytes() == b"theirs"
+
+
+def test_no_source_gives_rmtree_a_handler():
+    """What a handler does inside an `rmtree` is taken for a step of it, so
+    jm passes none: the standard library's follows no link."""
+    src = Path(_links.__file__).parent
+    calls = [
+        node
+        for path in src.glob("*.py")
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Call)
+        and getattr(node.func, "attr", getattr(node.func, "id", ""))
+        == "rmtree"
+    ]
+    assert calls
+    for call in calls:
+        assert len(call.args) == 1, ast.unparse(call)
+        assert {k.arg for k in call.keywords} <= {"ignore_errors"}, (
+            ast.unparse(call)
+        )
 
 
 @pytest.mark.skipif(

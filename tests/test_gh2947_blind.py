@@ -147,6 +147,10 @@ def project(tmp_path_factory, tmp_path):
 def _plant(root: Path, place: str) -> None:
     (root / place).mkdir(parents=True, exist_ok=True)
     (root / place / "theirs.txt").write_text("theirs\n", encoding="utf-8")
+    # A directory too: deleting a copy of one from a read-only parent takes
+    # the standard library another way than deleting a file does.
+    (root / place / "inner").mkdir(exist_ok=True)
+    (root / place / "inner/theirs.txt").write_text("in\n", encoding="utf-8")
 
 
 def _tree(root: Path, leave: str = "") -> "dict[str, bytes]":
@@ -495,7 +499,10 @@ def test_new_does_not_write_into_a_directory_it_cannot_see_into(
     errors = [x for x in r.stderr.splitlines() if x.startswith("error:")]
     assert r.returncode == 1 and len(errors) == 1, r.stdout + r.stderr
     assert "Traceback" not in r.stderr and str(tmp_path / "p") in errors[0]
-    assert [x.name for x in (tmp_path / "p").iterdir()] == ["theirs.txt"]
+    assert {x.name for x in (tmp_path / "p").iterdir()} == {
+        "inner",
+        "theirs.txt",
+    }
 
 
 @pytest.mark.parametrize("how", _unlistable.MODES)
