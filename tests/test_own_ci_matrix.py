@@ -555,7 +555,7 @@ def _test_step(name: str) -> dict:
 class TestEachLegHasOneBudget:
     """gh-2949: a leg's budget is its `timeout`, declared once per OS in the
     `legs` MATRIX; the job's `timeout-minutes` and the margin step read that
-    one value, and the slow OSes run in shards that partition the suite."""
+    one value, and an OS's shards partition the suite."""
 
     def test_the_job_and_the_margin_read_the_declared_budget(self) -> None:
         assert _jobs()["test"]["timeout-minutes"] == "${{ matrix.timeout }}"
