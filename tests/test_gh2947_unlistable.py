@@ -530,27 +530,32 @@ def test_a_refusal_raised_while_putting_back_does_not_replace_the_error(
 
 def test_the_refusal_is_said_before_what_was_put_back(tmp_path, monkeypatch):
     """On a terminal the two streams are one: the reason comes first."""
-    import contextlib
-    import io
-
     from just_makeit import _cli
 
     (tmp_path / "just-makeit.toml").write_text("", encoding="utf-8")
     (tmp_path / "kept.c").write_text("kept\n", encoding="utf-8")
+    order = []
 
     def command():
         (tmp_path / "kept.c").write_text("jm\n", encoding="utf-8")
         raise LK.Unlistable(tmp_path / "data", OSError(errno.EIO, "io"))
 
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(sys, "argv", ["jm", "apply"])
+    def noted(what, real):
+        def call(*a):
+            order.append(what)
+            return real(*a)
+
+        return call
+
     monkeypatch.setattr(_cli, "_main", command)
-    said = io.StringIO()
-    with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
-        with pytest.raises(SystemExit):
-            _cli.main()
-    error, put_back = said.getvalue().splitlines()
-    assert error.startswith("error:") and "put back the 1 file" in put_back
+    monkeypatch.setattr(_cli, "_stop", noted("said", _cli._stop))
+    rollback = noted("put back", _undo.Undo.rollback)
+    monkeypatch.setattr(_undo.Undo, "rollback", rollback)
+
+    r = run_cli("apply", cwd=tmp_path)
+
+    assert r.returncode == 1 and r.stderr.startswith("error:"), r.stderr
+    assert "put back the 1 file" in r.stdout and order == ["said", "put back"]
     assert (tmp_path / "kept.c").read_text(encoding="utf-8") == "kept\n"
 
 
