@@ -1106,11 +1106,27 @@ def test_flag_keys_are_the_registries_bools():
 
 
 DOCS = Path(__file__).parent.parent / "docs"
+EXAMPLES = Path(__file__).parent.parent / "src/just_makeit/examples"
 
 #: A documented bool that is not a jm manifest key (another tool's
-#: setting quoted in the docs), with why. Empty today; a row whose key
-#: the docs no longer show as a bool is stale.
-_DOC_BOOLS_NOT_JM: "dict[str, str]" = {}
+#: setting quoted in the docs), with why. A row whose key the docs no
+#: longer show as a bool is stale.
+_DOC_BOOLS_NOT_JM: "dict[str, str]" = {
+    "show_source": "a mkdocstrings option, in a generated zensical.toml",
+}
+
+
+def _doc_pages() -> "list[Path]":
+    """The pages the site is built from, each at its source.
+
+    ``docs/examples/`` is skipped: it is gitignored, and ``make docs-check``
+    copies the example READMEs there, so reading it made the answer depend
+    on whether the docs had been built in this tree. The READMEs are read
+    where they are written instead.
+    """
+    generated = DOCS / "examples"
+    pages = [p for p in DOCS.rglob("*.md") if generated not in p.parents]
+    return sorted(pages) + sorted(EXAMPLES.glob("*/README.md"))
 
 
 def _documented_bools() -> "dict[str, set[str]]":
@@ -1122,9 +1138,9 @@ def _documented_bools() -> "dict[str, set[str]]":
     out: "dict[str, set[str]]" = {}
     row = re.compile(r"^\|\s*`([a-z_]+)`\s*\|\s*(?:bool|boolean)\b", re.M)
     line = re.compile(r"^\s*([a-z_]+)\s*=\s*(?:true|false)\b", re.M)
-    for page in sorted(DOCS.rglob("*.md")):
+    for page in _doc_pages():
         text = page.read_text(encoding="utf-8")
-        rel = page.relative_to(DOCS).as_posix()
+        rel = page.relative_to(DOCS.parent).as_posix()
         for m in (*row.finditer(text), *line.finditer(text)):
             out.setdefault(m.group(1), set()).add(rel)
     return out
