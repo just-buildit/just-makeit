@@ -524,12 +524,15 @@ def src_dirs(root: Path, cfg: dict) -> "list[Path]":
     matched in the tree.
     """
     base = src_root(root)
+    why = LK.check("the project's source directories")
     found = (
-        {p for p in base.iterdir() if p.is_dir()} if base.is_dir() else set()
+        {p for p in base.iterdir() if LK.is_dir(p, why)}
+        if LK.is_dir(base, why)
+        else set()
     )
     for name in native_names(cfg):
         d = src_path(root, name, cfg)
-        if d.is_dir():
+        if LK.is_dir(d, why):
             found.add(d)
     return sorted(found)
 

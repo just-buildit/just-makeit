@@ -20,8 +20,9 @@ read from the source -- is run on its own, and must stop:
     directory, and leave every byte of the project as it was.
 
 An entry the table lists whose listing never fired fails: it proves nothing.
-The one listing that goes on is `_apply.walk`, the undo record
-(`_links.walk(lenient=True)`); the same run shows the command carrying on.
+A listing whose reason lets it go on (the undo record, a check that can
+leave the directory out) is declared so, and the same run shows the command
+carrying on.
 
 GATE: the table holds exactly the functions that call `LK.rglob`, `walk`,
       `files`, `glob` or `copytree`, so a new listing is tested the day it is
@@ -326,8 +327,8 @@ def _table() -> "dict[str, tuple]":
         ),
         "_build.py:cmd_dry_run": _command(
             ("dry-run",),
-            kind="check",
-            reason="the C sources a build would compile | the Python files a build would package | the stubs a build would package",
+            kind="needs",
+            reason="the files a build would compile or package",
             rule="refuse",
         ),
         "_cfmt.py:_generated_c_files": _call(

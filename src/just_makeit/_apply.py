@@ -241,9 +241,9 @@ def walk(root: Path, *, why: "LK.Why"):
 
     *why* says what the walk is for (`_links.record`, or `_links.rollback`
     when a failed command is being put back), and `_links` answers a
-    directory that cannot be read: a disposable one is left out silently,
-    one jm writes in or the manifest names stops the command, and any other
-    is left out and named once. What is left out is not in the record, so
+    directory that cannot be read (`_links.verdict`): a disposable one is
+    left out silently, any other is left out and named once, and one jm
+    generates from that cannot even be entered stops the command. What is left out is not in the record, so
     the write hook refuses jm any change in it (`_links.UnrecordedWrite`).
 
     >>> import tempfile

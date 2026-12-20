@@ -115,16 +115,17 @@ def _ensure_built(root: Path, build_dir: Path) -> None:
     _cmake_build(root, build_dir)
 
 
-def _refuse_outputs(root: Path, also: tuple = ()) -> None:
+def _refuse_outputs(root: Path, also: tuple = (), uses: tuple = ()) -> None:
     """Ask `_links` about everything a build of *root* works on (gh-2947).
 
     A ``.venv`` behind a link is the project's environment. The ``make``
     backend's Makefile may install numpy or pytest into it, which is what it
     is for. The ``cmake`` backend only runs the venv's interpreter, so when
     that venv is outside the project the interpreter is told to write no
-    bytecode there.
+    bytecode there. *uses*: the output directories it needs beside
+    ``build/`` (`_links.refuse_toolchain`).
     """
-    LK.refuse_toolchain(root, also=also)
+    LK.refuse_toolchain(root, also=also, uses=("build", *uses))
     if _backend(root) != "make":
         LK.keep_venv_read_only(root)
 
@@ -139,7 +140,7 @@ def cmd_build(rest: list[str]) -> None:
     """
     root = Path.cwd()
     # gh-2947: cmake, make and the packaging are processes of their own.
-    _refuse_outputs(root, also=tuple(rest[:1]))
+    _refuse_outputs(root, also=tuple(rest[:1]), uses=(*rest[:1],) or ("dist",))
     python = _project_python(root)
 
     if _backend(root) == "make":
@@ -331,14 +332,9 @@ def cmd_dry_run() -> None:
 
     # C sources
     native = INC.src_root(root)
-    if native.is_dir():
-        c_files = sorted(
-            LK.rglob(
-                native,
-                "*.c",
-                why=LK.check("the C sources a build would compile"),
-            )
-        )
+    why = LK.needs("the files a build would compile or package")
+    if LK.is_dir(native, why):
+        c_files = sorted(LK.rglob(native, "*.c", why=why))
         if c_files:
             print("  C sources:")
             for f in c_files:
@@ -352,19 +348,9 @@ def cmd_dry_run() -> None:
 
     # Python package
     src = root / "src"
-    if src.is_dir():
-        py_files = sorted(
-            LK.rglob(
-                src,
-                "*.py",
-                why=LK.check("the Python files a build would package"),
-            )
-        )
-        pyi_files = sorted(
-            LK.rglob(
-                src, "*.pyi", why=LK.check("the stubs a build would package")
-            )
-        )
+    if LK.is_dir(src, why):
+        py_files = sorted(LK.rglob(src, "*.py", why=why))
+        pyi_files = sorted(LK.rglob(src, "*.pyi", why=why))
         if py_files or pyi_files:
             print("  Python package:")
             for f in py_files + pyi_files:

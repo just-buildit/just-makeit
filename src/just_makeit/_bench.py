@@ -1446,7 +1446,11 @@ def run(
         print("error: no just-makeit.toml found.", file=sys.stderr)
         sys.exit(1)
     # gh-2947: cmake, pytest and the benchmarks are processes of their own.
-    LK.refuse_toolchain(root, also=() if build_dir is None else (build_dir,))
+    LK.refuse_toolchain(
+        root,
+        also=() if build_dir is None else (build_dir,),
+        uses=(build_dir or "build",),
+    )
     LK.keep_venv_read_only(root)
     # Resolved before anything builds, so a malformed budget is refused in
     # the first second rather than after a twenty-minute build.
