@@ -573,19 +573,8 @@ jobs:
         run: make tool-install
 
       # Off the CI image only (gh-1796): in it, the dev group is already
-      # installed from the snapshot, and jbx exists only to install it.
-      - name: Install jbx
-        if: ${{ !job.container.id }}
-        run: |
-          _JBS="https://just-buildit.github.io"
-          mkdir -p "$HOME/.local/bin"
-          curl -fsSL "${_JBS}/just-runit" -o "$HOME/.local/bin/just-runit"
-          chmod +x "$HOME/.local/bin/just-runit"
-          ln -sf just-runit "$HOME/.local/bin/jb"
-          ln -sf just-runit "$HOME/.local/bin/jbx"
-          ln -sf just-runit "$HOME/.local/bin/just-buildit"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-
+      # installed from the snapshot. install-deps-dev installs the runner it
+      # calls, with the runner's own installer (gh-3104).
       - name: Install system deps (Ubuntu)
         if: runner.os == 'Linux' && !job.container.id
         run: |

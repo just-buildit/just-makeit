@@ -88,7 +88,7 @@ INSTALL_DEPS_SOURCE ?= $(if $(filter Darwin,$(shell uname -s)),brew,apt)
 
 install-deps-dev: ## Install the dev-group system packages (bootstrap.toml)
 	@command -v jbx >/dev/null 2>&1 \
-	    || curl -sSL https://just-buildit.github.io/get-jb.sh | bash
+	    || curl -fsSL https://just-buildit.github.io/get-jb.sh | bash
 	PATH="$$HOME/.local/bin:$$PATH" \
 	    jbx install-deps -g $(INSTALL_DEPS_GROUP) -s $(INSTALL_DEPS_SOURCE)
 

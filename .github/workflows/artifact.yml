@@ -251,16 +251,14 @@ jobs:
       - name: Install pytest (needed by bundled examples and doctest steps)
         run: pip install pytest
 
+      # The runner's own installer, as a user runs it: where the script is
+      # served is the installer's to know. A copy of that URL here saved a
+      # docs page as `jbx` the day the site moved (gh-3104).
       - name: Install jbx
         run: |
-          _JBS="https://just-buildit.github.io"
-          mkdir -p "$HOME/.local/bin"
-          curl -fsSL "${_JBS}/just-runit" -o "$HOME/.local/bin/just-runit"
-          chmod +x "$HOME/.local/bin/just-runit"
-          ln -sf just-runit "$HOME/.local/bin/jb"
-          ln -sf just-runit "$HOME/.local/bin/jbx"
-          ln -sf just-runit "$HOME/.local/bin/just-buildit"
+          curl -fsSL https://just-buildit.github.io/get-jb.sh | bash
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/jbx" -h > /dev/null
 
       # ── TL;DR: run all bundled examples ─────────────────────────────────────
 
