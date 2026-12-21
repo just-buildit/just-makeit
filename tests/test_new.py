@@ -224,8 +224,7 @@ class TestJbToml:
     def test_install_deps_source(self, project):
         cfg = self._load(project)
         assert (
-            cfg["tools"]["install-deps"]["source"]
-            == "just-bashit:install-deps"
+            cfg["tools"]["install-deps"]["source"] == "just-runit:install-deps"
         )
 
     def test_install_deps_groups(self, project):

@@ -45,11 +45,9 @@ failure:
   ``.pth`` file linking the venv to the numpy this test runs under, the
   one the build is checked against.
 
-The first line installs jm itself, with the line the docs recommend:
-``jbx just-makeit:install`` (gh-2601). From PowerShell, jbx runs jm's
-``install.ps1`` dot-sourced in the session; on Windows this runner does
-the same, directly -- jbx is just-bashit's, and jm's CI does not depend on
-it -- in Windows PowerShell, and every ``jm`` line after it runs through
+The first line installs jm itself, with the line the docs give Windows:
+``irm .../install.ps1 | iex`` (gh-2601, gh-3104). On Windows this runner
+runs it in Windows PowerShell, and every ``jm`` line after it runs through
 the ``jm`` that install put on that session's PATH -- not this process's
 jm -- because "``jm`` is on PATH after the install" is the property the
 page promises. CI points it at the checkout: ``JM_INSTALL_PS1`` names the
@@ -256,21 +254,17 @@ def _venv_line(run: _Run, head: str, rest: list[str], cwd: Path) -> bool:
     return True
 
 
-#: The page's install line, and what jbx runs for it from PowerShell: the
-#: ``install`` script of jm's site in its ``.ps1`` form, dot-sourced in the
-#: calling session so its PATH change reaches it.
-_INSTALL_LINE = "jbx just-makeit:install"
+#: The page's install line: jm's Windows installer, run in the calling
+#: session so its PATH change reaches it.
 _INSTALL_PS1 = "https://just-buildit.github.io/just-makeit/install.ps1"
+_INSTALL_LINE = f"irm {_INSTALL_PS1} | iex"
 
 
 def _install_line(run: _Run, cwd: Path) -> None:
-    """Run the page's ``jbx just-makeit:install`` line.
+    """Run the page's ``irm .../install.ps1 | iex`` line.
 
-    On Windows, install.ps1 runs as jbx runs it from PowerShell --
-    dot-sourced as a script block in the session, here Windows
-    PowerShell's, the edition every Windows has -- but directly, not
-    through jbx: jbx is just-bashit's, tested there, and jm's CI must not
-    depend on it. That session then reports where ``jm`` resolves, which
+    On Windows it runs in Windows PowerShell, the edition every Windows
+    has. That session then reports where ``jm`` resolves, which
     becomes :attr:`_Run.jm`. With ``JM_INSTALL_PS1`` set, that file's text
     is run in place of the published script's; ``JM_INSTALL_FROM`` and
     ``JM_VENV`` reach install.ps1 through the environment. Off Windows the
@@ -283,10 +277,6 @@ def _install_line(run: _Run, cwd: Path) -> None:
             " jm"
         )
         return
-    run.note(
-        f"{_INSTALL_LINE} runs {_INSTALL_PS1} as jbx does from PowerShell"
-        " (dot-sourced in the session), without jbx itself"
-    )
     text = f"(Invoke-RestMethod {_INSTALL_PS1})"
     local = os.environ.get("JM_INSTALL_PS1")
     if local:
@@ -298,7 +288,7 @@ def _install_line(run: _Run, cwd: Path) -> None:
             "powershell.exe",
             "-NoProfile",
             "-Command",
-            f". ([scriptblock]::Create({text}));"
+            f"{text} | Invoke-Expression;"
             " (Get-Command jm -CommandType Application).Source",
         ],
         cwd,

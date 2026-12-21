@@ -3,7 +3,7 @@
 #
 # The image itself is canonical's (HAS_CI_IMAGE): docker/ci.Dockerfile is
 # vendored, installs bootstrap.toml's CI_IMAGE_GROUPS through a pinned
-# just-bashit release, then runs this file as root, once per base and arch.
+# just-runit release, then runs this file as root, once per base and arch.
 # It holds only what no package list can say, and it is one of the image's
 # SOURCES: editing it moves CI_IMAGE_SOURCE_HASH, so `make ci-image-check`
 # (on lint) refuses the tree until a push of the branch rebuilds and repins

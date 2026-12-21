@@ -9,7 +9,7 @@
 [![C99](https://img.shields.io/badge/C-99-informational?logo=c&logoColor=white)](https://just-buildit.github.io/just-makeit/c-library/)
 [![C++11](https://img.shields.io/badge/C%2B%2B-11-informational?logo=cplusplus&logoColor=white)](https://just-buildit.github.io/just-makeit/c-library/)
 [![MSVC ABI](https://img.shields.io/badge/MSVC_ABI-clang--cl-informational?logo=windows&logoColor=white)](https://just-buildit.github.io/just-makeit/windows/)
-[![jbx](https://img.shields.io/badge/-jbx-1a3050?labelColor=0d1b2a&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjE0IDQ0IDE0MCAxMTIiPjxwYXRoIGQ9Ik0zMCA2MiBMODYgMTAwIEwzMCAxMzgiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2Y1OWUwYiIgc3Ryb2tlLXdpZHRoPSIxOCIgc3Ryb2tlLWxpbmVjYXA9InNxdWFyZSIgc3Ryb2tlLWxpbmVqb2luPSJtaXRlciIvPjxyZWN0IHg9IjEwNCIgeT0iMTI5IiB3aWR0aD0iNDAiIGhlaWdodD0iMTgiIGZpbGw9IiNmZmZmZmYiLz48L3N2Zz4K)](https://just-buildit.github.io/just-bashit/just-runit/#getting-just-runit)
+[![jrx](https://img.shields.io/badge/-jrx-1a3050?labelColor=0d1b2a&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjE0IDQ0IDE0MCAxMTIiPjxwYXRoIGQ9Ik0zMCA2MiBMODYgMTAwIEwzMCAxMzgiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2Y1OWUwYiIgc3Ryb2tlLXdpZHRoPSIxOCIgc3Ryb2tlLWxpbmVjYXA9InNxdWFyZSIgc3Ryb2tlLWxpbmVqb2luPSJtaXRlciIvPjxyZWN0IHg9IjEwNCIgeT0iMTI5IiB3aWR0aD0iNDAiIGhlaWdodD0iMTgiIGZpbGw9IiNmZmZmZmYiLz48L3N2Zz4K)](https://just-buildit.github.io/just-runit/just-runit/#getting-just-runit)
 
 The algorithm is the interesting part. The scaffolding around it — C library,
 Python bindings, CMake, tests, and packaging — is the same boilerplate every
@@ -64,25 +64,25 @@ you write a line of your algorithm. Fill in `step()` and ship.
 **<code class="jm-green">install</code>**{ .jm-card-title }
 
 Pick a method. Each one gets you `just-makeit` and its build dependencies.
-jbx is the recommended one, the same line on every platform; without jbx
-yet, [getting jbx](https://just-buildit.github.io/just-bashit/just-runit/#getting-just-runit) is one line first.
+On Linux, macOS and WSL, jrx is the recommended one (on native Windows, take
+the Windows tab); without jrx yet, [getting jrx](https://just-buildit.github.io/just-runit/just-runit/#getting-just-runit) is one line first.
+It needs just-runit 0.19.0 or newer: if you have only the older `jbx`, that
+same line upgrades it.
 
-=== "jbx"
+=== "jrx"
 
     ```sh
-    jbx just-makeit:install
+    jrx just-makeit:install
     ```
 
-    Run in a project's root, it installs into that project's `.venv`; anywhere else, if `jm` is not found in a new shell, run `jbx update-path` once.
+    Run in a project's root, it installs into that project's `.venv`; anywhere else, if `jm` is not found in a new shell, run `jrx update-path` once.
 
     A project's root is a directory holding `pyproject.toml` or
-    `just-makeit.toml`: there `jm` lives in the project's venv, and jbx puts
+    `just-makeit.toml`: there `jm` lives in the project's venv, and jrx puts
     it on this shell's `PATH` at once. Anywhere else it goes into a per-user
-    venv that survives a reboot; on Linux and macOS jbx runs the curl
-    installer, which links `jm` into `~/.local/bin`, beside jbx, and says so
-    if that directory is not on your `PATH`. From Windows PowerShell it runs
-    the Windows installer in the window itself, so `jm` is on its `PATH` at
-    once.
+    venv that survives a reboot; on Linux and macOS jrx runs the curl
+    installer, which links `jm` into `~/.local/bin`, beside jrx, and says so
+    if that directory is not on your `PATH`.
 
 === "curl"
 
@@ -104,7 +104,7 @@ yet, [getting jbx](https://just-buildit.github.io/just-bashit/just-runit/#gettin
 
 === "Windows"
 
-    From PowerShell, without jbx:
+    From PowerShell:
 
     ```powershell
     irm https://just-buildit.github.io/just-makeit/install.ps1 | iex

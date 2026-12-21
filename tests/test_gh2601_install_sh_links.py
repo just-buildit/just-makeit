@@ -1,12 +1,12 @@
 """gh-2601: install.sh run as a child links jm into ``~/.local/bin``.
 
-``jbx just-makeit:install`` is the recommended install on every platform.
-On Linux and macOS jbx sources install.sh into a throwaway ``bash -c``, so
+``jrx just-makeit:install`` is the recommended install on Linux, macOS
+and WSL. There jrx sources install.sh into a throwaway ``bash -c``, so
 the venv install.sh activated died with that child -- while it printed
 "Venv activated -- just-makeit is ready". The same was true of ``bash
 install.sh`` and of a pipe. Now, from any shell that is not interactive,
 install.sh symlinks every console script the installed just-makeit
-declares into ``~/.local/bin`` (where jbx's own installer puts jbx),
+declares into ``~/.local/bin`` (where jrx's own installer puts jrx),
 pointing into the venv so an upgrade is picked up, and says what is true:
 ready when jm is linked and the directory is on PATH, the line to add
 when it is not. A name there that is not a symlink into a jm venv is never
@@ -184,15 +184,15 @@ def test_off_path_it_prints_the_line_to_add_and_not_ready(tmp_path):
     res = m.child()
     assert res.returncode == 0, res.said
     assert "is not on PATH" in res.said, res.said
-    assert "jbx update-path" in res.said, res.said
+    assert "jrx update-path" in res.said, res.said
     assert 'export PATH="$HOME/.local/bin:$PATH"' in res.said, res.said
     assert "is ready" not in res.said, res.said
 
 
-def test_under_jbx_the_marker_puts_the_directory_on_the_callers_path(
+def test_under_jrx_the_marker_puts_the_directory_on_the_callers_path(
     tmp_path,
 ):
-    # The jbx shell function's handshake: a `path DIR` line in its reload
+    # The jrx shell function's handshake: a `path DIR` line in its reload
     # marker is put on the caller's PATH when the script exits. So jm is
     # ready in the caller, and the persisting hint is still printed.
     m = Machine(tmp_path)
@@ -204,7 +204,7 @@ def test_under_jbx_the_marker_puts_the_directory_on_the_callers_path(
     assert res.returncode == 0, res.said
     assert marker.read_text(encoding="utf-8") == f"path {m.bin}\n"
     assert "just-makeit is ready" in res.said, res.said
-    assert "jbx update-path" in res.said, res.said
+    assert "jrx update-path" in res.said, res.said
     assert 'export PATH="$HOME/.local/bin:$PATH"' in res.said, res.said
 
 
@@ -265,8 +265,8 @@ def test_a_link_into_another_jm_venv_is_moved_here(tmp_path):
     assert Path(os.readlink(m.bin / "jm")) == m.venv.resolve() / "bin" / "jm"
 
 
-def test_jbx_shape_links_and_does_not_claim_activation(tmp_path):
-    # jbx runs `bash -c ". SCRIPT" -- ARGS`: sourced, in a child.
+def test_jrx_shape_links_and_does_not_claim_activation(tmp_path):
+    # jrx runs `bash -c ". SCRIPT" -- ARGS`: sourced, in a child.
     m = Machine(tmp_path)
     res = m.run("-c", f'. "{INSTALL_SH}" "$@"', "--", str(m.venv))
     assert res.returncode == 0, res.said
@@ -356,7 +356,7 @@ def test_an_unwritable_marker_is_named_and_not_claimed(tmp_path):
         extra={"JB_CALLER_APPLIES": "1", "JB_RELOAD_MARKER": str(marker)}
     )
     assert res.returncode == 0, res.said
-    assert "could not write jbx's reload marker" in res.said, res.said
+    assert "could not write jrx's reload marker" in res.said, res.said
     assert "is ready" not in res.said, res.said
     assert "is not on PATH" in res.said, res.said
 
@@ -389,10 +389,10 @@ def test_in_a_project_root_the_projects_venv_and_no_link(tmp_path, manifest):
     assert res.returncode == 0, res.said
     assert not m.bin.exists(), "a project install linked into ~/.local/bin"
     assert f"{m.venv.resolve()}/bin/activate" in res.said, res.said
-    assert "jbx update-path" not in res.said, res.said
+    assert "jrx update-path" not in res.said, res.said
 
 
-def test_in_a_project_root_jbx_puts_its_venv_on_path(tmp_path):
+def test_in_a_project_root_jrx_puts_its_venv_on_path(tmp_path):
     m, proj = _project(tmp_path, "pyproject.toml")
     marker = tmp_path / "marker"
     res = m.run(

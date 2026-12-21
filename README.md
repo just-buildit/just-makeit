@@ -10,7 +10,7 @@
 [![C99](https://img.shields.io/badge/C-99-informational?logo=c&logoColor=white)](https://just-buildit.github.io/just-makeit/c-library/)
 [![C++11](https://img.shields.io/badge/C%2B%2B-11-informational?logo=cplusplus&logoColor=white)](https://just-buildit.github.io/just-makeit/c-library/)
 [![MSVC ABI](https://img.shields.io/badge/MSVC_ABI-clang--cl-informational?logo=windows&logoColor=white)](https://just-buildit.github.io/just-makeit/windows/)
-[![jbx](https://img.shields.io/badge/-jbx-1a3050?labelColor=0d1b2a&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjE0IDQ0IDE0MCAxMTIiPjxwYXRoIGQ9Ik0zMCA2MiBMODYgMTAwIEwzMCAxMzgiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2Y1OWUwYiIgc3Ryb2tlLXdpZHRoPSIxOCIgc3Ryb2tlLWxpbmVjYXA9InNxdWFyZSIgc3Ryb2tlLWxpbmVqb2luPSJtaXRlciIvPjxyZWN0IHg9IjEwNCIgeT0iMTI5IiB3aWR0aD0iNDAiIGhlaWdodD0iMTgiIGZpbGw9IiNmZmZmZmYiLz48L3N2Zz4K)](https://just-buildit.github.io/just-bashit/just-runit/#getting-just-runit)
+[![jrx](https://img.shields.io/badge/-jrx-1a3050?labelColor=0d1b2a&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjE0IDQ0IDE0MCAxMTIiPjxwYXRoIGQ9Ik0zMCA2MiBMODYgMTAwIEwzMCAxMzgiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2Y1OWUwYiIgc3Ryb2tlLXdpZHRoPSIxOCIgc3Ryb2tlLWxpbmVjYXA9InNxdWFyZSIgc3Ryb2tlLWxpbmVqb2luPSJtaXRlciIvPjxyZWN0IHg9IjEwNCIgeT0iMTI5IiB3aWR0aD0iNDAiIGhlaWdodD0iMTgiIGZpbGw9IiNmZmZmZmYiLz48L3N2Zz4K)](https://just-buildit.github.io/just-runit/just-runit/#getting-just-runit)
 
 Getting an algorithm right is paramount. Yet it's rarely the bottleneck.
 Turning it into shippable code — a tested C library, a Python binding, a build
@@ -25,23 +25,25 @@ ______________________________________________________________________
 
 ## Quickstart
 
-**Recommended: jbx**, the same line on every platform. Without jbx yet,
-[getting jbx](https://just-buildit.github.io/just-bashit/just-runit/#getting-just-runit) is one line first.
+**On Linux, macOS and WSL: jrx**, the recommended way. Without jrx yet,
+[getting jrx](https://just-buildit.github.io/just-runit/just-runit/#getting-just-runit) is one line first.
+It needs just-runit 0.19.0 or newer: if you have only the older `jbx`, that
+same line upgrades it.
 
 ```sh
-jbx just-makeit:install
+jrx just-makeit:install
 ```
 
-Run in a project's root, it installs into that project's `.venv`; anywhere else, if `jm` is not found in a new shell, run `jbx update-path` once.
+Run in a project's root, it installs into that project's `.venv`; anywhere else, if `jm` is not found in a new shell, run `jrx update-path` once.
 
 A project's root is a directory holding `pyproject.toml` or
 `just-makeit.toml`; there `jm` lives in the project's own venv, on your
-`PATH` whenever that venv is, and jbx puts it on this shell's `PATH` at once.
+`PATH` whenever that venv is, and jrx puts it on this shell's `PATH` at once.
 Anywhere else jm goes into a per-user venv that survives a reboot, and on
 Linux and macOS `install.sh` (below) links `jm` and jm's other commands into
-`~/.local/bin`, beside jbx, saying so if that directory is not on your
-`PATH`. From Windows PowerShell, `jbx just-makeit:install` runs `install.ps1`
-(below) in the window itself, so `jm` is on its `PATH` at once.
+`~/.local/bin`, beside jrx, saying so if that directory is not on your
+`PATH`. On native Windows, use the PowerShell line below: jrx there does not
+run jm's installer.
 
 **Other ways.** `install-deps` installs cmake, a C compiler, pkg-config and,
 on Linux, patchelf through your system package manager (only when one of
@@ -70,7 +72,7 @@ pip install just-makeit && just-makeit install-deps [path]
 uv tool install just-makeit && just-makeit install-deps [path]
 ```
 
-**Windows PowerShell, without jbx:**
+**Windows PowerShell:**
 
 ```powershell
 irm https://just-buildit.github.io/just-makeit/install.ps1 | iex
@@ -134,12 +136,12 @@ my_project/
 ├── Makefile
 ├── just-makeit.toml
 ├── objects/engine.toml            # engine's manifest fragment
-└── bootstrap.toml            # tool + system-dep manifest (jbx install-deps)
+└── bootstrap.toml            # tool + system-dep manifest (jrx install-deps)
 ```
 
 `bootstrap.toml` lists the system packages a build needs, per package manager.
-[jbx](https://just-buildit.github.io/just-bashit/just-runit/#getting-just-runit)
-installs them: `jbx install-deps -g dev` picks your OS's package manager.
+[jrx](https://just-buildit.github.io/just-runit/just-runit/#getting-just-runit)
+installs them: `jrx install-deps -g dev` picks your OS's package manager.
 
 ______________________________________________________________________
 

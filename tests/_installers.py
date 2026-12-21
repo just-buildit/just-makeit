@@ -32,8 +32,10 @@ INSTALL_DEPS = ROOT / "src" / "just_makeit" / "scripts" / "install-deps.sh"
 #: Both, for a check that holds every installer to one rule.
 INSTALLERS = (INSTALL_SH, INSTALL_DEPS)
 
-#: The recommended install line, on every platform (gh-2601).
-JBX_INSTALL_LINE = "jbx just-makeit:install"
+#: The recommended install line on Linux, macOS and WSL (gh-2601). Native
+#: Windows has install.ps1's own line: jrx there refuses this one
+#: (just-runit#26).
+JRX_INSTALL_LINE = "jrx just-makeit:install"
 
 #: The sentence that follows it on every page that shows it, word for word:
 #: where the install goes (a project's root: its .venv; anywhere else: a
@@ -42,7 +44,7 @@ JBX_INSTALL_LINE = "jbx just-makeit:install"
 UPDATE_PATH_HINT = (
     "Run in a project's root, it installs into that project's `.venv`;"
     " anywhere else, if `jm` is not found in a new shell, run"
-    " `jbx update-path` once."
+    " `jrx update-path` once."
 )
 
 #: What names a per-manager install function: ``_install_apt`` -> ``apt``.

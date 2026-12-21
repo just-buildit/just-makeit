@@ -3,13 +3,8 @@
     Install just-makeit (jm) on native Windows from PowerShell.
 
 .DESCRIPTION
-    The Windows twin of install.sh. The documented way in is jbx, the same
-    line on every platform:
-
-        jbx just-makeit:install
-
-    which, from PowerShell, runs this file in the calling session. It can
-    also be run on its own, with nothing but PowerShell:
+    The Windows twin of install.sh, and the documented way in from
+    PowerShell:
 
         irm https://just-buildit.github.io/just-makeit/install.ps1 | iex
 
@@ -37,7 +32,7 @@
          wheel rebuilt at the same version is installed.
       4. Per-user venv: copies its console-script launchers (jm.exe,
          just-makeit.exe, ...: every one just-makeit declares, read from
-         its entry points) into %USERPROFILE%\.local\bin, beside jbx. A
+         its entry points) into %USERPROFILE%\.local\bin. A
          pip launcher carries its venv python's absolute path, as a uv
          tool's does, so a copy runs from anywhere. A file or folder there
          that is not a just-makeit launcher is never replaced: it is
@@ -46,7 +41,7 @@
       5. Puts that one folder -- %USERPROFILE%\.local\bin, or the
          project venv's Scripts -- FIRST on this session's PATH, so `jm`
          works the moment the script ends; and, for the per-user venv,
-         when the folder is not on your user Path, says that `jbx
+         when the folder is not on your user Path, says that `jrx
          update-path` keeps it there for new windows. The per-user venv's
          Scripts folder is never put on PATH: its python.exe and pip.exe
          would shadow yours.
@@ -63,12 +58,13 @@
     one, and makes uv warn that the active environment is not the
     project's. Only PATH is touched, so neither happens.
 
-    This script edits no profile and no user Path itself: `jbx
+    This script edits no profile and no user Path itself: `jrx
     update-path` does that, once. Without it, run the same line again in a
     new window to get `jm` back; with jm already current it only sets
     PATH, in a second or two.
 
-    Safe to `iex`, and to dot-source as a script block (how jbx runs it,
+    Safe to `iex`, and to dot-source as a script block (how a jbx from
+    before just-runit's native Windows runner ran `just-makeit:install`,
     so the PATH change reaches the caller): nothing here calls `exit`, its
     helper functions and variables are removed again when it finishes, and
     a failure is one thrown error that names what to do -- your session
@@ -415,7 +411,7 @@ function Get-JmBinDir {
     <#
     .SYNOPSIS
         Where the launchers go: JM_BIN_DIR, else ~\.local\bin, the
-        folder jbx's installers put jbx in.
+        folder jrx's installers put jrx in.
     #>
     if ($env:JM_BIN_DIR) { return $env:JM_BIN_DIR }
     Join-Path (Join-Path $HOME '.local') 'bin'
@@ -522,7 +518,7 @@ function Write-JmToolchain {
         Checked, never installed. Building a generated project on Windows
         needs both, and a Developer PowerShell for VS has both; installing
         Visual Studio's C++ tools is the user's step, as docs/windows.md
-        says (#2601: a third copy of just-bashit's Visual Studio logic is
+        says (#2601: a third copy of just-runit's Visual Studio logic is
         not what this script is for).
     #>
     $missing = @()
@@ -706,7 +702,9 @@ function Install-JustMakeit {
         Write-Information "  $local is not on your user Path, so new windows"
         Write-Information '  will not find jm. To keep it, run once:'
         Write-Information ''
-        Write-Information '    jbx update-path'
+        Write-Information '    jrx update-path'
+        Write-Information ''
+        Write-Information '  (jbx update-path, with just-runit older than 0.19.0)'
         Write-Information ''
         Write-Information '  or run the install line again in each new window.'
     }
@@ -715,7 +713,7 @@ function Install-JustMakeit {
 
 # A caller that asks for the functions alone gets them and stops here,
 # which is how the tests reach them without installing anything. Not
-# `InvocationName -eq '.'`: jbx dot-sources this file's text to install.
+# `InvocationName -eq '.'`: an older jbx dot-sources this file's text.
 if (Get-Variable -Name JmInstallDefineOnly -ValueOnly -ErrorAction Ignore) {
     return
 }

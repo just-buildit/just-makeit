@@ -1,13 +1,14 @@
 """gh-1897: the ``bootstrap.toml`` jm scaffolds can bootstrap its project.
 
-``jm new`` writes a ``bootstrap.toml``. ``just-runit install`` (jbx) fetches
+``jm new`` writes a ``bootstrap.toml``. ``just-runit install`` (jrx) fetches
 every ``source`` under its ``[tools.*]`` tables, and
-``jbx install-deps -g dev`` installs its ``[dev.<manager>]`` packages. Both
+``jrx install-deps -g dev`` installs its ``[dev.<manager>]`` packages. Both
 halves were broken, so each has a gate here.
 
-1. ``[tools.just-makeit]`` named ``just-bashit:just-makeit``. just-runit maps
-   ``just-bashit:NAME`` straight to ``<jbs>/NAME.sh``, consulting no
-   ``aliases.toml``, and ``jbs/`` mirrors just-bashit's own scripts, which jm
+1. ``[tools.just-makeit]`` named ``just-bashit:just-makeit``, the namespace
+   ``just-runit:`` was called then. just-runit maps ``just-runit:NAME``
+   straight to ``<jbs>/NAME.sh``, consulting no ``aliases.toml``, and
+   ``jbs/`` mirrors just-runit's own scripts, which jm
    is not one of. The fetch 404'd, so ``just-runit install`` failed in every
    scaffolded project. The source is now jm's own installer: the one the
    README's curl line runs, served from the docs site root.
@@ -42,7 +43,7 @@ from just_makeit import _config as C
 ROOT = Path(__file__).resolve().parent.parent
 NCO_TONE = ROOT / "src" / "just_makeit" / "examples" / "nco_tone" / "test.py"
 
-#: just-runit's ``_JBS_BASE``. A ``just-bashit:NAME`` source is fetched from
+#: just-runit's ``_JBS_BASE``. A ``just-runit:NAME`` source is fetched from
 #: ``<base>/NAME.sh`` (``_resolve`` returns the ``jbs:`` marker and
 #: ``_acquire_jbs`` fetches it), with no ``aliases.toml`` lookup on the way.
 JBS_BASE = "https://just-buildit.github.io/jbs"
@@ -75,14 +76,14 @@ def _fetch_url(source: str) -> str:
     """The URL just-runit fetches for a ``[tools.*]`` *source*.
 
     Only the two spellings jm's template uses are modelled: a direct
-    ``https://`` URL, and ``just-bashit:NAME``. Any other form fails the
+    ``https://`` URL, and ``just-runit:NAME``. Any other form fails the
     test instead of passing it, so a new spelling has to be taught here,
     from just-runit's own ``_resolve``, before it can ship.
     """
     if source.startswith("https://"):
         return source
     namespace, sep, name = source.partition(":")
-    if sep and namespace == "just-bashit":
+    if sep and namespace == "just-runit":
         return f"{JBS_BASE}/{name}.sh"
     pytest.fail(f"no model of how just-runit resolves {source!r}; add one")
 

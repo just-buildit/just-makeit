@@ -76,7 +76,7 @@ examples-clean: ## Remove build artifacts from every example
 # around it just moves the drift somewhere nobody looks.
 
 # `install-deps` (standard) installs bootstrap.toml's system packages with no group
-# and no source selector, which is why ci.yml called `jbx` directly for the dev
+# and no source selector, which is why ci.yml called `jrx` directly for the dev
 # group and picked apt/brew in YAML. This ADDS a sibling rather than
 # redefining the standard target — local.mk may only add, and make would warn
 # about the override anyway.
@@ -87,10 +87,10 @@ INSTALL_DEPS_GROUP  ?= dev
 INSTALL_DEPS_SOURCE ?= $(if $(filter Darwin,$(shell uname -s)),brew,apt)
 
 install-deps-dev: ## Install the dev-group system packages (bootstrap.toml)
-	@command -v jbx >/dev/null 2>&1 \
+	@command -v jrx >/dev/null 2>&1 \
 	    || curl -fsSL https://just-buildit.github.io/get-jb.sh | bash
 	PATH="$$HOME/.local/bin:$$PATH" \
-	    jbx install-deps -g $(INSTALL_DEPS_GROUP) -s $(INSTALL_DEPS_SOURCE)
+	    jrx install-deps -g $(INSTALL_DEPS_GROUP) -s $(INSTALL_DEPS_SOURCE)
 
 # `uv tool install .` is the ONLY check that this package installs on every
 # OS x Python leg, so it is load-bearing — and it was hand-rolled in ci.yml
@@ -141,7 +141,7 @@ code-span-check: ## Fail on a whitespace run inside a Markdown code span
 	@python3 scripts/check_code_spans.py
 
 # just-bashit#269/#270: native Windows is served from PowerShell (get-jb.ps1,
-# a native jbx, install-deps.ps1); Git Bash and MSYS2/UCRT are not a
+# a native jrx, install-deps.ps1); Git Bash and MSYS2/UCRT are not a
 # supported way to run the tools. docs/windows.md still sent the reader to
 # `make install-deps` from Git Bash after that decision, so the live docs are
 # held to it here. MinGW is NOT matched -- the docs name it only to say it
@@ -286,7 +286,7 @@ ci-nightly-red: ## Open or update the nightly-red issue for a red nightly run
 # The files the published site carries that the docs build does not make:
 # `install.sh` (what `curl -fsSL <site>/install.sh` fetches), its Windows
 # twin `install.ps1` (what `irm <site>/install.ps1 | iex` fetches, gh-2601)
-# and `aliases.toml` (what `jbx just-makeit:NAME` reads first). It is the ONE
+# and `aliases.toml` (what `jrx just-makeit:NAME` reads first). It is the ONE
 # recipe `DOCS_BUILD_CMD` runs after the zensical build, and the one
 # tests/test_aliases_toml_published.py runs into a temporary SITE_FILES_DIR,
 # so the test reads what the real build copies and needs no zensical.

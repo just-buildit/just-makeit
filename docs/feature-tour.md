@@ -23,13 +23,14 @@ ______________________________________________________________________
 
 ## Prerequisites
 
-With jbx ([getting jbx](https://just-buildit.github.io/just-bashit/just-runit/#getting-just-runit)), on any platform:
+On Linux, macOS and WSL, with jrx ([getting jrx](https://just-buildit.github.io/just-runit/just-runit/#getting-just-runit),
+just-runit 0.19.0 or newer):
 
 ```sh
-jbx just-makeit:install
+jrx just-makeit:install
 ```
 
-Run in a project's root, it installs into that project's `.venv`; anywhere else, if `jm` is not found in a new shell, run `jbx update-path` once.
+Run in a project's root, it installs into that project's `.venv`; anywhere else, if `jm` is not found in a new shell, run `jrx update-path` once.
 
 Or with pip:
 
@@ -43,7 +44,7 @@ Or the one-liner installer:
 . <(curl -fsSL https://just-buildit.github.io/just-makeit/install.sh)
 ```
 
-On Windows, from PowerShell without jbx (see
+On Windows, from PowerShell (see
 [Building on Windows](windows.md)):
 
 ```powershell

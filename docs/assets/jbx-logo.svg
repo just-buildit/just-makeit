@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200">
 
-  <!-- jbx is just-bashit's tool, so it wears just-bashit's colours: a gray
+  <!-- jrx is just-runit's tool, so it wears just-runit's colours: a gray
        tile (darker than its logo's #46484d), the amber prompt and a white
        cursor, with the same square ends. The cursor is one bar, low and
        tight to the chevron, the underscore of a >_ prompt. -->
