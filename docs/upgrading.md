@@ -73,6 +73,12 @@ beside the old one, and `jm status` lists the old one as SUPERSEDED. If both
 already exist (an older jm created the new one beside yours), nothing is
 renamed: merge your additions into `bootstrap.toml` and delete `jb.toml`.
 
+An older `bootstrap.toml` says `source = "just-bashit:install-deps"`, and
+one jm writes now says `just-runit:install-deps`: the runner was renamed. Both work: `jm upgrade`
+leaves yours alone, and `jm status` lists it as OUTDATED without failing. The new spelling, and the `jrx` command, need
+[just-runit](https://just-buildit.github.io/just-runit/just-runit/#getting-just-runit)
+0.19.0 or newer, so change yours once everyone who builds the project has it.
+
 ______________________________________________________________________
 
 ## The `_Complex` spelling (gh-1148)

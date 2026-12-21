@@ -3,7 +3,7 @@ name    = "<<project_underscore>>"
 version = "<<version>>"
 
 [tools.install-deps]
-source = "just-bashit:install-deps"
+source = "just-runit:install-deps"
 groups = ["dev"]
 
 [tools.just-makeit]

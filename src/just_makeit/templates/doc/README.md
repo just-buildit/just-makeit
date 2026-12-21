@@ -9,11 +9,12 @@ TODO: describe your project.
 - NumPy (installed automatically by `make` if missing)
 
 Install the system build dependencies `bootstrap.toml` lists with
-[jbx](https://just-buildit.github.io/just-bashit/just-runit/#getting-just-runit)
-(one `curl` installs it), which picks your OS's package manager:
+[jrx](https://just-buildit.github.io/just-runit/just-runit/#getting-just-runit)
+0.19.0 or newer (one line installs it, or upgrades an older `jbx`), which
+picks your OS's package manager:
 
 ```bash
-jbx install-deps -g dev
+jrx install-deps -g dev
 ```
 
 ## Quickstart
@@ -48,5 +49,5 @@ pip wheel . --no-deps -w dist     # wheel -> dist/
 The wheel is then repaired through `uvx`, so `uv` must be on `PATH`. It runs
 `delocate` on macOS<<readme_repair_windows>> and `auditwheel` on Linux, which
 also needs `patchelf`: `bootstrap.toml` lists it in every Linux dev group, so
-`jbx install-deps -g dev` above installs it. To skip the repair, set
+`jrx install-deps -g dev` above installs it. To skip the repair, set
 `repair = false` under `[tool.just-buildit]` in `pyproject.toml`.

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Fail on live docs that send a Windows user to Git Bash, MSYS2 or UCRT.
 
-The just-buildit org serves native Windows from PowerShell: just-bashit's
-``get-jb.ps1``, a native ``jbx``, ``install-deps.ps1`` and
+The just-buildit org serves native Windows from PowerShell: just-runit's
+``get-jb.ps1``, a native ``jrx``, ``install-deps.ps1`` and
 ``setup-system.ps1``. Git Bash and an MSYS2/UCRT shell are not a supported
 way to run the tools there -- the maintainer's decision on
 just-buildit/just-bashit#269 and #270. jm's own Windows build is clang-cl
@@ -171,7 +171,7 @@ def main(argv: List[str]) -> int:
         for f in found:
             print(f"  {f}")
         print("")
-        print("  Native Windows is PowerShell: get-jb.ps1, jbx, and clang-cl")
+        print("  Native Windows is PowerShell: get-jb.ps1, jrx, and clang-cl")
         print("  from a Developer PowerShell (docs/windows.md). Rewrite the")
         print("  line for PowerShell, or drop it.")
         return 1

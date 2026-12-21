@@ -1,7 +1,7 @@
 """gh-2598: every ``bootstrap.toml`` jm keeps installs a toolchain everywhere.
 
 A ``bootstrap.toml`` declares, per package manager, the system packages
-``install-deps`` (just-bashit) sets up. Windows had none that worked: jm's
+``install-deps`` (just-runit) sets up. Windows had none that worked: jm's
 own file still named ``[dev.msys2]``, the UCRT64 MinGW toolchain retired by
 gh-1368, and the file ``jm new`` writes had no Windows table at all. So on
 Windows ``install-deps`` set up a compiler jm no longer builds with, or
@@ -32,7 +32,7 @@ except ModuleNotFoundError:  # Python < 3.11
 
 ROOT = Path(__file__).resolve().parent.parent
 
-#: The package managers just-bashit's ``install-deps`` selects on each
+#: The package managers just-runit's ``install-deps`` selects on each
 #: platform. Keyed by ``_modplatforms.PLATFORMS``, so a new platform with no
 #: row here is a KeyError, not a silent pass.
 MANAGERS = {

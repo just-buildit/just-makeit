@@ -22,7 +22,7 @@ files (install.sh is fetched alone and cannot source the other); this
 file holds them byte-identical, then RUNS the one function through each
 file's own copy. install.ps1's ``Get-JmVenvDir`` is run on Windows by
 ``tests/install-ps1.windows.ps1``; here its text is held off the temp
-folder. What each case does with the venv -- linking, the jbx marker --
+folder. What each case does with the venv -- linking, the jrx marker --
 is ``tests/test_gh2601_install_sh_links.py``.
 
 GATE: no installer's default venv is under a temporary directory; the

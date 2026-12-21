@@ -560,7 +560,7 @@ DOCS_PREPARE = $(PYTHON) scripts/copy_examples.py
 # docs-serve` produce the real site.
 #
 # `install.ps1`, the Windows twin (`irm <site>/install.ps1 | iex`), and
-# `aliases.toml` (`jbx just-makeit:NAME` fetches it first) ride the same
+# `aliases.toml` (`jrx just-makeit:NAME` fetches it first) ride the same
 # line of reasoning; every copy is the `site-files` recipe (local.mk).
 #
 # It has to run AFTER the build rather than in DOCS_PREPARE, because the

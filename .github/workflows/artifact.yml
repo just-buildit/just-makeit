@@ -254,11 +254,11 @@ jobs:
       # The runner's own installer, as a user runs it: where the script is
       # served is the installer's to know. A copy of that URL here saved a
       # docs page as `jbx` the day the site moved (gh-3104).
-      - name: Install jbx
+      - name: Install jrx
         run: |
           curl -fsSL https://just-buildit.github.io/get-jb.sh | bash
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          "$HOME/.local/bin/jbx" -h > /dev/null
+          "$HOME/.local/bin/jrx" -h > /dev/null
 
       # ── TL;DR: run all bundled examples ─────────────────────────────────────
 
@@ -317,18 +317,18 @@ jobs:
             echo "apt-get update attempt $attempt failed; retrying…"
             sleep 10
           done
-          # Explicit, because `break`-less fallthrough would run jbx against
+          # Explicit, because `break`-less fallthrough would run jrx against
           # stale package lists and fail later, somewhere less obvious.
           if [ -z "$ok" ]; then
             echo "::error::apt-get update failed after 3 attempts"
             exit 1
           fi
-          jbx install-deps -g dev -s apt
+          jrx install-deps -g dev -s apt
 
       - name: Install build deps via generated bootstrap.toml (macOS)
         if: runner.os == 'macOS'
         working-directory: my_fir
-        run: jbx install-deps -g dev -s brew
+        run: jrx install-deps -g dev -s brew
 
       - name: Implement fir_filter_step
         run: |

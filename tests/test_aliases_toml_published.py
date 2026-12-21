@@ -1,6 +1,6 @@
-"""jbx's ``just-makeit`` namespace is answered by the published site.
+"""jrx's ``just-makeit`` namespace is answered by the published site.
 
-``jbx just-makeit:NAME`` fetches ``<site>/aliases.toml`` first and only then
+``jrx just-makeit:NAME`` fetches ``<site>/aliases.toml`` first and only then
 probes ``<site>/NAME.sh``. So the site must ship an ``aliases.toml`` whose
 every target is a file the site ships; an alias to a path the publish step
 does not produce is a 404 for every user of the namespace.
@@ -13,8 +13,8 @@ the matrix. Registration-free: any alias added later is held to the same
 rule with no edit here.
 
 The same goes for what the pages send a reader to (gh-2601): every
-``jbx just-makeit:NAME`` they show must resolve -- ``NAME.ps1`` where it is
-shown in PowerShell, ``NAME.sh`` (or an alias) elsewhere -- and every
+``jrx just-makeit:NAME`` they show must resolve to ``NAME.sh`` or an alias, none
+may be shown in PowerShell, whose jrx refuses it (just-runit#26), and every
 site-root file they link (``install.sh``, ``install.ps1``) must be shipped,
 as the repo's own copy.
 """
@@ -57,8 +57,9 @@ def published(tmp_path_factory) -> Path:
 def _alias_tables(site: Path) -> "dict[str, dict]":
     """Every alias table of the published ``aliases.toml``, by shell.
 
-    ``[aliases]`` is what jbx reads from bash; ``[aliases.ps1]`` (TOML: a
-    table nested in it) what it reads from PowerShell (just-bashit#235).
+    ``[aliases]`` is what jrx reads from bash; ``[aliases.ps1]`` (TOML: a
+    table nested in it) PowerShell's, which only the
+    bash-backed jbx read (just-bashit#235, just-runit#26).
     Returned as ``{"sh": {...}, "ps1": {...}}``, each name -> URL.
     """
     f = site / "aliases.toml"
@@ -141,36 +142,40 @@ def _site_files_named() -> "dict[str, list[str]]":
     return named
 
 
-_JBX_NAME = re.compile(r"\bjbx just-makeit:([\w-]+)")
+_JRX_NAME = re.compile(r"\bjrx just-makeit:([\w-]+)")
 _FENCE = re.compile(r"^```(\w*)\n(.*?)^```", re.M | re.S)
 
 
-def _jbx_names() -> "dict[str, set[str]]":
-    """``{NAME: {suffix}}`` for every ``jbx just-makeit:NAME`` a reader runs.
+def _jrx_names() -> "dict[str, set[str]]":
+    """``{NAME: {suffix}}`` for every ``jrx just-makeit:NAME`` a reader runs.
 
-    jbx resolves the name through ``aliases.toml``, then probes the site
-    for ``NAME.sh``; from PowerShell it runs ``NAME.ps1`` (gh-2601). So a
-    name in a ``powershell`` fence needs the ``.ps1``, anywhere else the
-    ``.sh``.
+    jrx resolves the name through ``aliases.toml``, then probes the site
+    for ``NAME.sh``. A name in a ``powershell`` fence is ``.ps1`` here, and
+    refused below: native Windows jrx runs no namespace but its own
+    (just-runit#26).
     """
     want: "dict[str, set[str]]" = {}
     for path in _reader_text():
         for lang, body in _FENCE.findall(path.read_text(encoding="utf-8")):
             ext = ".ps1" if lang == "powershell" else ".sh"
-            for name in _JBX_NAME.findall(body):
+            for name in _JRX_NAME.findall(body):
                 want.setdefault(name, set()).add(ext)
     return want
 
 
-def test_every_jbx_just_makeit_name_resolves(published):
-    """``jbx just-makeit:install`` on both sides, and any name added later:
-    the published site answers each, in each shell it is shown in."""
-    want = _jbx_names()
-    assert want.get("install") == {".sh", ".ps1"}, want
+def test_every_jrx_just_makeit_name_resolves(published):
+    """``jrx just-makeit:install``, and any name added later: the published
+    site answers each, and no page shows one to a PowerShell reader."""
+    want = _jrx_names()
+    assert want.get("install") == {".sh"}, want
+    assert not [n for n, exts in want.items() if ".ps1" in exts], (
+        "native Windows jrx refuses just-makeit:NAME (just-runit#26);"
+        f" show install.ps1's own line there: {want}"
+    )
     tables = _alias_tables(published)
     aliased = {".sh": tables["sh"], ".ps1": tables.get("ps1", {})}
     bad = [
-        f"jbx just-makeit:{name} needs {name}{ext}, which is not shipped"
+        f"jrx just-makeit:{name} needs {name}{ext}, which is not shipped"
         for name, exts in sorted(want.items())
         for ext in sorted(exts)
         if not (published / f"{name}{ext}").is_file()

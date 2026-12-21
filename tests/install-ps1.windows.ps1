@@ -8,7 +8,7 @@
     `irm .../install.ps1 | iex`, and either edition may be the one they
     type it into.
 
-    It installs through `iex`, the way a reader without jbx does, with install.ps1 taken
+    It installs through `iex`, the way a reader does, with install.ps1 taken
     from this checkout and just-makeit from a wheel of it (JM_INSTALL_FROM:
     the single dist\just_makeit-*.whl, which the job builds with `make
     wheel`), into a scratch venv (JM_VENV), then proves:
@@ -24,7 +24,7 @@
         diff of the session, so a helper added later is held too;
       - a second run is a no-op: it says "already current" and writes
         nothing to the venv, and PATH holds the folder once;
-      - run as jbx runs it -- the file's text dot-sourced as a script
+      - run as an older jbx runs it -- the file's text dot-sourced as a script
         block -- it installs too, and its PATH change reaches the caller;
       - a relative JM_VENV and JM_BIN_DIR, spelled with / and a trailing
         separator, are the same folders: already current, no throw;
@@ -83,7 +83,7 @@ Set-Content -LiteralPath $foreign -Value 'the user''s own' -Encoding ASCII
 $folder = Join-Path $localBin "jm-run-tests$ext"
 New-Item -ItemType Directory -Path $folder | Out-Null
 
-# jbx refuses a script holding an `exit` (it would close the window) or a
+# An older jbx refuses a script holding an `exit` (it would close the window) or a
 # parse error, so neither may appear -- read by the parser, not a grep, so
 # a comment saying `exit` is no finding and a real one is.
 $parseErrors = $null
@@ -158,7 +158,7 @@ foreach ($n in $names) {
 Assert-That ((Get-Content -Raw -LiteralPath $foreign).Trim() -eq 'the user''s own') 'a file jm did not put there is left as it was'
 Assert-That ($log -match [regex]::Escape("$foreign is not a launcher jm made")) 'and the run names it'
 if ($onWindows) {
-    Assert-That ($log -match 'jbx update-path') 'off the user Path, the run names jbx update-path'
+    Assert-That ($log -match 'jrx update-path') 'off the user Path, the run names jrx update-path'
 }
 $copiedJm = Join-Path $localBin "jm$ext"
 $fresh = & $copiedJm --version
@@ -181,8 +181,8 @@ Assert-That ($copies.Count -eq 1) "PATH holds the bin folder once after two runs
 $left = @(Get-Leftover -Funcs $funcs0 -Vars ($vars1 + 'stamp2', 'changed', 'copies'))
 Assert-That ($left.Count -eq 0) "the second run left nothing behind (got: $($left -join ', '))"
 
-# -- third run: as jbx runs it, a dot-sourced script block ----------------------
-# jbx's PowerShell function runs install.ps1's text dot-sourced, so the PATH
+# -- third run: as an older jbx runs it, a dot-sourced script block ----------------------
+# An older jbx's PowerShell function runs install.ps1's text dot-sourced, so the PATH
 # change reaches its caller. With the bin folder taken off PATH first, jm
 # must resolve again afterwards, and the run must leave nothing behind.
 $vars2 = @(Get-Variable -Scope Script | ForEach-Object { $_.Name }) +
@@ -271,7 +271,7 @@ Assert-That (Test-Path -LiteralPath (Join-Path $projScripts "jm$ext") -PathType 
 Assert-That (-not (Test-Path -LiteralPath $projBin)) 'and nothing is copied into the bin folder'
 $jm = Get-Command jm -ErrorAction SilentlyContinue | Select-Object -First 1
 Assert-That ($jm -and (Split-Path -Parent $jm.Source) -eq $projScripts) "jm resolves into the project's venv (got '$(if ($jm) { $jm.Source })')"
-Assert-That ($log -notmatch 'jbx update-path') 'and no update-path hint is printed'
+Assert-That ($log -notmatch 'jrx update-path') 'and no update-path hint is printed'
 $env:PATH = (@($env:PATH -split [regex]::Escape($sep) |
             Where-Object { $_ -ne $projScripts }) -join $sep)
 

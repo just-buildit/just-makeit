@@ -1,10 +1,9 @@
-"""gh-2601: every page showing ``jbx just-makeit:install`` says what to do
+"""gh-2601: every page showing ``jrx just-makeit:install`` says what to do
 when a new shell does not find jm.
 
 Run in a project's root, the recommended install puts jm in that
-project's ``.venv``; anywhere else it links jm into ``~/.local/bin`` (Linux,
-macOS) or copies its launchers there (Windows). A new shell finds it only
-once that directory is on PATH, which ``jbx update-path`` makes permanent.
+project's ``.venv``; anywhere else it links jm into ``~/.local/bin``. A new shell finds it only
+once that directory is on PATH, which ``jrx update-path`` makes permanent.
 So every
 code block a reader copies the install line from is followed, as the next
 paragraph at the block's own indentation (inside a tab, too), by the one
@@ -25,7 +24,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from _installers import JBX_INSTALL_LINE, ROOT, UPDATE_PATH_HINT
+from _installers import JRX_INSTALL_LINE, ROOT, UPDATE_PATH_HINT
 
 #: History, not instructions.
 NOT_PAGES = re.compile(r"^(CHANGELOG\.md|changelog\.d/)")
@@ -64,7 +63,7 @@ def _install_blocks(text: str, where: Path) -> "list[re.Match]":
     return [
         m
         for m in _FENCE.finditer(text)
-        if JBX_INSTALL_LINE
+        if JRX_INSTALL_LINE
         in [ln.strip() for ln in _body(m, where).splitlines()]
     ]
 
@@ -80,13 +79,13 @@ def _blocks_missing_the_hint(text: str, where: Path) -> "list[int]":
 
 
 def test_the_scan_sees_the_install_line():
-    # Armed: the line is shown on the README and the Windows page.
+    # Armed: the line is shown on the README and the docs' front page.
     seen = {
         p.relative_to(ROOT).as_posix()
         for p in _pages()
-        if JBX_INSTALL_LINE in p.read_text(encoding="utf-8")
+        if JRX_INSTALL_LINE in p.read_text(encoding="utf-8")
     }
-    assert {"README.md", "docs/windows.md"} <= seen, sorted(seen)
+    assert {"README.md", "docs/index.md"} <= seen, sorted(seen)
 
 
 def test_every_install_line_block_is_followed_by_the_hint():
@@ -94,11 +93,11 @@ def test_every_install_line_block_is_followed_by_the_hint():
     blocks = 0
     for page in _pages():
         text = page.read_text(encoding="utf-8")
-        blocks += text.count(JBX_INSTALL_LINE)
+        blocks += text.count(JRX_INSTALL_LINE)
         for line in _blocks_missing_the_hint(text, page.parent):
             bad.append(f"{page.relative_to(ROOT)}:{line}")
         # And only there: a stray copy after another block (the curl
-        # installer's, say) tells a reader without jbx to run jbx.
+        # installer's, say) tells a reader without jrx to run jrx.
         hints = text.count(UPDATE_PATH_HINT)
         owned = len(_install_blocks(text, page.parent))
         if hints > owned:
@@ -108,6 +107,6 @@ def test_every_install_line_block_is_followed_by_the_hint():
             )
     assert blocks >= 10, blocks
     assert not bad, (
-        f"these blocks show `{JBX_INSTALL_LINE}` without the next paragraph"
+        f"these blocks show `{JRX_INSTALL_LINE}` without the next paragraph"
         f" being {UPDATE_PATH_HINT!r}:\n  " + "\n  ".join(bad)
     )

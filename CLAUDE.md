@@ -586,7 +586,7 @@ just-buildit/.github README under "Makefile standard".
     standard (`HAS_CI_IMAGE`, just-buildit.github.io#86): `docker/ci.Dockerfile`,
     `scripts/ci-image.py` and this workflow are canonical's, held by
     `standard-check`. `.github/ci-images.env` pins the image and every input
-    it was built from (apt snapshot, base digest, the just-bashit installer
+    it was built from (apt snapshot, base digest, the just-runit installer
     release); the weekly run repins only when the package fingerprint or the
     sources move. A PR moving `bootstrap.toml` or the Dockerfile builds and
     commits its own pin on push, and `make ci-image-check` (in `lint`)

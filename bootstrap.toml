@@ -3,7 +3,7 @@ name    = "just-makeit"
 version = "0.143.2"
 
 [tools.install-deps]
-source = "just-bashit:install-deps"
+source = "just-runit:install-deps"
 groups = ["dev"]
 
 # System build deps required to compile generated C extensions in examples/CI.

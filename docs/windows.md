@@ -12,28 +12,18 @@ IDE**, opening the project folder. Both configure through the same generated
 ## Installing jm
 
 From PowerShell -- Windows PowerShell 5.1 or PowerShell 7 -- with a
-Python 3.9+ installed, the recommended way is jbx, the same line as on
-Linux and macOS ([getting jbx](https://just-buildit.github.io/just-bashit/just-runit/#getting-just-runit)):
-
-```powershell
-jbx just-makeit:install
-```
-
-Run in a project's root, it installs into that project's `.venv`; anywhere else, if `jm` is not found in a new shell, run `jbx update-path` once.
-
-From PowerShell, jbx runs jm's Windows installer, `install.ps1`, in the window
-itself. Without jbx, run that installer directly:
+Python 3.9+ installed:
 
 ```powershell
 irm https://just-buildit.github.io/just-makeit/install.ps1 | iex
 ```
 
-Either way, run in a project's root (a folder holding `pyproject.toml` or
+Run in a project's root (a folder holding `pyproject.toml` or
 `just-makeit.toml`) it installs just-makeit into that project's `.venv` and
 puts the venv's `Scripts` folder on this window's `PATH`. Anywhere else it
 installs into a per-user venv under `%LOCALAPPDATA%`, which survives a
 reboot, copies its launchers (`jm.exe`, `just-makeit.exe`, ...) into
-`%USERPROFILE%\.local\bin` beside jbx, never over a file or folder it did
+`%USERPROFILE%\.local\bin`, never over a file or folder it did
 not put there, and puts that folder alone on this window's `PATH` -- not
 the venv's own `python.exe` and `pip.exe`. Either way `jm` works at once.
 Then it reports whether
@@ -45,9 +35,16 @@ then `uv python find`.
 No venv is activated. A project makes its own `.venv` (below), and an activated venv sets `VIRTUAL_ENV`, which makes `py` run that
 venv's Python and makes uv warn that it is not the project's. The installer
 edits no profile and no user `PATH` itself; when `%USERPROFILE%\.local\bin`
-is not on your user `PATH` it says so, and `jbx update-path` puts it there
-once, for every new window. Without jbx, run the install line again in a new
-window; when jm is current it downloads nothing and only sets `PATH`.
+is not on your user `PATH` it says so, and `jrx update-path`
+([getting jrx](https://just-buildit.github.io/just-runit/just-runit/#getting-just-runit),
+from its PowerShell line) puts it there once, for every new window. Without
+jrx, run the install line again in a new window; when jm is current it
+downloads nothing and only sets `PATH`.
+
+`jrx just-makeit:install`, the line for Linux, macOS and WSL, does not work
+here: native Windows jrx runs just-runit's own scripts and URLs only
+([just-runit#26](https://github.com/just-buildit/just-runit/issues/26)). `jrx` itself needs just-runit 0.19.0 or newer: if PowerShell
+knows `jbx` but not `jrx`, run its PowerShell line again and open a new window.
 
 Options are environment variables, since `irm | iex` passes no arguments:
 `$env:JM_VENV` picks the venv, `$env:JM_FORCE = '1'` rebuilds it, and
@@ -68,7 +65,7 @@ a Windows build happens from PowerShell, not from a bash.
 - **Python 3.9+**, x64.
 
 The first two are declared in the project's `bootstrap.toml`, in its
-`[dev.winget]` table, so `jbx install-deps -Group dev` from PowerShell
+`[dev.winget]` table, so `jrx install-deps -Group dev` from PowerShell
 installs them (gh-2598); add `-DryRun` first to see the plan. It asks
 `vswhere` for a Visual Studio instance that has both. If none does, it
 installs the Build Tools with them, or adds them to Build Tools already

@@ -5,7 +5,7 @@
 #
 #   . <(curl -fsSL https://just-buildit.github.io/just-makeit/install.sh)
 #
-# ── As a child -- `jbx just-makeit:install`, `bash install.sh`, a pipe:
+# ── As a child -- `jrx just-makeit:install`, `bash install.sh`, a pipe:
 #
 #   curl -fsSL https://just-buildit.github.io/just-makeit/install.sh | bash
 #
@@ -377,18 +377,18 @@ _jm_install() (
 
 # ── 7. Link jm into ~/.local/bin when this shell is not the user's ────────────
 #
-# Run as a child -- `jbx just-makeit:install` (which sources this file into a
+# Run as a child -- `jrx just-makeit:install` (which sources this file into a
 # throwaway `bash -c`), `bash install.sh`, a pipe -- an activated venv dies
 # with the child, so "activated" would be false. Instead each console script
 # the installed just-makeit declares (read from its entry points, not listed
-# here) is symlinked into ~/.local/bin, the directory jbx's own get-jb.sh
+# here) is symlinked into ~/.local/bin, the directory jrx's own get-jb.sh
 # installs into, pointing at the venv's bin so a re-run's upgrade is picked
 # up. A name there that is not a symlink into a jm venv is never replaced:
-# it is named, and the rest are linked. Under the jbx shell function
+# it is named, and the rest are linked. Under the jrx shell function
 # (JB_CALLER_APPLIES=1) a `path ~/.local/bin` line in its reload marker
 # puts the directory on the caller's PATH when this exits. jm is called
 # ready only when it was linked AND the caller will find it: the directory
-# is on PATH, or jbx applies it. Whenever it is not on PATH, `jbx
+# is on PATH, or jrx applies it. Whenever it is not on PATH, `jrx
 # update-path` (persists it) and the plain `export PATH=...` are printed.
 # Only an interactive shell that sourced this file activates the venv
 # instead (gh-2601). tests/test_gh2601_install_sh_links.py runs each case.
@@ -458,15 +458,16 @@ for e in d("just-makeit").entry_points:
         return 0
     fi
     if [[ $applied -eq 1 ]]; then
-        info "jm is linked into ${bin}; jbx puts it on this shell's PATH"
+        info "jm is linked into ${bin}; jrx puts it on this shell's PATH"
         info "when this install exits — just-makeit is ready:"
         printf '\n    jm new my_project --object my_object\n\n'
     else
         warn "${bin} is not on PATH, so jm is linked but not found yet."
     fi
     warn "To keep ${bin} on PATH in new shells, run once:"
-    printf '\n    jbx update-path\n\n'
-    warn "or, without jbx, add this line to ~/.bashrc or ~/.zshrc:"
+    printf '\n    jrx update-path\n\n'
+    warn "(jbx update-path, with a just-runit older than 0.19.0)"
+    warn "or, without jrx, add this line to ~/.bashrc or ~/.zshrc:"
     printf '\n    export PATH="$HOME/.local/bin:$PATH"\n\n'
 )
 
@@ -474,7 +475,7 @@ for e in d("just-makeit").entry_points:
 #
 # The venv is the project's own .venv, so jm is on PATH exactly when that
 # venv is: nothing goes into ~/.local/bin, where it would outlive the
-# project, and no `jbx update-path` hint is printed. Under jbx, the venv's
+# project, and no `jrx update-path` hint is printed. Under jrx, the venv's
 # bin goes on the caller's PATH through the marker.
 _jm_project() (
     set -euo pipefail
@@ -485,13 +486,13 @@ _jm_project() (
     info "it is on PATH whenever that venv is active:"
     printf '\n    source %s/bin/activate\n\n' "$venv"
     if _jm_mark "${venv}/bin"; then
-        info "jbx puts ${venv}/bin on this shell's PATH when this install"
+        info "jrx puts ${venv}/bin on this shell's PATH when this install"
         info "exits — just-makeit is ready:"
         printf '\n    jm new my_project --object my_object\n\n'
     fi
 )
 
-# Under the jbx shell function -- just-bashit's jbx-shell.sh exports
+# Under the jrx shell function -- just-runit's jbx-shell.sh exports
 # JB_CALLER_APPLIES=1 and JB_RELOAD_MARKER for the script it runs -- a
 # `path DIR` line appended to the marker puts DIR first on the CALLER's
 # PATH when this script exits. Appended, never truncated: more than one
@@ -504,14 +505,14 @@ _jm_mark() {
     if printf 'path %s\n' "$1" 2>/dev/null >>"$JB_RELOAD_MARKER"; then
         return 0
     fi
-    warn "could not write jbx's reload marker ${JB_RELOAD_MARKER};"
+    warn "could not write jrx's reload marker ${JB_RELOAD_MARKER};"
     warn "$1 is not put on this shell's PATH."
     return 1
 }
 
 # ── 8. Run, then link or activate ─────────────────────────────────────────────
 
-# `return` succeeds only in a sourced file: `. <(curl ...)` and jbx's
+# `return` succeeds only in a sourced file: `. <(curl ...)` and jrx's
 # `bash -c ". install.sh"` are sourced, `bash install.sh` and a pipe are not.
 _jm_sourced=0
 (return 0 2>/dev/null) && _jm_sourced=1

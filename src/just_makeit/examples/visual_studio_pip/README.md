@@ -19,12 +19,10 @@ From a **Developer PowerShell for VS**, which loads the build environment
 clang-cl needs:
 
 ```powershell
-jbx just-makeit:install
+irm https://just-buildit.github.io/just-makeit/install.ps1 | iex
 jm example visual_studio_pip
 # visual_studio_pip: PASSED
 ```
-
-Run in a project's root, it installs into that project's `.venv`; anywhere else, if `jm` is not found in a new shell, run `jbx update-path` once.
 
 ## Prerequisites
 
@@ -34,8 +32,7 @@ list, and why the compiler is clang-cl rather than `cl.exe`, is in
 [Building on Windows](../windows.md#what-you-need). Visual Studio ships
 CMake and Ninja, so nothing else is needed.
 
-jm is installed with [jbx](https://just-buildit.github.io/just-bashit/just-runit/#getting-just-runit), jm's recommended install,
-the same line on every platform; step 1 runs it.
+Step 1 installs jm, with its Windows installer.
 
 ---
 
@@ -44,19 +41,14 @@ the same line on every platform; step 1 runs it.
 From a PowerShell prompt, in the folder that will hold the project:
 
 ```powershell
-jbx just-makeit:install
+irm https://just-buildit.github.io/just-makeit/install.ps1 | iex
 jm new my_vs
 cd my_vs
 jm object scale --state factor:double:2.0 --arg-type double --return-type double
 ```
 
-Run in a project's root, it installs into that project's `.venv`; anywhere else, if `jm` is not found in a new shell, run `jbx update-path` once.
-
 The first line installs jm, the same in Windows PowerShell and
-PowerShell 7: from PowerShell,
-[jbx](https://just-buildit.github.io/just-bashit/just-runit/#getting-just-runit)
-runs jm's Windows installer,
-`install.ps1`, in this window. This folder is not a project's root yet, so
+PowerShell 7: it runs jm's Windows installer, `install.ps1`, in this window. This folder is not a project's root yet, so
 it installs just-makeit into a per-user venv under `%LOCALAPPDATA%`, copies
 its launchers into `%USERPROFILE%\.local\bin`, and puts that folder on this
 window's `PATH`, so `jm` runs on the next line. It activates no venv: the

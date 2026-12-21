@@ -1,7 +1,7 @@
 """Live docs never send a Windows user to Git Bash, MSYS2 or UCRT.
 
-just-buildit serves native Windows from PowerShell -- just-bashit's
-``get-jb.ps1``, a native ``jbx``, ``install-deps.ps1`` -- and Git Bash and
+just-buildit serves native Windows from PowerShell -- just-runit's
+``get-jb.ps1``, a native ``jrx``, ``install-deps.ps1`` -- and Git Bash and
 MSYS2/UCRT are not a supported way to run the tools there (the maintainer's
 decision on just-buildit/just-bashit#269 and #270). ``docs/windows.md``
 kept telling the reader to run ``make install-deps`` from Git Bash after
@@ -88,7 +88,7 @@ def test_a_phrase_wrapped_across_a_line_is_caught(tmp_path: Path):
     "text",
     [
         "MinGW is retired in 0.77.0; build with clang-cl.\n",
-        "Run `jbx install-deps` from PowerShell.\n",
+        "Run `jrx install-deps` from PowerShell.\n",
         "A digit bashed into place is not a shell.\n",
     ],
     ids=["mingw-history", "powershell", "word-boundary"],

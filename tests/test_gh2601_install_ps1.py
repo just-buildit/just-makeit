@@ -138,8 +138,8 @@ def _ps1_code(text: str) -> str:
 
 
 def test_install_ps1_has_no_exit_statement():
-    # jbx parses a .ps1 before it dot-sources it into the caller's session
-    # and refuses one holding `exit` anywhere: in a script block, exit
+    # An older jbx parses a .ps1 before it dot-sources it into the caller's
+    # session, and refuses one holding `exit` anywhere: in a script block, exit
     # closes the window (just-bashit#235). A failure must be a throw.
     text = _ps1_text()
     assert "@'" not in text and '@"' not in text, (
@@ -163,7 +163,7 @@ def test_install_ps1_removes_every_function_it_defines():
     # it removes are the quoted words in it.
     guard = "Get-Variable -Name JmInstallDefineOnly"
     assert text.count(guard) == 1, "install.ps1 lost its define-only guard"
-    # A dot-source guard would turn jbx's dot-sourced run into a no-op.
+    # A dot-source guard would turn an older jbx's run into a no-op.
     assert "$MyInvocation.InvocationName -eq '.'" not in text
     tail = text.split(guard, 1)[1]
     assert "finally" in tail, tail
@@ -177,8 +177,8 @@ def test_install_ps1_removes_every_function_it_defines():
 
 
 def test_vs_examples_install_line_is_the_runners():
-    # The page shows `jbx just-makeit:install`; the runner maps exactly
-    # that line to install.ps1 run directly, and says so. The TL;DR, the
+    # The page shows `irm .../install.ps1 | iex`; the runner runs exactly
+    # that line in Windows PowerShell. The TL;DR, the
     # step and the runner must name one line, or the page and the run
     # drift apart silently.
     from just_makeit import _vsexample

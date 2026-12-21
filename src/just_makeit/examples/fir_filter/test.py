@@ -184,7 +184,7 @@ def run(root: Path) -> None:
     with (proj / "bootstrap.toml").open("rb") as f:
         jbt = tomllib.load(f)
     assert jbt["project"]["name"] == "my_fir"
-    assert jbt["tools"]["install-deps"]["source"] == "just-bashit:install-deps"
+    assert jbt["tools"]["install-deps"]["source"] == "just-runit:install-deps"
     assert "cmake" in jbt["dev"]["apt"]["packages"]
 
     # 2. Implement the FIR step
