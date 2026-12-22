@@ -49,6 +49,15 @@ NCO_TONE = ROOT / "src" / "just_makeit" / "examples" / "nco_tone" / "test.py"
 JBS_BASE = "https://just-buildit.github.io/jbs"
 
 
+#: The keys just-runit reads from a ``[tools.NAME]`` table, by table, from
+#: its source at v0.20.0: ``just-runit install`` reads every ``source``, and
+#: ``install-deps`` its own table's ``groups``. jm itself reads none.
+READ_KEYS = {
+    "install-deps": {"source", "groups"},
+    "just-makeit": {"source"},
+}
+
+
 @pytest.fixture(scope="module")
 def bootstrap(tmp_path_factory) -> dict:
     """The ``bootstrap.toml`` of the issue's repro, ``jm new p --object g``."""
@@ -107,6 +116,15 @@ def test_the_just_makeit_source_is_jms_installer(bootstrap):
     assert source == _installer_url(), (
         f"[tools.just-makeit] source is {source!r}; jm's installer is "
         f"served at {_installer_url()}"
+    )
+
+
+def test_every_tool_key_has_a_reader(bootstrap):
+    """gh-3110: ``config = "just-makeit.toml"`` was written and read by nothing."""
+    written = {name: set(t) for name, t in bootstrap["tools"].items()}
+    assert written == READ_KEYS, (
+        "a [tools.*] key with no reader is a setting that does nothing; add"
+        " one to READ_KEYS only with the just-runit code that reads it"
     )
 
 

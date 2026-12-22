@@ -8,7 +8,6 @@ groups = ["dev"]
 
 [tools.just-makeit]
 source = "https://just-buildit.github.io/just-makeit/install.sh"
-config = "just-makeit.toml"
 
 # Build dependencies — populated by just-makeit new.
 # Add [runtime.*] sections for your project's own system libraries.
