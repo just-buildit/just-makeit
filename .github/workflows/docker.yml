@@ -157,7 +157,22 @@ jobs:
         run: |
           BASE=ghcr.io/${OWNER}/jm-examples-linux
           docker tag jm-examples-linux:ci "${BASE}:sha-${SHA}-${ARCH}"
-          docker push "${BASE}:sha-${SHA}-${ARCH}"
+          # Retry (gh-3112): GHCR can answer `unknown blob` partway through
+          # the layers or after them. On 2026-12-22 it did so for hours, here
+          # and in unrelated projects, and a re-run of the job repeats the
+          # build and the smoke tests first. A whole push takes under 30s, so
+          # another is cheap; the growing pause gives the registry time to
+          # settle.
+          for pause in 15 30 60 120 last; do
+            if docker push "${BASE}:sha-${SHA}-${ARCH}"; then
+              exit 0
+            fi
+            [ "$pause" = last ] && break
+            echo "docker push failed; trying again in ${pause}s"
+            sleep "$pause"
+          done
+          echo "::error::docker push failed after 5 attempts"
+          exit 1
 
   # Combine the per-arch images pushed above into the public, multi-arch
   # :latest / :sha-<sha> manifest list — the same tag contract every existing

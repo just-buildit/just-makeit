@@ -436,7 +436,8 @@ def _bash(script: str, env: dict, tmp: Path, stubs: "dict[str, str]"):
         _stub(bin_dir, name, body)
     full = {"PATH": f"{bin_dir}:/usr/bin:/bin", **env}
     return subprocess.run(
-        [shutil.which("bash") or "bash", "-c", script],
+        # `-e`: how GitHub runs a step that names no `shell`.
+        [shutil.which("bash") or "bash", "-e", "-c", script],
         env=full,
         capture_output=True,
         text=True,
@@ -684,3 +685,53 @@ def test_ci_still_names_the_image_for_its_own_commit():
     on = doc.get("on") or doc.get(True)
     spec = on["workflow_call"]["inputs"]["sha"]
     assert spec["default"] == "" and spec["type"] == "string", spec
+
+
+# -- gh-3112: the per-arch push survives a registry fault ----------------------
+#
+# GHCR answered `unknown blob` to a push, partway through its layers or after
+# them, and one bare `docker push` turned that into a red run.
+
+
+def _flaky_push(tmp: Path, failures: int):
+    """Run the push step with a `docker push` that fails *failures* times.
+
+    Returns the run, the tags pushed, and the pauses taken between them.
+    """
+    rec, slept = tmp / "pushes", tmp / "slept"
+    slept.touch()
+    run = _bash(
+        _step_run(DOCKER, "linux", "Tag and push arch-specific image to GHCR"),
+        {"OWNER": "o", "SHA": "abc123", "ARCH": "arm64"},
+        tmp,
+        {
+            "sleep": f'echo "$1" >> {slept}\n',
+            "docker": f"""[ "$1" = push ] || exit 0
+echo "$2" >> {rec}
+[ "$(wc -l < {rec})" -gt {failures} ] && exit 0
+echo "unknown blob" >&2
+exit 1
+""",
+        },
+    )
+    pauses = [int(x) for x in slept.read_text(encoding="utf-8").split()]
+    return run, rec.read_text(encoding="utf-8").split(), pauses
+
+
+@pytest.mark.parametrize("failures", [0, 1, 4])
+def test_the_arch_push_is_tried_again_and_stops_when_it_lands(
+    tmp_path, failures
+):
+    run, pushes, pauses = _flaky_push(tmp_path, failures)
+    assert run.returncode == 0, (run.stdout, run.stderr)
+    tag = "ghcr.io/o/jm-examples-linux:sha-abc123-arm64"
+    assert pushes == [tag] * (failures + 1)
+    assert pauses == [15, 30, 60, 120][:failures]
+
+
+def test_a_push_that_never_lands_still_fails_the_job(tmp_path):
+    run, pushes, pauses = _flaky_push(tmp_path, 99)
+    assert run.returncode != 0, run.stdout
+    assert len(pushes) == 5, pushes
+    assert pauses == [15, 30, 60, 120]
+    assert "::error::docker push failed after 5 attempts" in run.stdout
