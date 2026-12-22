@@ -1,5 +1,28 @@
 ## [Unreleased]
 
+## [0.143.3] — 2026-12-21
+
+### Changed
+
+- **New projects and jm's docs use `just-runit` and `jrx`, the new names of
+    `just-bashit` and `jbx`** (gh-3104). `jm new` writes
+    `source = "just-runit:install-deps"` into `bootstrap.toml`, and the
+    documented install line on Linux, macOS and WSL is
+    `jrx just-makeit:install`. Both need
+    [just-runit](https://just-buildit.github.io/just-runit/just-runit/#getting-just-runit)
+    0.19.0 or newer; its install line upgrades an older `jbx`. An existing
+    project's `bootstrap.toml` keeps working as it is, and so does an
+    installed `jbx`.
+
+### Fixed
+
+- **The Windows docs show an install line that works** (gh-3104). They gave
+    `jbx just-makeit:install`, which just-runit's native Windows runner
+    refuses with `unknown namespace 'just-makeit'` (just-runit#26). The
+    line is now
+    `irm https://just-buildit.github.io/just-makeit/install.ps1 | iex`,
+    in the README, the docs and both Visual Studio examples.
+
 ## [0.143.2] — 2026-12-20
 
 ### Fixed
