@@ -231,12 +231,8 @@ class TestJbToml:
         cfg = self._load(project)
         assert cfg["tools"]["install-deps"]["groups"] == ["dev"]
 
-    # The [tools.just-makeit] source is gated by
-    # tests/test_gh1897_bootstrap_bootstraps.py: jm's installer, and fetched.
-
-    def test_just_makeit_config(self, project):
-        cfg = self._load(project)
-        assert cfg["tools"]["just-makeit"]["config"] == "just-makeit.toml"
+    # The [tools.just-makeit] source, and which keys a [tools.*] table may
+    # hold, are gated by tests/test_gh1897_bootstrap_bootstraps.py.
 
     def test_dev_apt_packages(self, project):
         cfg = self._load(project)
