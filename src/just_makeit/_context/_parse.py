@@ -352,6 +352,15 @@ def required_errors(cfg: dict) -> "list[str]":
     >>> print(required_errors(cfg)[0])
     [[o.methods.params]] attach.n: required = 'yes' must be true or false
 
+    Nor may it carry a ``default``: the omitted argument reaches the unwrap
+    as ``None``, which ``required`` refuses, so every such call would raise
+    (gh-3117).
+
+    >>> cfg["o"]["methods"][0]["params"][0].update(
+    ...     required=True, default="None")
+    >>> print(required_errors(cfg)[0])
+    [[o.methods.params]] attach.n: required says None is refused, and default says the argument may be left out, which passes None; drop one of the two
+
     A row that is not a table is the key walk's to name, not this one's:
 
     >>> required_errors({"o": {"methods": [{"name": "m", "params": [1]}]}})
@@ -377,6 +386,12 @@ def required_errors(cfg: dict) -> "list[str]":
                     f"{row}: required says a capsule param refuses None, "
                     f"and {p.get('name', '?')} declares no `capsule`; "
                     "drop the key"
+                )
+            elif value and p.get("default"):
+                out.append(
+                    f"{row}: required says None is refused, and default says "
+                    "the argument may be left out, which passes None; "
+                    "drop one of the two"
                 )
     return out
 

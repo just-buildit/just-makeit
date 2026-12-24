@@ -215,6 +215,16 @@ def doc_default(param: dict) -> str:
     >>> doc_default({"name": "a", "type": "int"})
     ''
 
+    gh-3117: a capsule's default is ``None`` however it is spelled. The
+    binding seeds the object it parses with ``Py_None`` and never reads the
+    declared text, so ``None`` is what leaving the argument out means.
+
+    >>> doc_default({"name": "t", "type": "t_t *", "capsule": "x.t",
+    ...              "default": "NULL"})
+    'None'
+    >>> doc_default({"name": "t", "type": "t_t *", "capsule": "x.t"})
+    ''
+
     gh-2703: an init param's ``default_raw`` (gh-1099) is C by declaration
     -- the key means "this is C, not a literal" -- so it is named as
     written, whatever the type, unless a ``default`` outranks it: that is
@@ -233,7 +243,7 @@ def doc_default(param: dict) -> str:
     ctype = str(param.get("type", ""))
     if param.get("stub_default"):
         return ""
-    if ctype.endswith("[]"):
+    if ctype.endswith("[]") or param.get("capsule"):
         return "None" if dflt else ""
     if not dflt:
         return str(param.get("default_raw") or "").strip()
