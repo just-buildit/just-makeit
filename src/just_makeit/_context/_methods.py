@@ -236,7 +236,12 @@ def _stub_params(
             # declared `required = true` (gh-2360).
             from ._parse import capsule_annotation
 
-            fields.append((p["name"], capsule_annotation(p), ""))
+            # gh-3117: a `default` makes the binding's slot optional, so the
+            # signature says so too.
+            _d = doc_default(p)
+            fields.append(
+                (p["name"], capsule_annotation(p), f" = {_d}" if _d else "")
+            )
         else:
             # gh-240: a defaulted scalar renders as an optional kwarg.
             # gh-1271: through `_py_default`, not verbatim. The C literal went

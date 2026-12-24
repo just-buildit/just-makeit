@@ -2278,6 +2278,10 @@ read as "has no default"), and must be `true` or `false`. It reads exactly
 as it does on a constructor capsule param: nullable unless
 `required = true`.
 
+A capsule param's `default` makes the argument optional (gh-3117). Whatever
+its text, leaving the argument out passes `None`, and the stub says
+`= None`. `required = true` refuses `None`, so jm refuses the two together.
+
 ### `[[<object>.properties]]`
 
 One entry per `just-makeit property` call.

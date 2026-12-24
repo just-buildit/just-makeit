@@ -2199,7 +2199,12 @@ def _obj_stub(cfg: dict, obj: str, pkg: str = "", module: str = "") -> str:
             # exposing `_capsule`, or None (detach) unless it is declared
             # `required = true` (gh-2360).
             if p.get("capsule"):
-                param_parts.append(f"{p['name']}: {capsule_annotation(p)}")
+                # gh-3117: with a `default` the binding lets it be left out.
+                _cdflt = doc_default(p)
+                param_parts.append(
+                    f"{p['name']}: {capsule_annotation(p)}"
+                    + (f" = {_cdflt}" if _cdflt else "")
+                )
                 continue
             # gh-1021: an enum param (type "int" plus an `enum` name) takes
             # the choice STRING, exactly as a module function's does — see
