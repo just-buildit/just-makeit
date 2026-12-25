@@ -3916,13 +3916,13 @@ def _sync_aggregates(
             ordered = order_umbrella_includes(
                 temp_umbrella.read_text(encoding="utf-8"), cfg
             )
-            # gh-3120: a guard the project moved onto its c_prefix stays.
-            if umbrella.exists():
-                ordered = keep_umbrella_guard(
-                    ordered,
-                    umbrella.read_text(encoding="utf-8", errors="replace"),
-                    cfg,
-                )
+            # gh-3120: a guard the project moved onto its c_prefix stays. The
+            # file is there: a missing one was created above.
+            ordered = keep_umbrella_guard(
+                ordered,
+                umbrella.read_text(encoding="utf-8", errors="replace"),
+                cfg,
+            )
             _textio.write_text(temp_umbrella, ordered)
         if _overwrite_if_changed(
             umbrella,
