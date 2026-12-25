@@ -3911,14 +3911,19 @@ def _sync_aggregates(
         # gh-1985: the replay's umbrella in the one include order, from the
         # REAL manifest, as `_splice_cmake_components` orders the CMakeLists.
         if temp_umbrella.exists():
-            from ._init import order_umbrella_includes
+            from ._init import keep_umbrella_guard, order_umbrella_includes
 
-            _textio.write_text(
-                temp_umbrella,
-                order_umbrella_includes(
-                    temp_umbrella.read_text(encoding="utf-8"), cfg
-                ),
+            ordered = order_umbrella_includes(
+                temp_umbrella.read_text(encoding="utf-8"), cfg
             )
+            # gh-3120: a guard the project moved onto its c_prefix stays.
+            if umbrella.exists():
+                ordered = keep_umbrella_guard(
+                    ordered,
+                    umbrella.read_text(encoding="utf-8", errors="replace"),
+                    cfg,
+                )
+            _textio.write_text(temp_umbrella, ordered)
         if _overwrite_if_changed(
             umbrella,
             temp_umbrella,

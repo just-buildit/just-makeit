@@ -1864,6 +1864,46 @@ def _core_h_decl_lines(text: str) -> "list[str]":
     ]
 
 
+def keep_umbrella_guard(text: str, on_disk: str, cfg: dict) -> str:
+    """*text*, the umbrella header jm renders for *cfg*, with the include
+    guard of *on_disk* where that is the prefixed spelling (gh-3120).
+
+    The umbrella's guard is ``<PKG>_H``, the bare package name. Under a
+    ``[project] c_prefix`` that differs from it, that is the one macro the
+    umbrella defines outside the project's namespace, and a project that
+    respelled it ``<PREFIX>_<PKG>_H`` had `apply` write the bare one back.
+    Both spellings are accepted now: the file on disk says which, so an
+    existing project keeps its guard until it changes that line itself.
+    Any other guard is drift, as it always was -- a package that is renamed
+    must not keep the old name's.
+
+    Only a guard whose ``#ifndef`` and ``#define`` agree is kept: half an
+    edit guards nothing, and `apply` repairs it to the bare spelling.
+
+    Examples
+    --------
+    >>> cfg = {"project": {"name": "mylib", "c_prefix": "dp"}}
+    >>> bare = "#ifndef MYLIB_H\\n#define MYLIB_H\\n#endif /* MYLIB_H */\\n"
+    >>> mine = bare.replace("MYLIB_H", "DP_MYLIB_H")
+    >>> print(keep_umbrella_guard(bare, mine, cfg), end="")
+    #ifndef DP_MYLIB_H
+    #define DP_MYLIB_H
+    #endif /* DP_MYLIB_H */
+    >>> keep_umbrella_guard(bare, bare, cfg) == bare
+    True
+    >>> other = bare.replace("MYLIB_H", "OTHER_H")
+    >>> keep_umbrella_guard(bare, other, cfg) == bare
+    True
+    """
+    bare = f"{C.project_name(cfg).upper()}_H"
+    prefixed = f"{CSYM.upper(cfg, C.project_name(cfg))}_H"
+    if prefixed == bare or not re.search(
+        rf"^#ifndef {prefixed}\n#define {prefixed}$", on_disk, re.M
+    ):
+        return text
+    return re.sub(rf"\b{bare}\b", prefixed, text)
+
+
 def order_umbrella_includes(text: str, cfg: dict) -> str:
     """*text*, the umbrella header of the project *cfg* describes, with its
     component includes in :func:`_config.object_order` (gh-1985).
