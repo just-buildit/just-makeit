@@ -15,7 +15,10 @@ Decisions:
 3. Called where the Composer turns its segments into structs, the one place
    both rates are in hand, so a later ``seg.fs = ...`` or ``src.fs = ...`` is
    covered as the constructor is.
-4. Undeclared, every generated file is byte for byte what it was.
+4. A rate jm filled in is not one somebody gave: the source an inline
+   ``Segment`` builds, or a composer's read-back, follows its segment's
+   ``fs`` until the source's own ``fs`` is assigned.
+5. Undeclared, every generated file is byte for byte what it was.
 
 GATE: compiled under -Werror, with a check that names both rates: a
 contradiction is refused by the constructor, after either assignment, in any
@@ -121,13 +124,7 @@ def test_undeclared_renders_nothing() -> None:
     ext = _composer.render_ext(without, "win")
     assert "fs_why" not in ext and "gh-3119" not in ext
     assert "fs_why" not in _composer.render_bridge_h(without, "win")
-    # Declared, the composer type is all that changes in the C.
-    for render in (
-        _composer.render_source_type,
-        _composer.render_segment_type,
-        _composer.render_json_funcs,
-    ):
-        assert render(with_, "win") == render(without, "win")
+    assert "_jm_fs_follows" not in ext
     comp = _composer.render_composer_type(with_, "win")
     assert comp.count("win_src_fs_why(") == 1
     assert any(
@@ -216,8 +213,36 @@ before = w.to_json()
 refused(lambda: w.__init__([bad]), 2e6, 4e6)
 assert w.to_json() == before
 
-# 7. The Composer's own read-back agrees with itself.
-Win(w.segments)
+# 7. A rate jm filled in follows the segment. Inline, then only seg.fs
+#    changed: it builds, and the composer's own copy has the new rate.
+seg = Seg(bw=5e6, fs=4e6)
+for rate in (8e6, 3e6):
+    seg.fs = rate
+    w = Win([seg])
+    assert w.segments[0].fs == rate, w.segments[0].fs
+# ...in another segment too, since nobody gave it a rate,
+Win([Seg.sum(seg.sources[0], fs=9e6)])
+# ...until somebody does: by its setter, or by its constructor.
+seg.sources[0].fs = 7e6
+refused(lambda: Win([seg]), 7e6, 3e6)
+seg = Seg(bw=5e6, fs=4e6)
+seg.sources[0].__init__(bw=5e6, fs=7e6)
+refused(lambda: Win([seg]), 7e6, 4e6)
+
+# 8. The Composer's read-back is the same: jm set those rates.
+back = Win([ok]).segments
+Win(back)
+back[0].fs = 8e6
+Win(back)
+
+# 9. An agreeing source the caller made does NOT follow: one source can sit
+#    in two segments, and its rate was given.
+shared = Src(bw=5e6, fs=4e6)
+one, two = Seg.sum(shared, fs=4e6), Seg.sum(shared, fs=4e6)
+Win([one, two])
+two.fs = 8e6
+refused(lambda: Win([one, two]), 4e6, 8e6)
+assert shared.fs == 4e6
 print("GH3119 OK")
 """
 
