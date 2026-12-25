@@ -396,6 +396,11 @@ c_prefix = "dp"      # written without the joining underscore
 | jm's include guards (`DP_FIR_CORE_H`) and `process_global` defines                           | file names: `native/inc/<pkg>/fir/fir_core.h` stays                      |
 | a module function `mix` -> `dp_mix` (in C only)                                              | `<pkg>_version`                                                          |
 
+The umbrella header `<pkg>.h` is guarded by `<PKG>_H`, with no prefix. To
+bring that macro into the namespace too, respell it `DP_<PKG>_H` in the file:
+`jm apply` keeps the prefixed guard once it is there, and `jm status --check`
+accepts either spelling (gh-3120).
+
 A name that already starts with `dp_` is not prefixed again: a component
 `dp_tlm` keeps `dp_tlm_create`. So two components or modules named `x`
 and `dp_x` share the stem `dp_x`: `jm object` and `jm module` refuse the
