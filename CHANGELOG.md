@@ -1,5 +1,52 @@
 ## [Unreleased]
 
+## [0.144.0] — 2026-12-25
+
+### Added
+
+- **A composer can refuse a source whose own `fs` contradicts its
+    segment's** (gh-3119). `[module.X.source] fs_check_fn = "<fn>"` names the
+    project's `const char *fn(const <source.struct> *, double fs, double segment_fs)`, called for each source of each segment as a composer is built.
+    `fs` is the stored rate, not what `fs_get_fn` reads it as. A sentence is
+    raised as `ValueError`. Before this the source's rate was dropped in
+    silence. Without the key, generated code is unchanged.
+
+### Fixed
+
+- **A view that alone lends memory no longer frees it too early** (gh-3016).
+    `destroy()` and `__exit__` on a view followed the parent's members and
+    ignored the view's own. If only the view declared a capsule, a `borrow`
+    method or a `buf_field` property, the state was freed while what it had
+    lent was still in use. A view's own `nogil` method did not compile. Both
+    now follow the members the view itself has. A view that excludes the
+    parent's lending members frees its state at once. After upgrading, `jm status --check` fails on an affected view and names the function, and `jm apply` adds the guard unless you edited that teardown.
+
+- **`jm new` no longer writes `config = "just-makeit.toml"` under
+    `[tools.just-makeit]` in `bootstrap.toml`** (gh-3110). Nothing read it. An
+    existing project can delete the line or leave it; until it is deleted,
+    `jm status` lists the file as OUTDATED, and `--check` still passes.
+
+- **A method's capsule param with a `default` is optional in the `.pyi`, as it
+    is in the binding** (gh-3117). The stub now ends `t: object | None = None`,
+    and the docstrings name the default. It had no default, so a type checker
+    refused a call that works. `required = true` together with a `default` is
+    now refused at load: every call that left the argument out raised
+    `TypeError`.
+
+- **The umbrella header's include guard may carry the project's `c_prefix`**
+    (gh-3120). With `c_prefix = "dp"`, a `<pkg>.h` guarded by `DP_<PKG>_H`
+    failed `jm status --check`, and `jm apply` wrote `<PKG>_H` back. `apply`
+    now keeps the prefixed guard when the file already has it. Nothing
+    changes on its own: an existing project keeps its guard, and `jm new`
+    still writes `<PKG>_H`.
+
+- **`destroy()` on another thread no longer crashes a `nogil` call that then
+    raises from its status table** (gh-3124). After the GIL-free call, a
+    borrow's `status_fn` and a message's `{property}` read `self->handle`,
+    which `destroy()` had set to NULL. They now read the handle the call
+    saved. It also covers `status_return` and `status_out` methods whose
+    message names a property.
+
 ## [0.143.3] — 2026-12-21
 
 ### Changed
