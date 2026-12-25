@@ -114,6 +114,7 @@ the table would leave a borrow that declares none swallowing Ctrl-C.
 
 from __future__ import annotations
 
+import re
 import textwrap
 
 from . import _config as C
@@ -590,7 +591,7 @@ def _slot_for(ctype: str, expr: str) -> "tuple[str, str] | None":
     return conversion, f"{cast}{expr}"
 
 
-def _property_read(prop: dict, csym: str) -> str:
+def _property_read(prop: dict, csym: str, saved: str = "") -> str:
     """The C expression reading *prop*, or ``""`` if jm cannot read it here.
 
     Renders the property the way its own getset does, which is the whole
@@ -611,6 +612,12 @@ def _property_read(prop: dict, csym: str) -> str:
     missing from a blocklist would be silently given the getter form rather
     than refused (the `_CTOR_OVERRIDE_KEYS` lesson).
 
+    *saved* is the local a GIL-free call kept the handle in
+    (`_inflight.HANDLE_LOCAL`), or ``""`` when the call held the GIL. Another
+    thread's teardown NULLs ``self->handle`` while the kernel runs, so a read
+    after it goes through the local instead (gh-3124). The local is a
+    ``void *``: a getter takes it as it is, a struct member needs the cast.
+
     Examples
     --------
     >>> _property_read({"name": "capacity", "type": "size_t"}, "ring")
@@ -620,7 +627,12 @@ def _property_read(prop: dict, csym: str) -> str:
     '(self->handle->cap)'
     >>> _property_read({"name": "buf", "buf_field": "b"}, "ring")
     ''
+    >>> _property_read({"name": "capacity"}, "ring", "_jm_h")
+    'ring_get_capacity(_jm_h)'
+    >>> _property_read({"name": "cap", "field": True}, "ring", "_jm_h")
+    '((ring_state_t *)_jm_h)->cap'
     """
+    handle = f"(({csym}_state_t *){saved})" if saved else "self->handle"
     #: The backing keys a message slot can read. Anything else a property
     #: may carry describes a value with no scalar reading.
     readable = ("field", "expr")
@@ -633,16 +645,21 @@ def _property_read(prop: dict, csym: str) -> str:
     if any(k not in readable for k in backing):
         return ""
     if prop.get("expr"):
-        return f"({prop['expr']})"
+        expr = re.sub(r"\bself->handle\b", handle, str(prop["expr"]))
+        return f"({expr})"
     if truthy(prop.get("field")):
         # `field = true` backs the property with the struct member of its
         # own name, as its getset reads it; the key is a flag, not a name.
-        return f"self->handle->{prop['name']}"
-    return f"{CSYM.property_getter(csym, prop.get('name', ''))}(self->handle)"
+        return f"{handle}->{prop['name']}"
+    getter = CSYM.property_getter(csym, prop.get("name", ""))
+    return f"{getter}({saved or handle})"
 
 
 def message_slots(
-    m: dict, csym: str = "", properties: "list[dict] | None" = None
+    m: dict,
+    csym: str = "",
+    properties: "list[dict] | None" = None,
+    saved: str = "",
 ) -> "dict[str, tuple[str, str]]":
     """What a status message's ``{name}`` slots may refer to (gh-1426 C).
 
@@ -650,7 +667,8 @@ def message_slots(
     jm already reads: the method's own **params** -- `{n}` is the count the
     caller passed -- and the object's **properties**, which is where a
     capacity lives. Both are in scope at the raise: a param is a local in
-    the wrapper, a property reads through `self->handle`.
+    the wrapper, a property reads through `self->handle` -- or, after a
+    GIL-free call, through *saved* (see `_property_read`, gh-3124).
 
     Examples
     --------
@@ -668,7 +686,7 @@ def message_slots(
         if slot:
             out[str(p.get("name", ""))] = slot
     for prop in properties or []:
-        expr = _property_read(prop, csym)
+        expr = _property_read(prop, csym, saved)
         if not expr:
             continue
         slot = _slot_for(str(prop.get("type", "")), expr)
@@ -679,9 +697,9 @@ def message_slots(
 
 def status_dispatch_c(
     m: dict,
-    state_expr: str = "self->handle",
     csym: str = "",
     properties: "list[dict] | None" = None,
+    saved: str = "",
 ) -> str:
     """The NULL-path dispatch for a borrow: signals, then the status table.
 
@@ -705,6 +723,12 @@ def status_dispatch_c(
     `empty_raise_c` already puts its statements — so the rows and the
     fallback beneath them line up without this reindenting a shared emitter
     that three other shapes depend on.
+
+    *saved* is the local a GIL-free borrow kept the handle in, or ``""``.
+    ``destroy()`` on another thread parks the state and NULLs
+    ``self->handle`` while the kernel blocks, so asking ``status_fn`` about
+    ``self->handle`` here handed it NULL and crashed (gh-3124). The parked
+    state lives until ``tp_dealloc``, so the local is safe to ask.
 
     Examples
     --------
@@ -737,9 +761,11 @@ def status_dispatch_c(
     return out + status_switch_c(
         rows,
         name,
-        message_slots(m, csym, properties),
+        message_slots(m, csym, properties, saved),
         method_why(m),
-        subject=f"{status_fn(m)}({state_expr}, {count_param(m)})",
+        subject=(
+            f"{status_fn(m)}({saved or 'self->handle'}, {count_param(m)})"
+        ),
     )
 
 
