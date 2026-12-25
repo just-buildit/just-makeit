@@ -3918,13 +3918,12 @@ def _sync_aggregates(
                 umbrella_lines,
             )
 
-            # gh-3133: with the lines no replayed verb writes, which are
-            # `[project] umbrella_include`'s.
+            # gh-3133: with `[project] umbrella_include`'s lines, the ones
+            # no replayed verb writes.
+            listed = umbrella_lines(cfg)[len(C.umbrella_components(cfg)) :]
             ordered = order_umbrella_includes(
                 add_umbrella_lines(
-                    temp_umbrella.read_text(encoding="utf-8"),
-                    cfg,
-                    umbrella_lines(cfg),
+                    temp_umbrella.read_text(encoding="utf-8"), listed
                 ),
                 cfg,
             )
