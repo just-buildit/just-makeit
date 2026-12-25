@@ -427,6 +427,12 @@ def load(root: Path) -> dict:
         check_fn_errs = check_fn_errors(cfg)
         if check_fn_errs:
             _refuse(check_fn_errs)
+        # gh-3119: the same for `fs_check_fn`, which also needs a segment fs.
+        from ._composer import fs_check_fn_errors
+
+        fs_check_errs = fs_check_fn_errors(cfg)
+        if fs_check_errs:
+            _refuse(fs_check_errs)
     # gh-2112: a name twice in one C struct or parameter list. After the
     # group expansion (gh-2799), so two `init_groups` rows making one name
     # are refused here as `save` refuses them, not only by a later write.

@@ -757,8 +757,38 @@ A source can hand work back to the project as plain C, with no CPython in it:
     is not a string, or that sits on any composer table but
     `[module.X.source]`, is refused when the manifest loads.
 
+- **`fs_check_fn = "<fn>"`** on `[module.X.source]` (gh-3119) checks a
+    source's own `fs` against its segment's:
+    `const char *fn(const <source.struct> *, double fs, double segment_fs)`
+    returns `NULL` when they agree, or a sentence which jm raises as
+    `ValueError`. The source struct does not hold the source's `fs`, so
+    without this key a source at another rate is rendered at the segment's
+    and nothing says so.
+
+    ```toml
+    [module.wfm_compose.source]
+    fs_check_fn = "dp_wfm_source_fs_why"
+    ```
+
+    It is called for each source of each segment as a composer is built from
+    them, so a rate assigned after construction (`seg.fs = 2e6`) is covered.
+    `Synth(...)` and `Segment(...)` do not call it: a source alone has no
+    segment to disagree with. `fs` is the **stored** rate, not what
+    `fs_get_fn` reads it as, and which stored value means "unset" is for `fn`
+    to say. jm copies the sentence before it calls anything else, so `fn` may
+    format both rates into a thread-local buffer.
+
+    An inline `Segment(freq=1e5, fs=1e6)` builds its source at the segment's
+    rate, and so does a composer's `segments` read-back. If you then assign
+    only `seg.fs`, the source keeps the old rate and `fn` sees two different
+    ones. Assign `seg.sources[0].fs` too.
+
+    The key is refused when the manifest loads if it is not a string, sits
+    anywhere but `[module.X.source]`, or the segment declares no `fs` field.
+
 jm writes the prototype of every seam (these, a field's `coerce_str_fn`,
-`get_fn` and `set_fn`, the source's `fs_get_fn` and `check_fn`, and an
+`get_fn` and `set_fn`, the source's `fs_get_fn`, `check_fn` and
+`fs_check_fn`, and an
 owned-pointer field's four host
 functions) into a generated
 `native/inc/<pkg>/<cname>/<cname>_bridge.h`, which the binding includes. The
@@ -1295,7 +1325,7 @@ return raises it from the generated setter, gh-2214).
 | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `create_fn`         | the create every face calls, `<state_t> *fn(segs, n, repeat, continuous)`; default `<backing>_create`, used as written (gh-1758)                                                                                                                                                                                                                                                                                                                                                                    |
 | `create_why`        | the create takes a trailing `const char **why`; every face that creates raises or prints its reason (gh-1755)                                                                                                                                                                                                                                                                                                                                                                                       |
-| `[X.source]`        | `object`, `struct`, `type_name`, `fields[]`; optional `computed[]`, `generates`, `fs_get_fn` and `check_fn` (the straight-C seams, §4.3) and `ranged`                                                                                                                                                                                                                                                                                                                                               |
+| `[X.source]`        | `object`, `struct`, `type_name`, `fields[]`; optional `computed[]`, `generates`, `fs_get_fn`, `check_fn` and `fs_check_fn` (the straight-C seams, §4.3) and `ranged`                                                                                                                                                                                                                                                                                                                                |
 | `[X.segment]`       | `type_name`, `struct`, `fields[]`; optional `sources_member`/`count_member` (default `sources`/`n_sources`), `flat_sources` (a one-source segment proxies that source's fields as read-only attributes), `ranged`                                                                                                                                                                                                                                                                                   |
 | `ranged`            | on `[X.source]` / `[X.segment]`: `[{name, flag}, …]`, fields that also take a `(lo, hi)` pair, redrawn uniformly each repeat; the struct carries a `<name>_hi` companion. Each bound converts at the field's own type, so an integer one keeps every bit and is refused out of range (gh-2224)                                                                                                                                                                                                      |
 | `[X.timeline]`      | `type_name` (the `Timeline` type is emitted only when it is set)                                                                                                                                                                                                                                                                                                                                                                                                                                    |
