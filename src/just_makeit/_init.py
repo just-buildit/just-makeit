@@ -1924,17 +1924,16 @@ def umbrella_lines(cfg: dict) -> "list[str]":
     ] + [f'#include "{INC.include(h, cfg)}"' for h in C.umbrella_include(cfg)]
 
 
-def add_umbrella_lines(text: str, cfg: dict, lines: "list[str]") -> str:
-    """*text*, an umbrella header, with each of *lines* it lacks added, in
-    :func:`order_umbrella_includes`' order. No ``#endif`` to add before
-    leaves it alone.
+def add_umbrella_lines(text: str, lines: "list[str]") -> str:
+    """*text*, an umbrella header, with each of *lines* it lacks added last,
+    for the caller to sort (:func:`order_umbrella_includes`). No ``#endif``
+    to add before leaves it alone.
 
-    >>> cfg = {"project": {"name": "p", "schema": "8"}, "o": {}, "q": {}}
-    >>> text = '#include "p/q/q_core.h"\\n\\n#endif\\n'
-    >>> print(add_umbrella_lines(text, cfg, umbrella_lines(cfg)), end="")
-    #include "p/o/o_core.h"
+    >>> text = '#include "a.h"\\n\\n#endif\\n'
+    >>> print(add_umbrella_lines(text, ['#include "b.h"']), end="")
+    #include "a.h"
     <BLANKLINE>
-    #include "p/q/q_core.h"
+    #include "b.h"
     <BLANKLINE>
     #endif
     """
@@ -1943,7 +1942,7 @@ def add_umbrella_lines(text: str, cfg: dict, lines: "list[str]") -> str:
     at = text.rfind("#endif")
     if not new or at == -1:
         return text
-    return order_umbrella_includes(text[:at] + new + text[at:], cfg)
+    return text[:at] + new + text[at:]
 
 
 def order_umbrella_includes(text: str, cfg: dict) -> str:
@@ -2072,9 +2071,10 @@ def insert_umbrella_include(root: "Path", comp: str) -> bool:
         return False
     text = umbrella.read_text(encoding="utf-8")
     line = f'#include "{INC.core_include(comp, cfg)}"'
-    new = add_umbrella_lines(text, cfg, [line])
-    if new == text:
+    added = add_umbrella_lines(text, [line])
+    if added == text:
         return False
+    new = order_umbrella_includes(added, cfg)
     _textio.write_text(umbrella, new)
     return True
 
@@ -2095,12 +2095,13 @@ def settle_umbrella(root: "Path", cfg: dict, cname: str) -> None:
     line = f'#include "{INC.core_include(cname, cfg)}"'
     text = umbrella.read_text(encoding="utf-8")
     if line in umbrella_lines(cfg):
-        new = add_umbrella_lines(text, cfg, [line])
+        new = add_umbrella_lines(text, [line])
     else:
         # With the blank line that was written after it.
         new = text.replace(line + "\n\n", "", 1)
     if new == text:
         return
+    new = order_umbrella_includes(new, cfg)
     with holding(cfg, root, [umbrella]) as _h:
         _textio.write_text(umbrella, new)
     if _h.changed:

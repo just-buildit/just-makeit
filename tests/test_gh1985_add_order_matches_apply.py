@@ -378,6 +378,41 @@ CASES = {
              _drop_include("o"), ("apply", "--only=o")],
         ),
     },
+    # gh-3133: a module's header is in the umbrella while it has functions.
+    "_function.run": {
+        "reverse-sorted": (
+            (),
+            [("module", "q"), ("module", "o"),
+             ("function", "f", "--module", "q", *_FN),
+             ("function", "g", "--module", "o", *_FN)],
+        ),
+    },
+    "_remove._remove_function": {
+        "last-of-one-module": (
+            (),
+            [("module", "q"), ("module", "o"),
+             ("function", "f", "--module", "q", *_FN),
+             ("function", "g", "--module", "o", *_FN),
+             ("remove", "function", "g", "--module", "o", "--force")],
+        ),
+    },
+    "_remove._remove_module": {
+        "with-functions": (
+            (),
+            [("module", "q"), ("module", "o"),
+             ("function", "f", "--module", "q", *_FN),
+             ("function", "g", "--module", "o", *_FN),
+             ("remove", "module", "o", "--force")],
+        ),
+    },
+    "_remove._remove_object": {
+        "module-of-its-name-keeps-the-header": (
+            (),
+            [("object", "z"), ("module", "o"), ("object", "o", "--module", "o"),
+             ("function", "f", "--module", "o", *_FN),
+             ("remove", "object", "o", "--force")],
+        ),
+    },
     "_migrate.run": {
         "central-to-fragments": (
             ("--no-fragments",),
