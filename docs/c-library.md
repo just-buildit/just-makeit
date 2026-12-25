@@ -396,7 +396,19 @@ c_prefix = "dp"      # written without the joining underscore
 | jm's include guards (`DP_FIR_CORE_H`) and `process_global` defines                           | file names: `native/inc/<pkg>/fir/fir_core.h` stays                      |
 | a module function `mix` -> `dp_mix` (in C only)                                              | `<pkg>_version`                                                          |
 
-The umbrella header `<pkg>.h` is guarded by `<PKG>_H`, with no prefix. To
+The umbrella header `<pkg>.h` includes the `_core.h` of every object and of
+every module that declares functions (gh-3133). To add a public header jm did
+not generate, list it under `[project]`; jm writes it after its own, and refuses
+a path that names no file:
+
+```toml
+[project]
+umbrella_include = ["stream/stream.h", "crc16.h"]
+```
+
+Each path is relative to the project's header directory, `native/inc/<pkg>/`.
+
+The umbrella header is guarded by `<PKG>_H`, with no prefix. To
 bring that macro into the namespace too, respell it `DP_<PKG>_H` in the file:
 `jm apply` keeps the prefixed guard once it is there, and `jm status --check`
 accepts either spelling (gh-3120).

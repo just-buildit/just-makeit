@@ -129,6 +129,7 @@ WRITERS = {
     "_init.py:run": _SCAFFOLD,
     "_init.py:_write_held": "guarded",
     "_init.py:settle_aggregate_order": "guarded",
+    "_init.py:settle_umbrella": "guarded",
     "_invariants.py:write": (
         "caller:_apply.py:_apply_manifest|_invariants.py:sync"
     ),

@@ -378,6 +378,10 @@ def load(root: Path) -> dict:
     platform_errors = _modplatforms.errors(cfg)
     if platform_errors:
         _refuse(platform_errors)
+    # gh-3133: a header the umbrella cannot include as asked.
+    umbrella_errors = umbrella_include_errors(cfg)
+    if umbrella_errors:
+        _refuse(umbrella_errors)
     # gh-2064: a `[module.X] package` is joined onto `src/<pkg>/` as
     # written, so `../evil` landed outside the package; it stops here,
     # before any command writes.
@@ -5954,6 +5958,108 @@ def c_deps(cfg: dict) -> list[str]:
     These are pure-C libraries (no Python extension) whose add_subdirectory
     entries are maintained by jm apply inside the Components sentinel."""
     return list(cfg.get("project", {}).get("c_deps", []))
+
+
+def umbrella_components(cfg: dict) -> list[str]:
+    """Whose ``_core.h`` the umbrella header includes, in order (gh-3133).
+
+    Every generated object (:func:`object_order`), then the cname of each
+    module that declares functions, module by module: those functions are
+    public C in ``<cname>_core.h``, and the umbrella listed objects only, so
+    a caller who included it could not call them. A name in both lists -- a
+    module sharing its header with an object -- is given once. A
+    ``no_generate`` module contributes none, as in :func:`object_order`: jm
+    wrote it no header. :func:`umbrella_include` is how it names its own.
+
+    >>> umbrella_components({
+    ...     "project": {}, "gain": {}, "agc": {},
+    ...     "module": {
+    ...         "agc": {"objects": ["agc"], "functions": [{"name": "f"}]},
+    ...         "dsp.util": {"objects": [], "functions": [{"name": "g"}]},
+    ...         "empty": {"objects": []},
+    ...     },
+    ... })
+    ['gain', 'agc', 'dsp_util']
+    """
+    return list(
+        dict.fromkeys(
+            object_order(cfg)
+            + [
+                module_paths(m).cname
+                for m in modules(cfg)
+                if module_functions(cfg, m)
+                and not is_no_generate_module(cfg, m)
+            ]
+        )
+    )
+
+
+def umbrella_include(cfg: dict) -> list[str]:
+    """``[project] umbrella_include``: public headers jm did not generate,
+    which the umbrella includes after its own (gh-3133).
+
+    Each is relative to the project's header directory, without the
+    package: ``"stream/stream.h"`` is included as
+    ``<pkg>/stream/stream.h`` in the layout that prefixes it."""
+    return list(cfg.get("project", {}).get("umbrella_include", []))
+
+
+def umbrella_include_errors(
+    cfg: dict, root: "Path | None" = None
+) -> list[str]:
+    """Why ``[project] umbrella_include`` cannot be honoured, if it cannot.
+
+    Without *root*, what the manifest alone shows; :func:`load` asks that.
+    With *root*, also that each header is there. `apply` and `status` ask it,
+    not `load`, so a verb that has nothing to do with the umbrella still runs.
+
+    >>> umbrella_include_errors({"project": {"umbrella_include": ["a/b.h"]}})
+    []
+    >>> for e in umbrella_include_errors(
+    ...     {"project": {"umbrella_include": ["../b.h", "o/o_core.h"]}, "o": {}}
+    ... ):
+    ...     print(e)
+    [project] umbrella_include: '../b.h' is not a header path relative to \
+the project's header directory, such as "stream/stream.h".
+    [project] umbrella_include: jm already includes 'o/o_core.h' in the \
+umbrella header; remove it from the list.
+    """
+    from . import _incpath as INC
+
+    where = "[project] umbrella_include"
+    value = cfg.get("project", {}).get("umbrella_include", [])
+    if not isinstance(value, list) or not all(
+        isinstance(v, str) for v in value
+    ):
+        return [f"{where} must be a list of header paths, got {value!r}"]
+    own = {
+        INC.named_header("core", c, cfg) for c in umbrella_components(cfg)
+    } | {f"{project_name(cfg)}.h" if "name" in cfg.get("project", {}) else ""}
+    errors = []
+    for i, name in enumerate(value):
+        parts = name.split("/")
+        if (
+            not _re.fullmatch(r"[\w.+\-/]+", name)
+            or not all(parts)
+            or {".", ".."} & set(parts)
+        ):
+            errors.append(
+                f"{where}: {name!r} is not a header path relative to the "
+                'project\'s header directory, such as "stream/stream.h".'
+            )
+        elif name in own:
+            errors.append(
+                f"{where}: jm already includes {name!r} in the umbrella "
+                "header; remove it from the list."
+            )
+        elif name in value[:i]:
+            errors.append(f"{where} lists {name!r} twice.")
+        elif root is not None and not INC.path(root, name, cfg).is_file():
+            errors.append(
+                f"{where}: {name!r} names no file: there is no "
+                f"{INC.rel(name, cfg)}."
+            )
+    return errors
 
 
 def status_allow(cfg: dict) -> list[str]:

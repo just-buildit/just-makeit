@@ -1904,9 +1904,51 @@ def keep_umbrella_guard(text: str, on_disk: str, cfg: dict) -> str:
     return re.sub(rf"\b{bare}\b", prefixed, text)
 
 
+def umbrella_lines(cfg: dict) -> "list[str]":
+    """Every ``#include`` line the umbrella header of *cfg* has, in order.
+
+    The one answer `apply`, the verbs and the re-sort share (gh-3133): the
+    components' headers, then ``[project] umbrella_include``.
+
+    >>> umbrella_lines({
+    ...     "project": {"name": "p", "schema": "8",
+    ...                 "umbrella_include": ["crc.h"]},
+    ...     "o": {},
+    ...     "module": {"m": {"objects": [], "functions": [{"name": "f"}]}},
+    ... })
+    ['#include "p/o/o_core.h"', '#include "p/m/m_core.h"', '#include "p/crc.h"']
+    """
+    return [
+        f'#include "{INC.core_include(c, cfg)}"'
+        for c in C.umbrella_components(cfg)
+    ] + [f'#include "{INC.include(h, cfg)}"' for h in C.umbrella_include(cfg)]
+
+
+def add_umbrella_lines(text: str, cfg: dict, lines: "list[str]") -> str:
+    """*text*, an umbrella header, with each of *lines* it lacks added, in
+    :func:`order_umbrella_includes`' order. No ``#endif`` to add before
+    leaves it alone.
+
+    >>> cfg = {"project": {"name": "p", "schema": "8"}, "o": {}, "q": {}}
+    >>> text = '#include "p/q/q_core.h"\\n\\n#endif\\n'
+    >>> print(add_umbrella_lines(text, cfg, umbrella_lines(cfg)), end="")
+    #include "p/o/o_core.h"
+    <BLANKLINE>
+    #include "p/q/q_core.h"
+    <BLANKLINE>
+    #endif
+    """
+    have = set(text.splitlines())
+    new = "".join(f"{ln}\n\n" for ln in lines if ln not in have)
+    at = text.rfind("#endif")
+    if not new or at == -1:
+        return text
+    return order_umbrella_includes(text[:at] + new + text[at:], cfg)
+
+
 def order_umbrella_includes(text: str, cfg: dict) -> str:
     """*text*, the umbrella header of the project *cfg* describes, with its
-    component includes in :func:`_config.object_order` (gh-1985).
+    includes in :func:`umbrella_lines`' order (gh-1985, gh-3133).
 
     The include lines are sorted among the lines they already occupy, so the
     blank line after each and everything around them stay put; a line the
@@ -1921,9 +1963,7 @@ def order_umbrella_includes(text: str, cfg: dict) -> str:
     <BLANKLINE>
     #include "p/q/q_core.h"
     """
-    rank: dict[str, int] = {}
-    for i, comp in enumerate(C.object_order(cfg)):
-        rank.setdefault(f'#include "{INC.core_include(comp, cfg)}"', i)
+    rank = {ln: i for i, ln in enumerate(umbrella_lines(cfg))}
     lines = text.splitlines(keepends=True)
     slots = [i for i, ln in enumerate(lines) if ln.rstrip("\r\n") in rank]
     for i, ln in zip(
@@ -2031,19 +2071,40 @@ def insert_umbrella_include(root: "Path", comp: str) -> bool:
     if not umbrella.exists():
         return False
     text = umbrella.read_text(encoding="utf-8")
-    include_line = f'#include "{INC.core_include(comp, cfg)}"\n'
-    if include_line in text:
+    line = f'#include "{INC.core_include(comp, cfg)}"'
+    new = add_umbrella_lines(text, cfg, [line])
+    if new == text:
         return False
-    last_endif = text.rfind("#endif")
-    if last_endif == -1:
-        return False
-    _textio.write_text(
-        umbrella,
-        order_umbrella_includes(
-            text[:last_endif] + include_line + "\n" + text[last_endif:], cfg
-        ),
-    )
+    _textio.write_text(umbrella, new)
     return True
+
+
+def settle_umbrella(root: "Path", cfg: dict, cname: str) -> None:
+    """Bring the umbrella's line for *cname* to what the saved *cfg* says,
+    and report a write (gh-3133).
+
+    For a verb that adds or removes a module's functions: the module's
+    header enters the umbrella with the first and leaves with the last,
+    unless an object owns the same header.
+    """
+    from ._apply import holding
+
+    umbrella = INC.path(root, f"{C.project_name(cfg)}.h")
+    if not umbrella.exists():
+        return
+    line = f'#include "{INC.core_include(cname, cfg)}"'
+    text = umbrella.read_text(encoding="utf-8")
+    if line in umbrella_lines(cfg):
+        new = add_umbrella_lines(text, cfg, [line])
+    else:
+        # With the blank line that was written after it.
+        new = text.replace(line + "\n\n", "", 1)
+    if new == text:
+        return
+    with holding(cfg, root, [umbrella]) as _h:
+        _textio.write_text(umbrella, new)
+    if _h.changed:
+        print(f"  update  {umbrella}")
 
 
 def _param_headers_at_create(

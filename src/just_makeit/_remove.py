@@ -31,7 +31,7 @@ from . import _glue
 from . import _incpath as INC
 from . import _includes as INCS
 from . import _record
-from ._init import _to_title
+from ._init import _to_title, settle_umbrella
 from . import _keys as K
 from ._object import _regenerate_module
 from ._report import Refusal
@@ -640,6 +640,9 @@ def _remove_object(root: Path, cfg: dict, obj: str, force: bool) -> None:
         C.forget_placed(cfg, module, obj)
     C.save(root, cfg)
     print(f"  update  {root / C.FILENAME}")
+    # gh-3133: a module of the same name may still need the line for its
+    # functions.
+    settle_umbrella(root, cfg, obj)
 
     # Refresh the module's shared ext.c / CMakeLists / __init__ for the
     # objects that remain.
@@ -877,6 +880,7 @@ def _remove_module(root: Path, cfg: dict, module: str, force: bool) -> None:
     _prune_parent_packages(root, pkg, cfg, mp)
     C.save(root, cfg)
     print(f"  update  {root / C.FILENAME}")
+    settle_umbrella(root, cfg, mp.cname)
     for host in hosts:
         _regenerate_module(root, cfg, host, pkg)
     print()
@@ -2175,6 +2179,7 @@ def _remove_function(
         ):
             print(f"  update  {core_h}")
 
+    settle_umbrella(root, cfg, cname)
     _regenerate_module(root, cfg, module, pkg)
     # gh-2127: the contract test lists the functions it calls, so a removed
     # function leaves it stale unless it is rewritten here.
