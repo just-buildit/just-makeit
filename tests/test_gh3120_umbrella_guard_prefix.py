@@ -87,3 +87,12 @@ def test_any_other_guard_is_still_repaired(
     r = run_cli("apply", cwd=project)
     assert r.returncode == 0, r.stdout + r.stderr
     assert _guards(project) == {"MYLIB_H"}
+
+
+def test_a_deleted_umbrella_has_no_guard_to_keep(project: Path) -> None:
+    """`apply` reads the guard off the file, so it must not need one."""
+    _respell(project, "DP_MYLIB_H")
+    _umbrella(project).unlink()
+    r = run_cli("apply", cwd=project)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _guards(project) == {"MYLIB_H"}
