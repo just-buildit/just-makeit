@@ -778,10 +778,12 @@ A source can hand work back to the project as plain C, with no CPython in it:
     to say. jm copies the sentence before it calls anything else, so `fn` may
     format both rates into a thread-local buffer.
 
-    An inline `Segment(freq=1e5, fs=1e6)` builds its source at the segment's
-    rate, and so does a composer's `segments` read-back. If you then assign
-    only `seg.fs`, the source keeps the old rate and `fn` sees two different
-    ones. Assign `seg.sources[0].fs` too.
+    `fn` never sees a rate nobody gave. The source that an inline
+    `Segment(freq=1e5, fs=1e6)` builds follows its segment, and so does each
+    source of a composer's `segments` read-back: assign only `seg.fs`, and
+    `fn` is handed the new rate twice. Assigning the source's own `fs` ends
+    that. A source you made and passed to `Segment.sum` never follows, since
+    one source can sit in two segments.
 
     The key is refused when the manifest loads if it is not a string, sits
     anywhere but `[module.X.source]`, or the segment declares no `fs` field.

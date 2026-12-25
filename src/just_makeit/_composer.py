@@ -1246,6 +1246,10 @@ def fs_check_fn(cfg: dict, module: str) -> str:
     is checked as a composer is built from it, whenever and however either
     ``fs`` was assigned.
 
+    A source whose rate jm filled in from the segment is handed the
+    segment's current one (:func:`_fs_follows_c`), so the function never
+    sees a rate nobody gave.
+
     ``fs`` is the STORED rate, not what ``fs_get_fn`` reads it as: a
     resolver may answer with a rate nobody gave (doppler's ``ofdm`` source,
     its bandwidth), and a check on that would refuse correct code. Which
@@ -1281,6 +1285,25 @@ def fs_check_fn_prototype(cfg: dict, module: str) -> str:
     )
 
 
+def _fs_follows_c(cfg: dict, module: str, text: str) -> str:
+    """*text*, C that keeps a source object's ``_jm_fs_follows``, or ``""``
+    when no :func:`fs_check_fn` reads it (gh-3119).
+
+    The mark says jm filled the source's ``fs`` in from its segment's, and
+    nobody gave it: the source an inline ``Segment(...)`` builds, and each
+    one a composer's read-back rebuilds. Such a source follows its segment,
+    so assigning only ``seg.fs`` afterwards is not a contradiction. The
+    source's constructor and its ``fs`` setter clear the mark: from then on
+    the rate is one somebody gave.
+
+    >>> cfg = {"module": {"m": {"source": {"fs_check_fn": "w"}}}}
+    >>> _fs_follows_c(cfg, "m", "x = 1;"), _fs_follows_c(
+    ...     {"module": {"m": {"source": {}}}}, "m", "x = 1;")
+    ('x = 1;', '')
+    """
+    return text if fs_check_fn(cfg, module) else ""
+
+
 def _fs_check_c(cfg: dict, module: str) -> str:
     """The Composer conversion's call to :func:`fs_check_fn` over the
     sources of segment ``i`` (gh-3119), or ``""`` without one.
@@ -1295,12 +1318,14 @@ def _fs_check_c(cfg: dict, module: str) -> str:
     src_t = C.composer_source(cfg, module)["type_name"]
     seg = C.composer_segment(cfg, module)
     member = seg.get("sources_member", "sources")
-    return f"""        /* gh-3119: each source's own stored fs against its segment's. */
+    return f"""        /* gh-3119: each source's own stored fs against its segment's. A
+         * source whose fs jm filled in follows its segment's. */
         for (size_t k = 0; k < ns; k++) {{
+            const {src_t}Object *_so = (const {src_t}Object *)
+                PyList_GET_ITEM(seg->sources, (Py_ssize_t)k);
             const char *_chk = {fn}(
                 &srcs[k],
-                (({src_t}Object *)PyList_GET_ITEM(seg->sources,
-                                                  (Py_ssize_t)k))->fs,
+                _so->_jm_fs_follows ? (double)seg->fs : _so->fs,
                 (double)seg->fs);
             if (_chk) {{
                 PyErr_SetString(PyExc_ValueError, _chk);
@@ -3302,10 +3327,15 @@ def render_source_type(cfg: dict, module: str) -> str:
     # the source carries it for standalone use). With generation, a lazily-built
     # composed-generator handle (NULL until the first steps/step) rides along.
     gen_field = f"\n    {gen['state_type']} *_gen;" if gen else ""
+    follows_field = _fs_follows_c(
+        cfg,
+        module,
+        "\n    int      _jm_fs_follows; /* gh-3119: fs is the segment's */",
+    )
     parts.append(f"""typedef struct {{
     PyObject_HEAD
     {struct} src;
-    double   fs;{gen_field}
+    double   fs;{follows_field}{gen_field}
 {_inflight.struct_field() if gen else ""}}} {obj};
 """)
 
@@ -3769,6 +3799,7 @@ _attach_bytes(uint8_t **dst, size_t *n_dst, PyObject *obj{bits_param})
         ) + _gen_drop_c(gen["destroy_fn"])
     commit += textwrap.indent(_release("self->src"), "    ")
     commit += "    self->src = _jm_copy;\n    self->fs = fs;\n"
+    commit += _fs_follows_c(cfg, module, "    self->_jm_fs_follows = 0;\n")
     parts.append(
         attach_bytes_c
         + f"""{host_attach}{replace_c}
@@ -4008,6 +4039,9 @@ static int
     # the stored rate; the setter, `tp_init` and `bridge_fn` keep the
     # stored member.
     fs_acc = _read_acc(fs_row, "self->fs", "&self->src", "self->fs")
+    follows_clear = _fs_follows_c(
+        cfg, module, "    self->_jm_fs_follows = 0;\n"
+    )
     getset_fns.append(f"""static PyObject *
 {tname}_get_fs({obj} *self, void *closure)
 {{
@@ -4021,7 +4055,7 @@ static int
     double _v = PyFloat_AsDouble(value);
     if (PyErr_Occurred()) return -1;
 {_gen_wait_c() if _gd else ""}    self->fs = _v;
-{_gen_drop_c(_gd) if _gd else ""}    return 0;
+{follows_clear}{_gen_drop_c(_gd) if _gd else ""}    return 0;
 }}""")
     getset_rows.append(
         f'    {{"fs", (getter){tname}_get_fs, (setter){tname}_set_fs, '
@@ -4532,6 +4566,10 @@ static PyObject *
         f"    {d} = {c};\n"
         for d, c in zip(_members("self->"), _members(f"{seg_copy}."))
     )
+    # gh-3119: the rate was given to the segment, so its source follows it.
+    fs_follows = _fs_follows_c(
+        cfg, module, f"    (({src_tname}Object *)one)->_jm_fs_follows = 1;\n"
+    )
     # tp_init — single-source inline: forward leftover args/kwds to the source
     # type, wrap the one source.
     parts.append(f"""static int
@@ -4546,7 +4584,7 @@ static PyObject *
     Py_DECREF(kw);
     if (!one)
         return -1;
-{fs_back}    PyObject *list = PyList_New(1);
+{fs_back}{fs_follows}    PyObject *list = PyList_New(1);
     if (!list) {{
         Py_DECREF(one);
         return -1;
@@ -6499,6 +6537,10 @@ fail:
         "    }\n"
     )
 
+    # gh-3119: the segment's rate, which nobody gave this source.
+    readback_follows = _fs_follows_c(
+        cfg, module, "            syn->_jm_fs_follows = 1;\n"
+    )
     return f"""static PyTypeObject {type_obj}; /* fwd: from_json/from_file alloc */
 
 typedef struct {{
@@ -6570,7 +6612,7 @@ _{backing}_segments_to_list(const {seg_struct} *src, size_t n)
             }}
             syn->src = src[i].{sources_member}[k]; /* scalars + bytes ptrs */
             syn->fs = src[i].fs;
-{src_bytes_copy}            PyList_SET_ITEM(srclist, (Py_ssize_t)k, (PyObject *)syn);
+{readback_follows}{src_bytes_copy}            PyList_SET_ITEM(srclist, (Py_ssize_t)k, (PyObject *)syn);
         }}
         {seg_t}Object *sg =
             ({seg_t}Object *){seg_t}Type.tp_alloc(&{seg_t}Type, 0);
