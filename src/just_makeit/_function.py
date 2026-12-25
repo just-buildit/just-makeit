@@ -35,6 +35,7 @@ from . import _render as T
 from . import _incpath as INC
 from . import _fncontract
 from ._builtins import require_param_names
+from ._init import settle_umbrella
 from ._object import _regenerate_module
 from ._report import Refusal
 
@@ -742,6 +743,8 @@ def run(
     C.add_module_function(cfg, module, fn_entry)
     C.save(root, cfg)
     print(f"  update  {cfg_path}")
+    # gh-3133: the module's header is public C from its first function on.
+    settle_umbrella(root, cfg, cname)
 
     # Regenerate module ext.c (updates _bind_ wrappers + PyMethodDef)
     _regenerate_module(root, cfg, module, pkg)

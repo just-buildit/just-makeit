@@ -3788,7 +3788,7 @@ def _add_umbrella_include(
     """Insert `#include "comp/comp_core.h"` into the umbrella header.
 
     Reads *temp_path* to confirm the include line is present in the
-    generated output (module objects are NOT in the umbrella, so we skip
+    generated output (a ``no_generate`` module's object is not, so we skip
     them gracefully).  If the line already exists in *real_path*, or is
     absent from *temp_path*, returns False without touching anything.
 
@@ -3911,10 +3911,22 @@ def _sync_aggregates(
         # gh-1985: the replay's umbrella in the one include order, from the
         # REAL manifest, as `_splice_cmake_components` orders the CMakeLists.
         if temp_umbrella.exists():
-            from ._init import keep_umbrella_guard, order_umbrella_includes
+            from ._init import (
+                add_umbrella_lines,
+                keep_umbrella_guard,
+                order_umbrella_includes,
+                umbrella_lines,
+            )
 
+            # gh-3133: with the lines no replayed verb writes, which are
+            # `[project] umbrella_include`'s.
             ordered = order_umbrella_includes(
-                temp_umbrella.read_text(encoding="utf-8"), cfg
+                add_umbrella_lines(
+                    temp_umbrella.read_text(encoding="utf-8"),
+                    cfg,
+                    umbrella_lines(cfg),
+                ),
+                cfg,
             )
             # gh-3120: a guard the project moved onto its c_prefix stays. The
             # file is there: a missing one was created above.
@@ -4925,6 +4937,14 @@ def _refuse_impl_keys(cfg: dict) -> None:
         C._refuse(errors)
 
 
+def _refuse_umbrella_include(root: Path, cfg: dict) -> None:
+    """Refuse a ``[project] umbrella_include`` header that is not there
+    (gh-3133): the umbrella would not compile."""
+    errors = C.umbrella_include_errors(cfg, root)
+    if errors:
+        C._refuse(errors)
+
+
 def _fragment_already_included(root: Path, fragment_path: Path) -> bool:
     """Return True when *fragment_path* is already covered by the manifest's
     ``include`` glob — i.e. the file is in place and the loader already sees
@@ -5214,6 +5234,7 @@ def _apply_manifest(
     # `create_impl`, a body and its `_file` together -- before any write, on
     # a bare apply as on a fragment's.
     _refuse_impl_keys(cfg)
+    _refuse_umbrella_include(root, cfg)
     # gh-1310: a family member whose family header is missing, before anything
     # is written -- jm cannot write that file, and every member would render
     # an `#include` of nothing.
