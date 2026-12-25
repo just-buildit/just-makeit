@@ -810,7 +810,7 @@ def make_destroy_ctx(
     # module fragment recognises a teardown jm wrote before the object
     # started or stopped releasing (`_object._relent_teardown`).
     if releases is None:
-        releases = any(truthy(m.get("nogil")) for m in (methods or []))
+        releases = _inflight.releases(methods or [])
     waits = releases and not lends
 
     dealloc = handle_teardown(dfn, fallible=fallible)
