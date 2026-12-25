@@ -234,6 +234,50 @@ def lending_ext(tmp_path_factory) -> str:
     return (proj / "native/src/o/o_ext.c").read_text(encoding="utf-8")
 
 
+#: gh-3124: what a refusal's message may read off the object, one property
+#: of each scalar backing: a getter call, a struct member, an expression.
+_SAID = "cap={cap} k={k} twice={twice}"
+
+
+def _refusing_object(proj: Path) -> None:
+    """Object ``o`` with a released method of each shape that maps a status
+    to an exception, each message naming the object's properties. ``SHAPES``
+    declares no status table, which is how gh-3124 got past this gate."""
+    _ok("object", "o", "--state", "k:double:0.0", cwd=proj)
+    _ok("property", "o", "cap", "--type", "size_t", cwd=proj)
+    _ok("property", "o", "k", "--type", "double", "--field", cwd=proj)
+    _ok(
+        *("property", "o", "twice", "--type", "double"),
+        *("--expr", "2.0 * self->handle->k"),
+        cwd=proj,
+    )
+    row = ("--nogil", "--status-error", f"O_BAD:EOFError:{_SAID}")
+    _ok(
+        *("method", "o", "lend", "--param", "n:size_t", "--borrow"),
+        *("--return-type", "float", "--status-fn", "o_why", *row),
+        cwd=proj,
+    )
+    _ok(
+        *("method", "o", "status", "--param", "n:size_t"),
+        *("--return-type", "int", "--status-return", *row),
+        cwd=proj,
+    )
+    _ok(
+        *("method", "o", "count", "--arg-type", "float"),
+        *("--return-type", "float", "--variable-output"),
+        *("--error-sentinel", "SIZE_MAX", "--status-out", *row),
+        cwd=proj,
+    )
+
+
+@pytest.fixture(scope="module")
+def refusing_ext(tmp_path_factory) -> str:
+    root = tmp_path_factory.mktemp("refuse")
+    _ok("new", "mp", "--no-c-prefix", cwd=root)
+    _refusing_object(root / "mp")
+    return (root / "mp/native/src/o/o_ext.c").read_text(encoding="utf-8")
+
+
 def _tails(c: str) -> "dict[str, str]":
     """Each function's text after its LAST ``jm_inflight_leave``."""
     out = {}
@@ -252,7 +296,9 @@ class TestNothingReadsTheHandleAfterTheRegion:
     teardown may already have NULLed it: a ``self->handle`` there would
     read NULL (review of #2275)."""
 
-    @pytest.mark.parametrize("fixture", ["object_ext", "lending_ext"])
+    @pytest.mark.parametrize(
+        "fixture", ["object_ext", "lending_ext", "refusing_ext"]
+    )
     def test_no_tail_reads_the_handle(self, request, fixture):
         tails = _tails(request.getfixturevalue(fixture))
         assert tails, "no released method was rendered"
@@ -268,6 +314,17 @@ class TestNothingReadsTheHandleAfterTheRegion:
             re.S,
         )
         assert region and not [r for r in region if "self->handle" in r]
+
+    def test_a_refusal_reads_the_hoisted_local(self, refusing_ext):
+        """gh-3124: and does read it, for the status and all three kinds of
+        property, so the gate above is not passing on a message that lost
+        its values."""
+        tails = _tails(refusing_ext)
+        assert "o_why(_jm_h, n)" in tails["O_lend"]
+        for name in ("O_lend", "O_status", "O_count"):
+            assert "o_get_cap(_jm_h)" in tails[name], name
+            assert "(double)((o_state_t *)_jm_h)->k," in tails[name], name
+            assert "(2.0 * ((o_state_t *)_jm_h)->k)" in tails[name], name
 
     def test_the_gate_sees_a_tail_that_reads_it(self):
         c = (
@@ -788,3 +845,80 @@ def test_a_body_holding_the_gil_is_named_once(tmp_path):
     said = r.stdout + r.stderr
     assert "holding the GIL" in said, said
     assert "does not count" not in said, said
+
+
+#: One call is held in the kernel while another thread destroys the object;
+#: the kernel then refuses. The object lends, so ``destroy()`` parks the
+#: state and returns at once: the refusal runs with ``self->handle`` NULL.
+_REFUSED = (
+    _PROBE_HEAD
+    + """
+def call(name):
+    try:
+        res[name] = getattr(w, name)(3)
+    except Exception as e:
+        res[name] = type(e).__name__ + ": " + str(e)
+name = "{ping}"
+a = threading.Thread(target=call, args=(name,)); a.start()
+until(lambda: count("ENTERED") == 1, "the call in the kernel")
+b = threading.Thread(target=w.{close}); b.start(); b.join()
+held = count("LEFT") == 0
+go(1)
+a.join()
+print(res[name], "held" if held else "gone")
+"""
+)
+
+
+def _set_body(text: str, fn: str, body: str) -> str:
+    """*text* with C function *fn*'s body replaced."""
+    at = text.index(f"{fn}(")
+    start = text.index("{", at)
+    end = text.index("\n}", start)
+    return text[:start] + "{\n" + body + text[end:]
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(_NO_TOOLCHAIN, reason="no cmake / C compiler")
+def test_a_refusal_after_destroy_reads_the_parked_state(tmp_path):
+    """gh-3124: ``destroy()`` during a blocked ``wait()``, which then gives
+    up. The status function and the message were handed ``self->handle``,
+    NULL by then, and the process died with SIGSEGV."""
+    _ok("new", "mp", "--no-c-prefix", cwd=tmp_path)
+    proj = tmp_path / "mp"
+    _refusing_object(proj)
+    hdr = proj / "native/inc/mp/o/o_core.h"
+    text = hdr.read_text(encoding="utf-8")
+    at = text.rindex("#endif")
+    hdr.write_text(
+        text[:at]
+        + "enum { O_BAD = 5 };\nint o_why(const o_state_t *s, size_t n);\n"
+        + text[at:],
+        encoding="utf-8",
+    )
+    core = proj / "native/src/o/o_core.c"
+    text = core.read_text(encoding="utf-8")
+    text = _set_body(text, "o_lend", _SLEEP + "    return NULL;")
+    text = _set_body(text, "o_status", _SLEEP + "    return O_BAD;")
+    text = _set_body(text, "o_get_cap", "    return state->k > 1.0 ? 16 : 0;")
+    core.write_text(
+        _PRELUDE
+        + _RUNNING
+        + text
+        + "\nint o_why(const o_state_t *s, size_t n)\n"
+        + "{\n    return s->k > 1.0 && n == 3 ? O_BAD : 0;\n}\n",
+        encoding="utf-8",
+    )
+    build = subprocess.run(
+        ["make", f"PYTHON={sys.executable}"],
+        cwd=proj,
+        capture_output=True,
+        text=True,
+        timeout=900,
+    )
+    assert build.returncode == 0, build.stderr[-3000:]
+    for name in ("lend", "status"):
+        got = _run_probe(
+            proj, "from mp import O", "O(k=2.5)", "destroy", name, _REFUSED
+        )
+        assert got == "EOFError: cap=16 k=2.5 twice=5 held", (name, got)

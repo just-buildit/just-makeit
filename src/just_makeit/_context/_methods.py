@@ -2684,9 +2684,14 @@ def make_methods_ctx(
         # to every kernel call -- and the switch its `status_errors` rows
         # render on it, handed to every count refusal's raise.
         _mstatus = method_status(m)
-        _mstatus_sw = _borrow.status_out_switch_c(
-            m, name, _borrow.message_slots(m, csym, properties)
+        # gh-3124: every raise below runs after the kernel call. A released
+        # call's handle may be NULL by then, so its messages read the local
+        # `_nogil_call` hoisted it into.
+        _saved = (
+            _inflight.HANDLE_LOCAL if nogil and _st == "self->handle" else ""
         )
+        _mslots = _borrow.message_slots(m, csym, properties, _saved)
+        _mstatus_sw = _borrow.status_out_switch_c(m, name, _mslots)
         # gh-805 §B: the int return is a VALUE unless it is negative, in
         # which case it is an error code — `open`/`read`/`snprintf` and every
         # registry-style lookup work this way. Distinct from `status_return`,
@@ -5191,7 +5196,7 @@ def make_methods_ctx(
                     # falling through IS the fallback below: a status with no
                     # row keeps `none_on_empty`, else the blanket raise.
                     + _borrow.status_dispatch_c(
-                        m, csym=csym, properties=properties
+                        m, csym=csym, properties=properties, saved=_saved
                     )
                     # A NULL borrow ALWAYS raises, declared `error` or not --
                     # there is no count to report and no empty array to hand
@@ -5373,7 +5378,7 @@ def make_methods_ctx(
                     + _borrow.status_switch_c(
                         _borrow.status_rows(m),
                         name,
-                        _borrow.message_slots(m, csym, properties),
+                        _mslots,
                         _mwhy,
                     )
                     + _rc_raise_c(*_raise_pair, why=_mwhy)
