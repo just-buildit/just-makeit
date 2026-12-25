@@ -220,7 +220,17 @@ PLACES = {
         {"name": "gain", "setter_fn": "w_set"},
         lambda r: _composer(settings=[r]),
     ),
-    "[module.X.source]": ({"object": "s"}, lambda r: _composer(source=r)),
+    # gh-3119: `fs_check_fn` is handed the segment's own `fs`.
+    "[module.X.source]": (
+        {"object": "s"},
+        lambda r: _composer(
+            source=r,
+            segment={
+                "type_name": "Seg",
+                "fields": [{"name": "fs", "type": "double"}],
+            },
+        ),
+    ),
     "[module.X.source.generates]": (
         {"generator": "nco"},
         # gh-2259: `methods` names the generator's own methods, so the
