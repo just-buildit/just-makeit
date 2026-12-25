@@ -870,6 +870,8 @@ def _remove_module(root: Path, cfg: dict, module: str, force: bool) -> None:
         _rm(path)
     _prune_native_dirs(root, cfg, mp.cname)
     _strip_cmake_module(root, mp.cname, cfg)
+    # gh-3133: while the manifest still says where the module's header is.
+    _strip_umbrella(root, cfg, pkg, mp.cname)
 
     cfg.get("module", {}).pop(module, None)
     if cfg.get("module") == {}:
@@ -880,7 +882,6 @@ def _remove_module(root: Path, cfg: dict, module: str, force: bool) -> None:
     _prune_parent_packages(root, pkg, cfg, mp)
     C.save(root, cfg)
     print(f"  update  {root / C.FILENAME}")
-    settle_umbrella(root, cfg, mp.cname)
     for host in hosts:
         _regenerate_module(root, cfg, host, pkg)
     print()

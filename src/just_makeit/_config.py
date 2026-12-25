@@ -6054,7 +6054,10 @@ umbrella header; remove it from the list.
             )
         elif name in value[:i]:
             errors.append(f"{where} lists {name!r} twice.")
-        elif root is not None and not INC.path(root, name, cfg).is_file():
+        elif (
+            root is not None
+            and not INC.resolve(root, INC.include(name, cfg)).is_file()
+        ):
             errors.append(
                 f"{where}: {name!r} names no file: there is no "
                 f"{INC.rel(name, cfg)}."
