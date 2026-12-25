@@ -2107,9 +2107,9 @@ def fragment_destroy_ctx(
     obj: str,
     ctx: dict,
     *,
-    lends: bool,
-    releases: "bool | None" = None,
-) -> "dict[str, str]":
+    lends: "bool | str",
+    releases: bool,
+) -> "dict[str, object]":
     """A module fragment's destructor slots, for one lending status.
 
     One call for the three renders that must agree on it: a module
@@ -2129,20 +2129,26 @@ def fragment_destroy_ctx(
     ctx : dict
         The fragment's component context; ``component``, ``ComponentW`` and
         ``csym`` are read from it.
-    lends : bool
+    lends : bool or str
         Whether the teardown parks the state for ``tp_dealloc`` rather than
-        freeing it (`_borrow.lends`).
-    releases : bool, optional
-        Whether a method releases the GIL, so the teardown waits for it
-        (gh-2272). Derived from the manifest when omitted; passed only to
-        render the other status.
+        freeing it (`_borrow.lends_from`), asked of the members the CLASS
+        this fragment binds exposes. For a view those are the parent's it
+        keeps plus its own (gh-3016): the destructor contract is the
+        parent's, but what this class has handed out is not.
+    releases : bool
+        Whether one of those members releases the GIL, so the teardown waits
+        for it (gh-2272, `_inflight.releases`). Required, like *lends*: a
+        site that omitted it read the parent's methods, which left a view's
+        own ``nogil`` method counting on a field its struct did not have.
 
     Returns
     -------
-    dict of str to str
-        `_context.make_destroy_ctx`'s slots.
+    dict of str to object
+        `_context.make_destroy_ctx`'s slots, and the two answers they were
+        rendered from, ``teardown_lends`` and ``teardown_releases``, which
+        `_relent_teardown` reads back rather than deriving again.
     """
-    return Ctx.make_destroy_ctx(
+    slots = Ctx.make_destroy_ctx(
         ctx["component"],
         ctx["ComponentW"],
         C.destroy_spec(cfg, obj),
@@ -2162,6 +2168,7 @@ def fragment_destroy_ctx(
         releases=releases,
         properties=C.properties(cfg, obj),
     )
+    return {**slots, "teardown_lends": lends, "teardown_releases": releases}
 
 
 def _make_view_ctx(
@@ -2334,9 +2341,18 @@ def _make_view_ctx(
     # gh-541: a view is a second Python type over the SAME core, so it shares
     # the parent's destructor contract — a view whose __exit__ swallowed a
     # failure the parent's reports would be the original bug wearing a
-    # different class name.
+    # different class name. gh-3016: but whether that teardown defers the
+    # free, and whether it waits, is about what THIS class hands out and
+    # runs, so both are asked of its merged surface. Asked of the parent, a
+    # view that alone lends freed under what it had lent.
     ctx.update(
-        fragment_destroy_ctx(cfg, obj, ctx, lends=_borrow.lends(cfg, obj))
+        fragment_destroy_ctx(
+            cfg,
+            obj,
+            ctx,
+            lends=_borrow.lends_from(merged_methods, merged_props, state_vars),
+            releases=_inflight.releases(merged_methods),
+        )
     )
     ctx.update(
         Ctx.make_stream_ctx(
@@ -2616,7 +2632,13 @@ def build_component_ctxs(
         # gh-541/gh-544: a module object's declared destructor contract,
         # filled into its COMPONENT_TYPE_SECTION slots by the aggregator.
         ctx.update(
-            fragment_destroy_ctx(cfg, obj, ctx, lends=_borrow.lends(cfg, obj))
+            fragment_destroy_ctx(
+                cfg,
+                obj,
+                ctx,
+                lends=_borrow.lends(cfg, obj),
+                releases=_inflight.releases(C.methods(cfg, obj)),
+            )
         )
         # Stream generator (gh-203): a `--streamable` module object gets the
         # same stream()/__iter__ as a standalone, filled into its
@@ -3492,8 +3514,10 @@ def _relent_teardown(
     if not stale:
         return ()
     obj = ctx["component"]
-    lends = _borrow.lends(cfg, obj)
-    releases = any(truthy(m.get("nogil")) for m in C.methods(cfg, obj))
+    # gh-3016: the answers *rendered* itself came from. Asked of the parent
+    # again here, a view's own status was taken for the other one, and the
+    # stale teardown it should have replaced matched nothing.
+    lends, releases = ctx["teardown_lends"], ctx["teardown_releases"]
     others = [
         _extract_c_function_bodies(
             R.render_module_ext_fragment(
