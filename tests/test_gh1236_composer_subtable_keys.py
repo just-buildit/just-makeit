@@ -96,6 +96,8 @@ _REPRESENTATIVE: dict[str, object] = {
     "fs_get_fn": "wfm_fs",
     # gh-2856: the whole-struct validator every write face calls
     "check_fn": "wfm_source_why",
+    # gh-3119: a source's own fs against its segment's
+    "fs_check_fn": "wfm_source_fs_why",
     # source.generates
     "generator": "nco",
     "bridge_fn": "wfm_bridge",
@@ -317,6 +319,9 @@ class TestEveryAcceptedKeySurvivesASave:
         cfg = _cfg()
         for tbl, vocab in _DICT_TABLES:
             cfg["module"][MOD][tbl] = _full(vocab, tbl)
+        # gh-3119: `fs_check_fn` is handed the segment's own `fs`.
+        seg = cfg["module"][MOD]["segment"]
+        seg["fields"] = [*seg["fields"], {"name": "fs", "type": "double"}]
         _round_trip(tmp_path, cfg)
         assert "unknown" not in _warnings(cfg)
 

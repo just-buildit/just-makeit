@@ -1881,6 +1881,7 @@ AUTHOR_NAMED_KEYS = (
     "set_fn",
     "fs_get_fn",
     "check_fn",
+    "fs_check_fn",
     "copy_fn",
     "free_fn",
     "parse_fn",
