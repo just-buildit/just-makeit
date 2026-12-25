@@ -77,6 +77,8 @@ from __future__ import annotations
 
 import re
 
+from ._keys import truthy
+
 #: The binding-struct field every kind keeps its in-flight count in. Named
 #: once: the struct, the region, the teardown and the dealloc spell it here,
 #: and `_docsync` reads a fragment for it.
@@ -165,6 +167,19 @@ jm_inflight_free(jm_inflight_t *g)
 }
 #endif /* JM_INFLIGHT_DEFINED */
 """
+
+
+def releases(methods: "list[dict]") -> bool:
+    """Whether a class with these *methods* releases the GIL in one, and so
+    carries the count its teardown reads (gh-2272).
+
+    The one spelling of the question, asked of the members a class exposes:
+    an object's own, or a view's merged ones (gh-3016).
+
+    >>> releases([{"name": "run", "nogil": True}]), releases([{"name": "run"}])
+    (True, False)
+    """
+    return any(truthy(m.get("nogil")) for m in methods)
 
 
 def struct_field(indent: str = "    ") -> str:
