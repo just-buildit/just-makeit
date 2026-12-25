@@ -15,12 +15,11 @@ jm's own, and an entry that names no file, or one jm writes, is refused.
 from __future__ import annotations
 
 import re
-import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
 
+from _cbuild import build, compiler_for
 from _jmrun import run_cli
 
 
@@ -187,17 +186,11 @@ def test_an_entry_that_cannot_be_included_is_refused(
     assert _umbrella(project).read_text(encoding="utf-8") == before
 
 
-@pytest.mark.skipif(shutil.which("cc") is None, reason="no C compiler")
+@pytest.mark.skipif(compiler_for() is None, reason="no C compiler")
 def test_a_caller_of_the_umbrella_reaches_the_function(project: Path) -> None:
     _function(project, "twice", "dsp.util")
     src = project / "use.c"
     src.write_text(
         '#include "p/p.h"\ndouble (*f) (double) = p_twice;\n', encoding="utf-8"
     )
-    r = subprocess.run(
-        ["cc", "-std=c99", "-fsyntax-only", "-Inative/inc", "use.c"],
-        cwd=project,
-        capture_output=True,
-        text=True,
-    )
-    assert r.returncode == 0, r.stderr
+    build("syntax", [src], includes=[project / "native" / "inc"])

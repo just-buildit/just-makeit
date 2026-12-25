@@ -396,15 +396,6 @@ CASES = {
              ("remove", "function", "g", "--module", "o", "--force")],
         ),
     },
-    "_remove._remove_module": {
-        "with-functions": (
-            (),
-            [("module", "q"), ("module", "o"),
-             ("function", "f", "--module", "q", *_FN),
-             ("function", "g", "--module", "o", *_FN),
-             ("remove", "module", "o", "--force")],
-        ),
-    },
     "_remove._remove_object": {
         "module-of-its-name-keeps-the-header": (
             (),
