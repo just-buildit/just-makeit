@@ -1073,6 +1073,9 @@ COMPOSER_SOURCE_KEYS = frozenset(
         # gh-2856: the whole-struct validator every write face calls
         # (`_composer.check_fn`).
         "check_fn",
+        # gh-3119: a source's own fs against its segment's, asked as a
+        # composer is built (`_composer.fs_check_fn`).
+        "fs_check_fn",
     }
 )
 COMPOSER_GENERATES_KEYS = frozenset(

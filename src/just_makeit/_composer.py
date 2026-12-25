@@ -1224,6 +1224,145 @@ def _check_state_c(
     return "".join(f"{indent}{ln}\n" for ln in body.splitlines())
 
 
+def fs_check_fn(cfg: dict, module: str) -> str:
+    """The project's check of a source's own ``fs`` against its segment's,
+    or ``""`` (gh-3119).
+
+    ``[module.X.source] fs_check_fn = "<fn>"`` names::
+
+        const char *fn(const <source.struct> *, double fs,
+                       double segment_fs);
+
+    which returns ``NULL`` when the two rates agree, or a sentence saying
+    why they do not, raised as ``ValueError``. The sentence is copied before
+    jm calls anything else, so it may live in a thread-local buffer the
+    function formats the rates into.
+
+    A source object's ``fs`` is not a member of the source struct, so the
+    struct array a composer is built from has only the segment's, and a
+    source whose own rate says otherwise was rendered at the segment's in
+    silence. The Composer's conversion (``_build_<backing>_segments``) is
+    the one place both are in hand, so it is the one caller: every segment
+    is checked as a composer is built from it, whenever and however either
+    ``fs`` was assigned.
+
+    ``fs`` is the STORED rate, not what ``fs_get_fn`` reads it as: a
+    resolver may answer with a rate nobody gave (doppler's ``ofdm`` source,
+    its bandwidth), and a check on that would refuse correct code. Which
+    stored value means "unset" is the project's to say.
+
+    Not an argument more on :func:`check_fn`: that one validates a source
+    alone, on every face that writes one, where there is no segment yet.
+
+    Examples
+    --------
+    >>> cfg = {"module": {"m": {"source": {"fs_check_fn": "src_fs_why"}}}}
+    >>> fs_check_fn(cfg, "m")
+    'src_fs_why'
+    >>> fs_check_fn({"module": {"m": {"source": {}}}}, "m")
+    ''
+    """
+    return C.composer_source(cfg, module).get("fs_check_fn", "")
+
+
+def fs_check_fn_prototype(cfg: dict, module: str) -> str:
+    """The C prototype :func:`fs_check_fn` is declared with in the bridge
+    header (gh-3119).
+
+    >>> cfg = {"module": {"m": {"source": {"struct": "s_t",
+    ...                                    "fs_check_fn": "s_fs_why"}}}}
+    >>> fs_check_fn_prototype(cfg, "m")
+    'const char *s_fs_why(const s_t *, double, double);'
+    """
+    src = C.composer_source(cfg, module)
+    return (
+        f"const char *{fs_check_fn(cfg, module)}"
+        f"(const {src['struct']} *, double, double);"
+    )
+
+
+def _fs_check_c(cfg: dict, module: str) -> str:
+    """The Composer conversion's call to :func:`fs_check_fn` over the
+    sources of segment ``i`` (gh-3119), or ``""`` without one.
+
+    Rendered after ``srcs`` is the segment's, so a refusal frees segments
+    ``0..i``. Every element was type-checked as ``srcs`` was built and no
+    Python has run since, so the cast reads a source object.
+    """
+    fn = fs_check_fn(cfg, module)
+    if not fn:
+        return ""
+    src_t = C.composer_source(cfg, module)["type_name"]
+    seg = C.composer_segment(cfg, module)
+    member = seg.get("sources_member", "sources")
+    return f"""        /* gh-3119: each source's own stored fs against its segment's. */
+        for (size_t k = 0; k < ns; k++) {{
+            const char *_chk = {fn}(
+                &srcs[k],
+                (({src_t}Object *)PyList_GET_ITEM(seg->sources,
+                                                  (Py_ssize_t)k))->fs,
+                (double)seg->fs);
+            if (_chk) {{
+                PyErr_SetString(PyExc_ValueError, _chk);
+                for (Py_ssize_t j = 0; j <= i; j++)
+                    free(segs[j].{member});
+                free(segs);
+                return NULL;
+            }}
+        }}
+"""
+
+
+def fs_check_fn_errors(cfg: dict) -> "list[str]":
+    """Every composer ``fs_check_fn`` jm cannot call (gh-3119).
+
+    Asked at load, beside :func:`check_fn_errors` and for its reasons: a
+    value that is not a function name, the key anywhere but
+    ``[module.X.source]``, and a segment that declares no ``fs`` field, so
+    there is no rate to hand over.
+
+    Examples
+    --------
+    >>> cfg = {"module": {"m": {"kind": "composer",
+    ...     "segment": {"fs_check_fn": "w"}, "source": {"fs_check_fn": 3}}}}
+    >>> for e in fs_check_fn_errors(cfg):
+    ...     print(e)  # doctest: +ELLIPSIS
+    composer `m` [module.m.source]: `fs_check_fn` ... got 3 (gh-3119).
+    composer `m`: `fs_check_fn` is handed ... no `fs` field (gh-3119).
+    composer `m`: `fs_check_fn` is read on [module.m.source] only ... \
+found at [module.m.segment] (gh-3119).
+    """
+    errors: list[str] = []
+    for mod in C.modules(cfg):
+        if not C.is_composer_module(cfg, mod):
+            continue
+        tbl = cfg.get("module", {}).get(mod, {})
+        at = f"module.{mod}"
+        fn = (tbl.get("source") or {}).get("fs_check_fn", "")
+        if not isinstance(fn, str):
+            errors.append(
+                f"composer `{mod}` [{at}.source]: `fs_check_fn` names the "
+                "project's `const char *fn(const <source.struct> *, double "
+                "fs, double segment_fs)`, so it is a string; got "
+                f"{fn!r} (gh-3119)."
+            )
+        seg_fields = (tbl.get("segment") or {}).get("fields") or []
+        if fn and not any(f.get("name") == "fs" for f in seg_fields):
+            errors.append(
+                f"composer `{mod}`: `fs_check_fn` is handed the segment's "
+                f"own `fs`, and [{at}.segment] declares no `fs` field "
+                "(gh-3119)."
+            )
+        errors.extend(
+            f"composer `{mod}`: `fs_check_fn` is read on [{at}.source] only "
+            "-- it is called for each source of a segment -- and was found "
+            f"at [{where}] (gh-3119)."
+            for where in _key_paths(tbl, "fs_check_fn", at)
+            if where != f"{at}.source"
+        )
+    return errors
+
+
 def check_fn_errors(cfg: dict) -> "list[str]":
     """Every composer ``check_fn`` jm cannot call (gh-2856).
 
@@ -6392,7 +6531,7 @@ _build_{backing}_segments(PyObject *seglist, size_t *n_out)
         }}
         segs[i].{sources_member} = srcs;
         segs[i].{count_member} = ns;
-{fwd}
+{_fs_check_c(cfg, module)}{fwd}
     }}
     *n_out = (size_t)nseg;
     return segs;
@@ -7463,6 +7602,21 @@ def _check_raises(cfg: dict, module: str) -> "list[tuple[str, str]]":
     ]
 
 
+def _fs_check_raises(cfg: dict, module: str) -> "list[tuple[str, str]]":
+    """The ``Raises`` entry the composer gets from :func:`fs_check_fn`
+    (gh-3119), or none."""
+    fn = fs_check_fn(cfg, module)
+    if not fn:
+        return []
+    return [
+        (
+            "ValueError",
+            f"A source's own ``fs`` contradicts its segment's: ``{fn}`` "
+            "refused the pair, and its sentence is the message.",
+        )
+    ]
+
+
 def type_doc_lines(cfg: dict, module: str) -> "dict[str, list[str]]":
     """``{type_name: docstring lines}`` for every type the module defines.
 
@@ -7555,6 +7709,7 @@ def type_doc_lines(cfg: dict, module: str) -> "dict[str, list[str]]":
                 for st in C.composer_settings(cfg, module)
             ],
         ],
+        raises=_fs_check_raises(cfg, module),
     )
     return out
 
@@ -8103,7 +8258,7 @@ def _seams(cfg: dict, module: str) -> "list[tuple[str, list[str]]]":
     ``coerce_str_fn`` (gh-1709), each owned-pointer field's four host
     functions (gh-1711) and each source / segment field's ``get_fn``
     (gh-2710) and ``set_fn`` (gh-2753), and the source's ``check_fn``
-    (gh-2856). Every name is an
+    (gh-2856) and ``fs_check_fn`` (gh-3119). Every name is an
     author-named key's value (:data:`_csym.AUTHOR_NAMED_KEYS`), declared
     because the manifest spells it -- the header and :func:`seam_fns` read
     this one list, so they cannot disagree on which names those are.
@@ -8129,8 +8284,16 @@ def _seams(cfg: dict, module: str) -> "list[tuple[str, list[str]]]":
     get_fns = _get_fn_seams(cfg, module)
     set_fns = _set_fn_seams(cfg, module)
     chk = check_fn(cfg, module)
+    fs_chk = fs_check_fn(cfg, module)
     if not (
-        gen or computed or str_fns or ptr_fns or get_fns or set_fns or chk
+        gen
+        or computed
+        or str_fns
+        or ptr_fns
+        or get_fns
+        or set_fns
+        or chk
+        or fs_chk
     ):
         return []
     src_struct = C.composer_source(cfg, module)["struct"]
@@ -8147,6 +8310,21 @@ def _seams(cfg: dict, module: str) -> "list[tuple[str, list[str]]]":
                     "sentence raised as ValueError by every face that "
                     "writes it without a field's set_fn (check_fn, "
                     "gh-2856)."
+                ),
+            )
+        )
+    if fs_chk:
+        # gh-3119: the two rates that meet as a composer is built.
+        seams.append(
+            _Seam(
+                fs_chk,
+                fs_check_fn_prototype(cfg, module),
+                "`[source] fs_check_fn`",
+                _c_comment(
+                    "Whether a source's own stored fs (second) agrees with "
+                    "its segment's (third): NULL, or a sentence raised as "
+                    "ValueError when a composer is built (fs_check_fn, "
+                    "gh-3119)."
                 ),
             )
         )
@@ -8252,7 +8430,7 @@ def seam_fns(cfg: dict, module: str) -> "list[str]":
     """The C functions *module*'s :func:`bridge_h` declares: the project's
     own, each named by a ``bridge_fn`` / ``bridge_error_fn`` / computed
     ``fn`` / field ``coerce_str_fn`` / field ``get_fn`` / field
-    ``set_fn`` / source ``check_fn`` key, or an
+    ``set_fn`` / source ``check_fn`` / ``fs_check_fn`` key, or an
     owned-pointer field's
     ``copy_fn`` / ``free_fn`` / ``parse_fn`` / ``format_fn``. jm derives none of them, whatever
     prefix their name has, so :func:`_csym.renames` does not read them as
