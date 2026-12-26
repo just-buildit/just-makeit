@@ -88,7 +88,7 @@ jobs:
       windows: ${{ steps.legs.outputs.windows }}
       windows_quick: ${{ steps.legs.outputs.windows_quick }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Which Python each smoke leg runs
         id: legs
         env:
@@ -127,7 +127,7 @@ jobs:
     outputs:
       matrix: ${{ steps.runners.outputs.matrix }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # ONE step and no planner run before it: this workflow is also
       # reached by workflow_call and workflow_run, where self-hosted-check
       # allows only a plain checkout ahead of `make ci-runner` (an earlier
@@ -169,7 +169,7 @@ jobs:
 
     steps:
       - name: Set up Python
-        uses: actions/setup-python@v7.1.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -180,7 +180,7 @@ jobs:
       # msvc-env.sh is below. tests/test_gh2172_ci_leg_python.py refuses a
       # Python-named smoke job without this step first.
       - name: Fetch the leg-Python check
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: .jm-ci
           sparse-checkout: tests/_legpython.py
@@ -200,7 +200,7 @@ jobs:
 
       - name: Download the built wheel
         if: inputs.wheel-artifact != ''
-        uses: actions/download-artifact@v8.0.1
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: ${{ inputs.wheel-artifact }}
           path: dist
@@ -869,7 +869,7 @@ jobs:
 
     steps:
       - name: Set up Python
-        uses: actions/setup-python@v7.1.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -881,7 +881,7 @@ jobs:
       # check (gh-2172), into their own directory, so nothing else from the
       # repo is on disk.
       - name: Fetch msvc-env.sh
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: .jm-ci
           sparse-checkout: |
@@ -900,11 +900,11 @@ jobs:
       # gh-2610: the `visual_studio_uv` example's venv step is `uv sync`, run
       # as written on Windows, and uv is that page's prerequisite. Only uv:
       # no python-version, so setup-uv activates no venv over setup-python's.
-      - uses: astral-sh/setup-uv@v10.4.2
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       - name: Download the built wheel
         if: inputs.wheel-artifact != ''
-        uses: actions/download-artifact@v8.0.1
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: ${{ inputs.wheel-artifact }}
           path: dist

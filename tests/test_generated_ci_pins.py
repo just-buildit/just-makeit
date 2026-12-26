@@ -38,11 +38,17 @@ TEMPLATES = ROOT / "src/just_makeit/templates"
 WORKFLOWS = ROOT / ".github/workflows"
 CI = ".github/workflows/ci.yml"
 
-_USES = re.compile(r"^\s*-?\s*uses:\s*([\w.-]+/[\w.-]+)@(\S+)", re.M)
+_USES = re.compile(
+    r"^\s*-?\s*uses:\s*([\w.-]+/[\w.-]+)@(?:[0-9a-f]{40} # )?(\S+)", re.M
+)
 
 
 def _pins(text: str) -> "dict[str, set[str]]":
-    """``{action: {ref, ...}}`` for every ``uses:`` line in *text*."""
+    """``{action: {version, ...}}`` for every ``uses:`` line in *text*.
+
+    jm's own workflows pin a commit and name its version in the comment,
+    which Dependabot moves together. The template names the version alone.
+    """
     out: "dict[str, set[str]]" = {}
     for action, ref in _USES.findall(text):
         out.setdefault(action, set()).add(ref)
