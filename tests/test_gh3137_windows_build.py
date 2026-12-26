@@ -142,10 +142,26 @@ def test_uv_sync_is_a_step_only_where_numpy_is_missing(numpy, monkeypatch):
     assert _msvc.test_steps() == [*sync, "just-makeit test"]
 
 
-def test_under_uvx_the_next_step_is_uvx_too(monkeypatch):
+def test_under_uvx_the_next_steps_are_uvx_too(monkeypatch):
     """`just-makeit` is on no PATH once `uvx just-makeit new` is done."""
+    monkeypatch.setattr(_msvc, "is_windows", lambda: True)
     monkeypatch.setattr(_msvc.sys, "prefix", "/c/uv/archive-v0/abc")
-    assert _msvc.test_steps() == ["uvx --with numpy just-makeit test"]
+    steps = ["cd p", "just-makeit object <name>", *_msvc.test_steps()]
+    assert _msvc.next_steps("", steps).split("\n    ")[1:] == [
+        "cd p",
+        "uvx just-makeit object <name>",
+        "uvx --with numpy just-makeit test",
+    ]
+
+
+def test_a_chosen_compiler_is_not_stopped(windows, tmp_path, capsys):
+    def environment(tag, env):
+        raise RuntimeError("This window builds for x64")
+
+    windows.environment = environment
+    os.environ["CC"] = "mine"
+    _msvc.ready("python", tmp_path / "build")
+    assert "builds for x64" in capsys.readouterr().err
 
 
 def test_visual_studios_own_clang_cl_tree_is_kept(windows, tmp_path):
