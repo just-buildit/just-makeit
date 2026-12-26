@@ -1,5 +1,36 @@
 ## [Unreleased]
 
+## [0.145.0] — 2026-12-25
+
+### Added
+
+- **`[project] umbrella_include` adds public headers jm did not generate to the
+    umbrella header** (gh-3133), after jm's own: `["stream/stream.h"]`. An
+    include written there by hand was removed by the next `jm apply`. An entry
+    that names no file, or a header jm already includes, is refused.
+
+### Fixed
+
+- **The umbrella header includes the header of every module that declares
+    functions** (gh-3133). It listed objects only, so a C caller who included
+    `<pkg>.h` could not call a module's own functions. An existing project with
+    module functions reads as STALE until the next `jm apply` adds the lines.
+
+- **`jm test` and `jm bench` work on Windows from any window** (gh-3137), x64
+    and ARM64. They left the compiler to CMake, which picked `cl.exe`, and that
+    cannot build a jm project. They now use clang-cl and Ninja, and load Visual
+    Studio's environment themselves, for the architecture of the project's
+    Python. A `build` folder that an older jm configured for `cl.exe` is refused,
+    with the fix. Without a compiler, the error has the line that installs it. `CC` still wins, and so does `CMAKE_GENERATOR`, except
+    Visual Studio's, whose projects jm cannot test.
+
+- **On Windows, `jm new` ends with commands that run there** (gh-3136):
+    `just-makeit test`, one command a line. It printed `make && make test`, but
+    Windows has no `make` and Windows PowerShell has no `&&`.
+
+- **"Try it" is the same three lines on every platform**, with `uvx`. It
+    needs uv, CMake and a C compiler.
+
 ## [0.144.0] — 2026-12-25
 
 ### Added
