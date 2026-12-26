@@ -605,6 +605,37 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: make test-examples
 
+  # gh-3136, gh-3137: docs/windows.md's "Try it", in the window a reader has.
+  # Nothing here sets a compiler up, on purpose: `jm test` must do that. The
+  # ARM64 leg is the one where building for the wrong architecture passes
+  # every step but the import.
+  try-it-windows:
+    name: Try it (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.src == 'true' && needs.changes.outputs.code != 'false'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+      - name: Try it, as docs/windows.md has it
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Test-Exit { if ($LASTEXITCODE) { exit $LASTEXITCODE } }
+          cd $env:RUNNER_TEMP
+          # The page's own lines, with this checkout for the release.
+          $jm = $env:GITHUB_WORKSPACE
+          uvx --from $jm just-makeit new my_project --object engine --state gain:double:1.0; Test-Exit
+          cd my_project
+          uvx --from $jm --with numpy just-makeit test; Test-Exit
+
   examples-windows:
     # gh-1368: a generated project, built by clang-cl against the MSVC ABI.
     # BINDING -- it feeds `CI passed` -- because a Windows job that can go red
@@ -1160,6 +1191,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     needs: [changes, toolchain, test, examples, examples-windows,
+            try-it-windows,
             install-deps-smoke,
             consumer-smoke, coverage-shard, coverage, lint, bench, wheel,
             artifact-smoke,

@@ -89,24 +89,9 @@ def _ensure_built(root: Path, build_dir: Path, python: str) -> None:
     there a timeout costs one benchmark and the run carries on; see
     `C.bench_timeout`.
     """
-    cmake = _require("cmake")
-    if not (build_dir / "CMakeCache.txt").exists():
-        cfg = [
-            cmake,
-            "-B",
-            str(build_dir),
-            "-S",
-            str(root),
-            "-DCMAKE_BUILD_TYPE=Release",
-            f"-DPython3_EXECUTABLE={python}",
-            "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
-        ]
-        if subprocess.run(cfg, cwd=str(root)).returncode != 0:
-            sys.exit(1)
-    nproc = os.cpu_count() or 4
-    build = [cmake, "--build", str(build_dir), "--parallel", str(nproc)]
-    if subprocess.run(build, cwd=str(root)).returncode != 0:
-        sys.exit(1)
+    from . import _build
+
+    _build._ensure_built(root, build_dir, python)
 
 
 def _build_bench_target(

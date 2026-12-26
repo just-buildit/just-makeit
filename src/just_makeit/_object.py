@@ -37,6 +37,7 @@ from ._docstring import (
     class_import_path,
 )
 from . import _modplatforms
+from . import _msvc
 from . import _procglobal
 from . import _context as Ctx
 from . import _record
@@ -5746,4 +5747,5 @@ def run(
         )
     else:
         print()
-        print(f"{Color.done('Done!')}  {Color.cmd('cmake --build build')}")
+        after = _msvc.next_steps("cmake --build build", ["just-makeit test"])
+        print(f"{Color.done('Done!')}  {Color.cmd(after)}")

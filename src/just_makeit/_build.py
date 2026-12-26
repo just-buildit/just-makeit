@@ -17,6 +17,7 @@ from pathlib import Path
 from . import _config as C
 from . import _incpath as INC
 from . import _links as LK
+from . import _msvc
 from . import _testrun
 from ._bench import _project_python, build_writes
 
@@ -76,10 +77,13 @@ def _make(root: Path, python: str, targets: list[str]) -> None:
 
 
 def _cmake_configure(
-    root: Path, build_dir: Path, build_type: str = "Release"
+    root: Path,
+    build_dir: Path,
+    build_type: str = "Release",
+    python: "str | None" = None,
 ) -> None:
     cmake = _require("cmake")
-    python = _project_python(root)
+    python = python or _project_python(root)
     cmd = [
         cmake,
         "-B",
@@ -109,9 +113,20 @@ def _cmake_build(root: Path, build_dir: Path) -> None:
         sys.exit(result.returncode)
 
 
-def _ensure_built(root: Path, build_dir: Path) -> None:
+def _ensure_built(
+    root: Path, build_dir: Path, python: "str | None" = None
+) -> None:
+    """Configure (if needed) and build the project with cmake.
+
+    The one place jm does so: `jm test`, `jm build` and `jm bench` all come
+    through here, so what Windows needs (`_msvc.ready`) is asked once
+    (gh-3137). *python* is the interpreter the extension must load in; the
+    project's own when not given.
+    """
+    python = python or _project_python(root)
+    _msvc.ready(python, build_dir)
     if not (build_dir / "CMakeCache.txt").exists():
-        _cmake_configure(root, build_dir)
+        _cmake_configure(root, build_dir, python=python)
     _cmake_build(root, build_dir)
 
 

@@ -1824,7 +1824,7 @@ _LAUNCHES = {
     ("_build.py", "_run_python_tests"): ("_build.py", "cmd_test"),
     ("_build.py", "_has_pytest"): _ASKS_NOTHING,
     ("_build.py", "run_generated_pytest"): _SCRATCH,
-    ("_bench.py", "_ensure_built"): ("_bench.py", "run"),
+    ("_msvc.py", "_platform_tag"): _ASKS_NOTHING,
     ("_bench.py", "_build_bench_target"): ("_bench.py", "run"),
     ("_bench.py", "_collect_c"): ("_bench.py", "run"),
     ("_bench.py", "_bench_only_listing"): ("_bench.py", "run"),

@@ -9,6 +9,24 @@ There are two ways in: **PowerShell**, from a terminal, and the **Visual Studio
 IDE**, opening the project folder. Both configure through the same generated
 `CMakePresets.json` (gh-1376), so they build the same thing.
 
+## Try it
+
+From any PowerShell window, with [uv](https://docs.astral.sh/uv/getting-started/installation/)
+and a [compiler](#what-you-need). The same lines work on Linux and macOS:
+
+```powershell
+uvx just-makeit new my_project --object engine --state gain:double:1.0
+cd my_project
+uvx --with numpy just-makeit test
+```
+
+`just-makeit test` configures, builds, and runs the C and the Python tests. It
+finds Visual Studio and sets up clang-cl itself, for the architecture of your
+Python: x64, or ARM64 on Windows on ARM.
+
+To keep just-makeit on this machine, install it as below. Then it is
+`just-makeit test`, or `jm test`.
+
 ## Installing jm
 
 From PowerShell -- Windows PowerShell 5.1 or PowerShell 7 -- with a
@@ -62,7 +80,8 @@ a Windows build happens from PowerShell, not from a bash.
     SDK that clang-cl links against. CMake and Ninja ship with it.
 - **clang-cl**: Visual Studio's *C++ Clang Compiler for Windows* component,
     or LLVM (`winget install LLVM.LLVM`).
-- **Python 3.9+**, x64.
+- **Python 3.9+**, x64 or ARM64. The compiler tools must match it: an ARM64
+    Python needs Visual Studio's *MSVC C++ ARM64/ARM64EC build tools* too.
 
 The first two are declared in the project's `bootstrap.toml`, in its
 `[dev.winget]` table, so `jrx install-deps -Group dev` from PowerShell
@@ -245,8 +264,8 @@ package that re-exports them, while everything else imports normally. See
     per-module key above.)
 - **The `make` build backend** (`build = "make"`) is POSIX-only, and gets no
     presets; use the CMake backend on Windows.
-- **Windows on ARM64 natively.** The MSVC ARM64 libraries are a separate
-    Build Tools component, and CI covers x64 only.
+- **The CMake presets on an ARM64 Python.** They build for x64. Use
+    `just-makeit test`, which builds for the Python it finds.
 
 ## Behaviour that differs from Linux
 

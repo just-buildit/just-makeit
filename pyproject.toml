@@ -26,6 +26,9 @@ dependencies = [
     # `requires-python` admits -- PEP 440 specifier evaluation, which is
     # packaging's, not jm's to reimplement.
     "packaging>=22",
+    # gh-3137: 0.9.0 is the first with `just_buildit.msvc`, which finds
+    # Visual Studio for the builds jm runs itself.
+    "just-buildit>=0.9.0; sys_platform == 'win32'",
 ]
 keywords = [
     "c-extension", "cmake", "pep517", "build-backend", "scaffolding",
