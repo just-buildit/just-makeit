@@ -3132,5 +3132,5 @@ def run(
     if _hint:
         print(
             "Done!  "
-            + _msvc.next_steps("make && make test", ["just-makeit test"])
+            + _msvc.next_steps("make && make test", _msvc.test_steps(root))
         )

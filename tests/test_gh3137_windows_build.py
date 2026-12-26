@@ -120,7 +120,7 @@ def test_bench_builds_the_way_test_does(monkeypatch, tmp_path):
 def test_new_ends_with_commands_that_run_there(nt, monkeypatch, tmp_path):
     monkeypatch.setattr(_msvc, "is_windows", lambda: nt)
     monkeypatch.setattr(
-        _msvc, "test_steps", lambda: ["uv sync", "just-makeit test"]
+        _msvc, "test_steps", lambda root: ["uv sync", "just-makeit test"]
     )
     monkeypatch.chdir(tmp_path)
     out = run_cli("new", "p", "--object", "gain", cwd=tmp_path).stdout
@@ -135,18 +135,22 @@ def test_new_ends_with_commands_that_run_there(nt, monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("numpy", [None, object()])
-def test_uv_sync_is_a_step_only_where_numpy_is_missing(numpy, monkeypatch):
+def test_uv_sync_is_a_step_only_where_numpy_is_missing(
+    numpy, monkeypatch, tmp_path
+):
     monkeypatch.setattr(_msvc.importlib.util, "find_spec", lambda name: numpy)
     monkeypatch.setattr(_msvc.sys, "prefix", "/some/venv")
     sync = [] if numpy else ["uv sync"]
-    assert _msvc.test_steps() == [*sync, "just-makeit test"]
+    assert _msvc.test_steps(tmp_path) == [*sync, "just-makeit test"]
+    (tmp_path / ".venv").mkdir()
+    assert _msvc.test_steps(tmp_path) == ["just-makeit test"]
 
 
-def test_under_uvx_the_next_steps_are_uvx_too(monkeypatch):
+def test_under_uvx_the_next_steps_are_uvx_too(monkeypatch, tmp_path):
     """`just-makeit` is on no PATH once `uvx just-makeit new` is done."""
     monkeypatch.setattr(_msvc, "is_windows", lambda: True)
     monkeypatch.setattr(_msvc.sys, "prefix", "/c/uv/archive-v0/abc")
-    steps = ["cd p", "just-makeit object <name>", *_msvc.test_steps()]
+    steps = ["cd p", "just-makeit object <name>", *_msvc.test_steps(tmp_path)]
     assert _msvc.next_steps("", steps).split("\n    ")[1:] == [
         "cd p",
         "uvx just-makeit object <name>",
@@ -164,12 +168,24 @@ def test_a_chosen_compiler_is_not_stopped(windows, tmp_path, capsys):
     assert "builds for x64" in capsys.readouterr().err
 
 
-def test_visual_studios_own_clang_cl_tree_is_kept(windows, tmp_path):
-    (tmp_path / "CMakeCache.txt").write_text(
-        "CMAKE_GENERATOR:INTERNAL=Visual Studio 17 2022\n"
-        "CMAKE_GENERATOR_TOOLSET:INTERNAL=ClangCL\n",
-        encoding="utf-8",
+def test_visual_studios_generator_is_refused_before_it_configures(
+    windows, tmp_path
+):
+    """Not accepted once and refused, by its own tree, the second time."""
+    os.environ["CMAKE_GENERATOR"] = "Visual Studio 17 2022"
+    with pytest.raises(Refusal, match="CMAKE_GENERATOR names"):
+        _msvc.ready("python", tmp_path)
+
+
+def test_no_ninja_is_refused_with_its_install_line(
+    windows, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        _msvc.shutil, "which", lambda n: None if n == "ninja" else n
     )
+    with pytest.raises(Refusal, match="winget install Ninja"):
+        _msvc.ready("python", tmp_path)
+    os.environ["CMAKE_GENERATOR"] = "NMake Makefiles"
     _msvc.ready("python", tmp_path)
 
 

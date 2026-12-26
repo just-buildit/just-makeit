@@ -15,11 +15,7 @@ From any PowerShell window, with [uv](https://docs.astral.sh/uv/getting-started/
 and a C compiler ([one line installs it](https://just-buildit.github.io/just-buildit/examples/#windows)).
 The same lines work on Linux and macOS:
 
-```powershell
-uvx just-makeit new my_project --object engine --state gain:double:1.0
-cd my_project
-uvx --with numpy just-makeit test
-```
+--8<-- "README.md:try-it"
 
 `just-makeit test` configures, builds, and runs the C and the Python tests. It
 finds Visual Studio and sets up clang-cl itself, for the architecture of your
