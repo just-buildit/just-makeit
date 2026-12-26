@@ -1234,6 +1234,8 @@ _PINS = {
     ("ci.yml", "bench", "3.12"): "one interpreter, so timings compare",
     ("ci.yml", "consumer-smoke", "3.12"): "the generated projects' floor "
     "it installs against",
+    ("ci.yml", "try-it-windows", "3.12"): "the page's three lines; "
+    "examples-windows covers the Pythons",
     ("ci.yml", "wheel", "3.11"): "builds the pure wheel, as release.yml's "
     "`build` does",
     ("ci.yml", "docs", "3.12"): "the docs toolchain, run once",

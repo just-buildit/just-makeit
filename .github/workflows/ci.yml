@@ -611,8 +611,13 @@ jobs:
   # every step but the import.
   try-it-windows:
     name: Try it (${{ matrix.os }})
-    needs: changes
-    if: needs.changes.outputs.src == 'true' && needs.changes.outputs.code != 'false'
+    needs: [changes, toolchain]
+    # gh-2832: not on a plain PR (a train runs it); see `examples-windows`.
+    if: >-
+      ((needs.changes.outputs.src == 'true' &&
+       needs.changes.outputs.code != 'false') ||
+      needs.changes.outputs.tested == 'true') &&
+      needs.toolchain.outputs.examples_windows != ''
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -1209,6 +1214,7 @@ jobs:
       OWED: >-
         ${{ needs.toolchain.result }} ${{ needs.test.result }}
         ${{ needs.examples.result }} ${{ needs.examples-windows.result }}
+        ${{ needs.try-it-windows.result }}
         ${{ needs.install-deps-smoke.result }}
         ${{ needs.consumer-smoke.result }} ${{ needs.wheel.result }}
         ${{ needs.artifact-smoke.result }}

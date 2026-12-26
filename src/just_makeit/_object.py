@@ -5747,5 +5747,5 @@ def run(
         )
     else:
         print()
-        after = _msvc.next_steps("cmake --build build", ["just-makeit test"])
+        after = _msvc.next_steps("cmake --build build", _msvc.test_steps(root))
         print(f"{Color.done('Done!')}  {Color.cmd(after)}")
