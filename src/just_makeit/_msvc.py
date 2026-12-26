@@ -45,26 +45,27 @@ def _platform_tag(python: str) -> str:
     return r.stdout.strip()
 
 
-def _refuse_stale_cache(build_dir: Path) -> None:
-    """Refuse a *build_dir* that an older jm configured for ``cl.exe``.
+def _refuse_visual_studio_generator(build_dir: Path) -> None:
+    """Refuse CMake's Visual Studio generator, asked for or in *build_dir*.
 
-    CMake keeps the generator a tree was configured with, so the choice made
-    here would not reach it and the build would fail as before.
+    It keeps several configurations in one tree, and jm's builds and tests
+    name none, so CTest would find no test. On its own it also takes
+    ``cl.exe``. An older jm left such trees, and CMake keeps a tree's
+    generator, so the choice made in :func:`ready` would not reach it.
     """
+    if os.environ.get("CMAKE_GENERATOR", "").startswith("Visual Studio"):
+        raise Refusal(
+            "CMAKE_GENERATOR names Visual Studio, whose projects jm cannot "
+            "test. Unset it, and jm uses Ninja."
+        )
     cache = build_dir / "CMakeCache.txt"
-    if not cache.is_file():
-        return
-    text = cache.read_text(encoding="utf-8", errors="replace")
-    # With its ClangCL toolset, Visual Studio's generator builds a project
-    # too, and someone who chose that keeps it.
-    if (
-        "CMAKE_GENERATOR:INTERNAL=Visual Studio" in text
-        and "CMAKE_GENERATOR_TOOLSET:INTERNAL=ClangCL" not in text
+    if cache.is_file() and (
+        "CMAKE_GENERATOR:INTERNAL=Visual Studio"
+        in cache.read_text(encoding="utf-8", errors="replace")
     ):
         raise Refusal(
-            f"{build_dir} was configured for Visual Studio's own compiler, "
-            "which cannot build this project. Delete that folder and run "
-            "the command again."
+            f"{build_dir} was configured for Visual Studio, whose projects jm "
+            "cannot test. Delete that folder and run the command again."
         )
 
 
@@ -79,7 +80,7 @@ def ready(python: str, build_dir: Path) -> None:
         return
     from just_buildit import msvc
 
-    _refuse_stale_cache(build_dir)
+    _refuse_visual_studio_generator(build_dir)
     tag = _platform_tag(python)
     # Someone who set CC chose the compiler, and may not need Visual Studio:
     # just-buildit goes on with a warning then too.
@@ -98,6 +99,11 @@ def ready(python: str, build_dir: Path) -> None:
         raise Refusal(msvc.missing(tag))
     os.environ.setdefault("CC", "clang-cl")
     os.environ.setdefault("CMAKE_GENERATOR", "Ninja")
+    if os.environ["CMAKE_GENERATOR"] == "Ninja" and not shutil.which("ninja"):
+        raise Refusal(
+            "Ninja was not found. It comes with Visual Studio's CMake tools; "
+            "or install it with:\n\n  winget install Ninja-build.Ninja"
+        )
 
 
 def _is_uvx() -> bool:
@@ -109,19 +115,21 @@ def _is_uvx() -> bool:
     return "archive-v0" in Path(sys.prefix).parts
 
 
-def test_steps() -> "list[str]":
-    """The commands that build and test a new project on Windows.
+def test_steps(root: Path) -> "list[str]":
+    """The commands that build and test the project at *root* on Windows.
 
-    A new project has no ``.venv``, so jm's own interpreter builds it, and
-    that one needs numpy. It has it after ``pip install just-makeit numpy``,
-    and not after ``install.ps1`` or ``uv tool install``, whose venv holds jm
-    alone: there ``uv sync`` makes the project its own. Under ``uvx``,
-    :func:`next_steps` asks uv for numpy instead.
+    Without a ``.venv``, jm's own interpreter builds it, and that one needs
+    numpy. It has it after ``pip install just-makeit numpy``, and not after
+    ``install.ps1`` or ``uv tool install``, whose venv holds jm alone: there
+    ``uv sync`` makes the project its own. Under ``uvx``, :func:`next_steps`
+    asks uv for numpy instead.
     """
-    if _is_uvx():
-        return ["just-makeit test"]
-    venv = [] if importlib.util.find_spec("numpy") else ["uv sync"]
-    return [*venv, "just-makeit test"]
+    ready_python = (
+        _is_uvx()
+        or (root / ".venv").is_dir()
+        or importlib.util.find_spec("numpy")
+    )
+    return [*([] if ready_python else ["uv sync"]), "just-makeit test"]
 
 
 def next_steps(posix: str, windows: "list[str]") -> str:

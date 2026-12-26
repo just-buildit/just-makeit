@@ -666,7 +666,7 @@ def run(
             + Color.cmd(
                 _msvc.next_steps(
                     f"cd {root.name} && make && make test",
-                    [f"cd {root.name}", *_msvc.test_steps()],
+                    [f"cd {root.name}", *_msvc.test_steps(root)],
                 )
             )
         )

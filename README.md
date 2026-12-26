@@ -96,11 +96,17 @@ ______________________________________________________________________
 Windows, with [uv](https://docs.astral.sh/uv/getting-started/installation/),
 CMake and a C compiler, and nothing else to install:
 
+<!-- docs/windows.md includes what is between the marks -->
+
+<!-- --8<-- [start:try-it] -->
+
 ```sh
 uvx just-makeit new my_project --object engine --state gain:double:1.0
 cd my_project
 uvx --with numpy just-makeit test
 ```
+
+<!-- --8<-- [end:try-it] -->
 
 With just-makeit installed, the shortest way on each platform:
 
