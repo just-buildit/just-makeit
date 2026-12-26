@@ -25,6 +25,7 @@ from ._builtins import overridden_builtin_slots, require_param_names
 from . import _docstring
 from . import _incpath as INC
 from . import _links as LK
+from . import _msvc
 from . import _csym as CSYM
 from ._docstring import scaffold_doc_block
 
@@ -3129,4 +3130,7 @@ def run(
 
     print()
     if _hint:
-        print("Done!  make && make test")
+        print(
+            "Done!  "
+            + _msvc.next_steps("make && make test", ["just-makeit test"])
+        )

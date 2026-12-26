@@ -20,6 +20,7 @@ from ._report import Refusal
 from . import _render as T
 from . import _csym as CSYM
 from . import _incpath as INC
+from . import _msvc
 from . import _pins
 from . import _testrun
 from ._docstring import docstring_literal
@@ -661,7 +662,13 @@ def run(
             )
             print()
         print(
-            f"{Color.done('Done!')}  {Color.cmd(f'cd {root.name} && make && make test')}"
+            f"{Color.done('Done!')}  "
+            + Color.cmd(
+                _msvc.next_steps(
+                    f"cd {root.name} && make && make test",
+                    [f"cd {root.name}", *_msvc.test_steps()],
+                )
+            )
         )
     elif modules:
         from . import _module
@@ -676,7 +683,16 @@ def run(
             _module.run(root, mod)
         print()
         print(
-            f"{Color.done('Done!')}  {Color.cmd(f'cd {root.name} && just-makeit object <name> --module <module>')}"
+            f"{Color.done('Done!')}  "
+            + Color.cmd(
+                _msvc.next_steps(
+                    f"cd {root.name} && just-makeit object <name> --module <module>",
+                    [
+                        f"cd {root.name}",
+                        "just-makeit object <name> --module <module>",
+                    ],
+                )
+            )
         )
     else:
         _write(
@@ -686,7 +702,13 @@ def run(
         _write(root / "benchmarks" / "history" / ".gitkeep", "")
         print()
         print(
-            f"{Color.done('Done!')}  {Color.cmd(f'cd {root.name} && just-makeit object <name>')}"
+            f"{Color.done('Done!')}  "
+            + Color.cmd(
+                _msvc.next_steps(
+                    f"cd {root.name} && just-makeit object <name>",
+                    [f"cd {root.name}", "just-makeit object <name>"],
+                )
+            )
         )
 
     # gh-265: format the freshly scaffolded tree to the project's house style.
