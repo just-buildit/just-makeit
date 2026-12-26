@@ -2,14 +2,7 @@
   <img src="https://raw.githubusercontent.com/just-buildit/just-makeit/main/docs/assets/logo-wordmark.png" alt="just-makeit" width="540">
 </h1>
 
-[![CI](https://github.com/just-buildit/just-makeit/actions/workflows/ci.yml/badge.svg)](https://github.com/just-buildit/just-makeit/actions/workflows/ci.yml)
-[![Docs](https://github.com/just-buildit/just-makeit/actions/workflows/docs.yml/badge.svg)](https://github.com/just-buildit/just-makeit/actions/workflows/docs.yml)
-[![PyPI](https://img.shields.io/pypi/v/just-makeit?logo=pypi&logoColor=white)](https://pypi.org/project/just-makeit/)
-[![Python](https://img.shields.io/pypi/pyversions/just-makeit?logo=python&logoColor=white)](https://pypi.org/project/just-makeit/)
-[![C99](https://img.shields.io/badge/C-99-informational?logo=c&logoColor=white)](https://just-buildit.github.io/just-makeit/c-library/)
-[![C++11](https://img.shields.io/badge/C%2B%2B-11-informational?logo=cplusplus&logoColor=white)](https://just-buildit.github.io/just-makeit/c-library/)
-[![MSVC ABI](https://img.shields.io/badge/MSVC_ABI-clang--cl-informational?logo=windows&logoColor=white)](https://just-buildit.github.io/just-makeit/windows/)
-[![jrx](https://img.shields.io/badge/-jrx-1a3050?labelColor=0d1b2a&logo=data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjE0IDQ0IDE0MCAxMTIiPjxwYXRoIGQ9Ik0zMCA2MiBMODYgMTAwIEwzMCAxMzgiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2Y1OWUwYiIgc3Ryb2tlLXdpZHRoPSIxOCIgc3Ryb2tlLWxpbmVjYXA9InNxdWFyZSIgc3Ryb2tlLWxpbmVqb2luPSJtaXRlciIvPjxyZWN0IHg9IjEwNCIgeT0iMTI5IiB3aWR0aD0iNDAiIGhlaWdodD0iMTgiIGZpbGw9IiNmZmZmZmYiLz48L3N2Zz4K)](https://just-buildit.github.io/just-runit/just-runit/#getting-just-runit)
+--8<-- "README.md:badges"
 
 The algorithm is the interesting part. The scaffolding around it — C library,
 Python bindings, CMake, tests, and packaging — is the same boilerplate every
