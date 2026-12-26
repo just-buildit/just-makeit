@@ -92,12 +92,27 @@ ______________________________________________________________________
 
 ## Quick examples
 
-**Simple standalone extension:**
+**Simple standalone extension.** The same lines work on Linux, macOS and
+Windows, with [uv](https://docs.astral.sh/uv/getting-started/installation/),
+CMake and a C compiler, and nothing to install first:
 
 ```sh
-just-makeit new my_project --object engine --state gain:double:1.0
-cd my_project && make && make test
+uvx just-makeit new my_project --object engine --state gain:double:1.0
+cd my_project
+uvx --with numpy just-makeit test
 ```
+
+With just-makeit installed, the shortest way on each platform:
+
+- **Linux and macOS:**
+
+    ```sh
+    just-makeit new my_project --object engine --state gain:double:1.0
+    cd my_project && make && make test
+    ```
+
+- **Windows:** see [Building on Windows](https://just-buildit.github.io/just-makeit/windows/),
+    which also has the line that installs the compiler.
 
 **Module subpackage — multiple types in one `.so`:**
 

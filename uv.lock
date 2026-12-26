@@ -518,10 +518,11 @@ wheels = [
 
 [[package]]
 name = "just-buildit"
-version = "0.3.10"
+version = "0.9.0"
 source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/7a/c9/ece328e10c92d7dfa7bad35fc8e8cac67d9076d5e7a8fa305306b44c44ed/just_buildit-0.9.0.tar.gz", hash = "sha256:056c6778730e0bba668408e29f9c6ce14f6acd8916773746edbb6ed877d9d321", size = 330432, upload-time = "2026-12-26T02:07:38.76Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/13/38/9afb38f31c80d7d608a6547449559bd07724273cb239e3645b21812d6f53/just_buildit-0.3.10-py3-none-any.whl", hash = "sha256:6fd53de35b31df863afea0469cabd803ad807b02bedaff7582719ef7b8a886f6", size = 28061, upload-time = "2026-07-14T18:19:50.392Z" },
+    { url = "https://files.pythonhosted.org/packages/64/08/96af4c946ad23a35730afe94a6b1bdb133c01613add9604331518c9c3b1a/just_buildit-0.9.0-py3-none-any.whl", hash = "sha256:7c1ffeca7323a3eaa2def1e4451eb36a0b1bd80c4a0537c2a382ec1d184fb64a", size = 46430, upload-time = "2026-12-26T02:07:37.388Z" },
 ]
 
 [[package]]
@@ -529,6 +530,7 @@ name = "just-makeit"
 version = "0.144.0"
 source = { editable = "." }
 dependencies = [
+    { name = "just-buildit", marker = "sys_platform == 'win32'" },
     { name = "packaging" },
     { name = "tomli", marker = "python_full_version < '3.11'" },
     { name = "tomlkit" },
@@ -562,6 +564,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "just-buildit", marker = "sys_platform == 'win32'", specifier = ">=0.9.0" },
     { name = "packaging", specifier = ">=22" },
     { name = "tomli", marker = "python_full_version < '3.11'", specifier = ">=2.0.0" },
     { name = "tomlkit", specifier = ">=0.15.0" },
