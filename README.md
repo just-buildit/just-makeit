@@ -94,7 +94,7 @@ ______________________________________________________________________
 
 **Simple standalone extension.** The same lines work on Linux, macOS and
 Windows, with [uv](https://docs.astral.sh/uv/getting-started/installation/),
-CMake and a C compiler, and nothing to install first:
+CMake and a C compiler, and nothing else to install:
 
 ```sh
 uvx just-makeit new my_project --object engine --state gain:double:1.0

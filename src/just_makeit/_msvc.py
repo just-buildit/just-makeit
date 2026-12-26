@@ -81,17 +81,21 @@ def ready(python: str, build_dir: Path) -> None:
 
     _refuse_stale_cache(build_dir)
     tag = _platform_tag(python)
+    # Someone who set CC chose the compiler, and may not need Visual Studio:
+    # just-buildit goes on with a warning then too.
+    chosen = "CC" in os.environ
     try:
         found = msvc.environment(tag, os.environ)
-        os.environ.update(found or {})
-        # None: no Visual Studio has the tools for this architecture. Then
-        # clang-cl alone, as LLVM installs it, finds no headers or libraries.
-        if "CC" not in os.environ and (
-            found is None or shutil.which("clang-cl") is None
-        ):
-            raise Refusal(msvc.missing(tag))
     except RuntimeError as e:
-        raise Refusal(str(e)) from None
+        if not chosen:
+            raise Refusal(str(e)) from None
+        print(f"just-makeit: warning: {e}", file=sys.stderr)
+        found = {}
+    os.environ.update(found or {})
+    # None: no Visual Studio has the tools for this architecture. Then
+    # clang-cl alone, as LLVM installs it, finds no headers or libraries.
+    if not chosen and (found is None or shutil.which("clang-cl") is None):
+        raise Refusal(msvc.missing(tag))
     os.environ.setdefault("CC", "clang-cl")
     os.environ.setdefault("CMAKE_GENERATOR", "Ninja")
 
@@ -111,10 +115,11 @@ def test_steps() -> "list[str]":
     A new project has no ``.venv``, so jm's own interpreter builds it, and
     that one needs numpy. It has it after ``pip install just-makeit numpy``,
     and not after ``install.ps1`` or ``uv tool install``, whose venv holds jm
-    alone: there ``uv sync`` makes the project its own.
+    alone: there ``uv sync`` makes the project its own. Under ``uvx``,
+    :func:`next_steps` asks uv for numpy instead.
     """
     if _is_uvx():
-        return ["uvx --with numpy just-makeit test"]
+        return ["just-makeit test"]
     venv = [] if importlib.util.find_spec("numpy") else ["uv sync"]
     return [*venv, "just-makeit test"]
 
@@ -124,8 +129,17 @@ def next_steps(posix: str, windows: "list[str]") -> str:
 
     *posix* as it is, except on Windows: there one command a line, because
     Windows PowerShell 5.1 has no ``&&``, and Windows has no ``make``
-    (gh-3136).
+    (gh-3136). Under ``uvx``, each jm command is a ``uvx`` one again.
     """
     if not is_windows():
         return posix
+    if _is_uvx():
+        windows = [
+            line.replace("just-makeit test", "--with numpy just-makeit test")
+            for line in windows
+        ]
+        windows = [
+            f"uvx {line}" if "just-makeit " in line else line
+            for line in windows
+        ]
     return "\n" + "\n".join(f"    {line}" for line in windows)

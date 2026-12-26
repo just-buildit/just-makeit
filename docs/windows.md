@@ -12,7 +12,8 @@ IDE**, opening the project folder. Both configure through the same generated
 ## Try it
 
 From any PowerShell window, with [uv](https://docs.astral.sh/uv/getting-started/installation/)
-and a [compiler](#what-you-need). The same lines work on Linux and macOS:
+and a C compiler ([one line installs it](https://just-buildit.github.io/just-buildit/examples/#windows)).
+The same lines work on Linux and macOS:
 
 ```powershell
 uvx just-makeit new my_project --object engine --state gain:double:1.0
