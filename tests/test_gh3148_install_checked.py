@@ -19,7 +19,6 @@ GATE: a release attaches both installers, which is what gives each a
 
 from __future__ import annotations
 
-import ensurepip
 import hashlib
 import os
 import shutil
@@ -203,6 +202,8 @@ def test_both_installers_carry_the_same_copy():
 @posix
 @pytest.mark.parametrize("good", [True, False])
 def test_pip_is_run_only_when_it_is_the_expected_file(tmp_path, good):
+    # Debian's Python has none, which is the case this code is for.
+    ensurepip = pytest.importorskip("ensurepip")
     bundled = Path(ensurepip.__file__).parent / "_bundled"
     wheels = sorted(bundled.glob("pip-*.whl"))
     if not wheels:
