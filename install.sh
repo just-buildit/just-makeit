@@ -36,7 +36,8 @@
 #   JM_VERSION   install this just-makeit, like 1.2.3 (default: the latest)
 #   JM_SHA256    install only the wheel with this SHA-256, as PyPI lists it
 #
-#   Anything else is refused, and the venv is left as it was.
+#   Anything else is refused before the venv is touched. The hash is of
+#   just-makeit's own wheel; what it depends on comes from the index.
 #
 # A leading `--` end-of-options separator is accepted and ignored.
 #
@@ -268,6 +269,9 @@ _jm_install() (
         die "JM_VERSION=${WANT} is not a version like 1.2.3"
     fi
     WANT_SUM="${JM_SHA256:-}"
+    # Set but empty is a hash that got lost (a missing CI variable), not
+    # nobody asking for one.
+    [[ -z "${JM_SHA256+set}" || -n "$WANT_SUM" ]] || die "JM_SHA256 is empty"
     if [[ -n "$WANT_SUM" && ! "$WANT_SUM" =~ ^[0-9a-fA-F]{64}$ ]]; then
         die "JM_SHA256 is not a SHA-256 (64 hex digits)"
     fi
@@ -358,7 +362,6 @@ _jm_install() (
     # ── 3. Check if just-makeit is already current in the venv ────────────────
 
     JM_CURRENT=0
-    STAMP="${VENV_DIR}/just-makeit-wheel.sha256"
     if [[ $FORCE -eq 0 && -x "${VENV_DIR}/bin/python" ]]; then
         _installed=$("${VENV_DIR}/bin/python" -c \
             'from importlib.metadata import version; print(version("just-makeit"))' 2>/dev/null || true)
@@ -371,14 +374,22 @@ _jm_install() (
         [[ -n "$WANT_SUM" && -z "$WANT" ]] && _latest="$_installed"
         [[ -n "$_latest" ]] || _latest=$(pip index versions just-makeit 2>/dev/null \
             | sed -n 's/^just-makeit (\([0-9.]*\)).*/\1/p' | sed -n 1p || true)
-        # The wheel the venv was made from, when a hash was asked for then.
+        # The wheel it was installed from, by pip's own record. An install
+        # or upgrade from an index leaves none, and so is not current.
         _sum=""
-        [[ -f "$STAMP" ]] && _sum=$(<"$STAMP")
+        [[ -z "$WANT_SUM" ]] || _sum=$("${VENV_DIR}/bin/python" -c '
+import json, sys
+from importlib.metadata import distribution
+url = distribution("just-makeit").read_text("direct_url.json")
+if json.loads(url)["archive_info"]["hashes"]["sha256"] == sys.argv[1].lower():
+    print(sys.argv[1])
+' "$WANT_SUM" 2>/dev/null || true)
         if [[ -n "$_installed" && "$_installed" == "$_latest" \
                 && ( -z "$WANT_SUM" || "$_sum" == "$WANT_SUM" ) ]]; then
             JM_CURRENT=1
             skip "just-makeit ${_installed} in ${VENV_DIR}"
         else
+            [[ -n "$WANT" || -z "$WANT_SUM" ]] || _latest="the one JM_SHA256 names"
             will "just-makeit ${_installed:-not installed} → ${_latest:-latest}  (${VENV_DIR})"
         fi
     else
@@ -416,17 +427,21 @@ _jm_install() (
     # ── 6. Create venv + install just-makeit ──────────────────────────────────
 
     if [[ $JM_CURRENT -eq 0 ]]; then
-        # Before the venv is touched: a refused wheel leaves it as it was.
-        # pip is a venv of its own, since the system's Python may have none.
+        # Before the venv is touched: a release that is not there, or a wheel
+        # that is refused, leaves it as it was. pip is a venv of its own,
+        # since the system's Python may have none.
         SPEC="just-makeit${WANT:+==${WANT}}"
         TMP=""
-        if [[ -n "$WANT_SUM" ]]; then
+        if [[ -n "${WANT}${WANT_SUM}" ]]; then
             TMP="$(mktemp -d)" || die "cannot create a temporary directory"
             trap 'rm -rf "$TMP"' EXIT
             _make_venv "${TMP}/venv"
             "${TMP}/venv/bin/python" -m pip download --quiet --no-deps \
                 --only-binary=:all: --disable-pip-version-check \
-                -d "${TMP}/wheel" "$SPEC" || die "could not download ${SPEC}"
+                -d "${TMP}/wheel" "$SPEC" \
+                || die "could not download ${SPEC}; nothing was installed"
+        fi
+        if [[ -n "$WANT_SUM" ]]; then
             SPEC="$(printf '%s\n' "${TMP}"/wheel/just_makeit-*.whl)"
             _jm_sha256_is "$PYTHON" "$SPEC" "$WANT_SUM" \
                 || die "${SPEC##*/} is not the file JM_SHA256 names; nothing was installed"
@@ -438,9 +453,6 @@ _jm_install() (
             "${VENV_DIR}/bin/pip" install --quiet --upgrade pip
             "${VENV_DIR}/bin/pip" install --quiet numpy
             "${VENV_DIR}/bin/pip" install --quiet --upgrade "$SPEC"
-            if [[ -n "$WANT_SUM" ]]; then
-                printf '%s\n' "$WANT_SUM" >"$STAMP"
-            fi
         }
         _spin "Setting up venv at ${VENV_DIR}" _setup_venv
 

@@ -84,7 +84,8 @@
                        latest)
       JM_SHA256        install only the wheel with this SHA-256, as PyPI
                        lists it; anything else is refused and the installed
-                       just-makeit stays
+                       just-makeit stays. It is of just-makeit's own wheel:
+                       what that depends on comes from the index
       JM_INSTALL_FROM  what to install instead of just-makeit from PyPI:
                        a wheel file, as CI does to test its own build
       JM_PYTHON        the Python to create the venv with; skips the search
@@ -361,6 +362,25 @@ function Get-JmInstalledVersion {
     }
 }
 
+function Get-JmInstalledHash {
+    <#
+    .SYNOPSIS
+        The SHA-256 of the wheel file just-makeit was installed from, by
+        pip's own record, or nothing.
+    .DESCRIPTION
+        An install or upgrade from an index leaves no such record, and nor
+        does a pip from before 2023: nothing then means "install".
+    #>
+    param([Parameter(Mandatory)][string]$Python)
+    $probe = 'import json; from importlib.metadata import distribution; ' +
+        "print(json.loads(distribution('$JmPackage').read_text(" +
+        "'direct_url.json'))['archive_info']['hashes']['sha256'])"
+    $out = @(Invoke-JmQuiet -Command @($Python) -Arguments @('-c', $probe))
+    if ($LASTEXITCODE -eq 0 -and $out.Count -gt 0) {
+        ([string]$out[-1]).Trim()
+    }
+}
+
 function Get-JmTargetVersion {
     <#
     .SYNOPSIS
@@ -566,6 +586,11 @@ function Install-JustMakeit {
         throw "install.ps1: JM_VERSION=$version is not a version like 1.2.3"
     }
     $want = "$($env:JM_SHA256)"
+    # Set but empty is a hash that got lost, not nobody asking for one.
+    # (Before PowerShell 7.5 an empty variable is an unset one.)
+    if ($null -ne $env:JM_SHA256 -and -not $want) {
+        throw 'install.ps1: JM_SHA256 is empty'
+    }
     if ($want -and $want -notmatch '^[0-9a-fA-F]{64}$') {
         throw 'install.ps1: JM_SHA256 is not a SHA-256 (64 hex digits)'
     }
@@ -579,16 +604,19 @@ function Install-JustMakeit {
 
     # -- 2. Is the venv's just-makeit already current? ------------------------
     # From a wheel, the version alone cannot say: a wheel rebuilt at the
-    # same version is new code. So the hash of the wheel last installed is
-    # kept in the venv, and current means that very file. From PyPI, an
+    # same version is new code. So pip's record of the wheel it installed is
+    # read, and current means that very file. From PyPI, an
     # index that cannot be asked (offline, a pip older than 21.2) keeps a
     # working install rather than reinstalling -- and failing -- each run.
     $installed = $null
     $current = $false
-    $stamp = Join-Path $venv 'just-makeit-wheel.sha256'
     $hash = if ($from) {
         (Get-FileHash -Algorithm SHA256 -LiteralPath $from).Hash
     } else { $want }
+    if ($from -and $version -and
+        $version -ne (Get-JmTargetVersion -From $from)) {
+        throw "install.ps1: JM_INSTALL_FROM is not just-makeit $version"
+    }
     if ($from -and $want -and $hash -ne $want) {
         throw ("install.ps1: $from is not the file JM_SHA256 names (got " +
             "$hash); nothing was installed")
@@ -601,10 +629,8 @@ function Install-JustMakeit {
             elseif ($want -and -not $from) { $installed }
             else { Get-JmTargetVersion -From $from -Python $venvPy }
             if ($hash) {
-                $was = if (Test-Path -LiteralPath $stamp -PathType Leaf) {
-                    (Get-Content -Raw -LiteralPath $stamp).Trim()
-                }
-                $current = $installed -eq $target -and $was -eq $hash
+                $current = $installed -eq $target -and
+                    (Get-JmInstalledHash -Python $venvPy) -eq $hash
             } elseif ($target) {
                 $current = $installed -eq $target
             } else {
@@ -623,6 +649,47 @@ function Install-JustMakeit {
     } else {
         $was = if ($installed) { $installed } else { 'not installed' }
         Write-Information "  ->  just-makeit ($was) -> $spec in $venv"
+        # Before the venv is touched: a release that is not there, or a
+        # wheel that is refused, leaves it as it was. pip is a venv of its
+        # own, since this one may have none yet.
+        $wheel = $from
+        $tmp = $null
+        if (($version -or $want) -and -not $from) {
+            $tmp = Join-Path ([IO.Path]::GetTempPath()) "jm-$([guid]::NewGuid())"
+            $got = $null
+            $file = $null
+            try {
+                $py0 = $py.Command[0]
+                $pyArgs = @($py.Command | Select-Object -Skip 1)
+                & $py0 @pyArgs -m venv (Join-Path $tmp 'venv')
+                if ($LASTEXITCODE -eq 0) {
+                    & (Get-JmVenvPython -Venv (Join-Path $tmp 'venv')) `
+                        -m pip download --quiet --no-deps `
+                        --only-binary=:all: --disable-pip-version-check `
+                        -d (Join-Path $tmp 'wheel') $spec
+                }
+                if ($LASTEXITCODE -eq 0) {
+                    $file = Get-ChildItem -Filter 'just_makeit-*.whl' `
+                        -Path (Join-Path $tmp 'wheel') |
+                        Select-Object -First 1 -ExpandProperty FullName
+                }
+                if (-not $file) {
+                    throw ("install.ps1: could not download $spec; its " +
+                        'output above says why. Nothing was installed')
+                }
+                $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash
+                if ($want -and $got -ne $want) {
+                    throw ("install.ps1: $(Split-Path -Leaf $file) is not " +
+                        "the file JM_SHA256 names (got $got); nothing was " +
+                        'installed')
+                }
+            } catch {
+                Remove-Item -LiteralPath $tmp -Recurse -Force `
+                    -ErrorAction SilentlyContinue
+                throw
+            }
+            if ($want) { $spec = $wheel = $file }
+        }
         # A venv whose python no longer runs (its base Python was removed)
         # is rebuilt, as is any venv under JM_FORCE; a working one is
         # upgraded in place.
@@ -636,30 +703,6 @@ function Install-JustMakeit {
                     "$venv (exit $LASTEXITCODE); its output above " +
                     'says why. Set JM_VENV to another folder to use one.')
             }
-        }
-        $wheel = $from
-        $tmp = $null
-        if ($want -and -not $from) {
-            $tmp = Join-Path ([IO.Path]::GetTempPath()) "jm-$([guid]::NewGuid())"
-            & $venvPy -m pip download --quiet --no-deps --only-binary=:all: `
-                --disable-pip-version-check -d $tmp $spec
-            $code = $LASTEXITCODE
-            $wheel = Get-ChildItem -Path $tmp -Filter 'just_makeit-*.whl' `
-                -ErrorAction SilentlyContinue |
-                Select-Object -First 1 -ExpandProperty FullName
-            $got = if ($wheel) {
-                (Get-FileHash -Algorithm SHA256 -LiteralPath $wheel).Hash
-            }
-            if ($code -ne 0 -or $got -ne $want) {
-                Remove-Item -LiteralPath $tmp -Recurse -Force `
-                    -ErrorAction SilentlyContinue
-                if (-not $got) {
-                    throw "install.ps1: could not download $spec (exit $code)"
-                }
-                throw ("install.ps1: $(Split-Path -Leaf $wheel) is not the " +
-                    "file JM_SHA256 names (got $got); nothing was installed")
-            }
-            $spec = $wheel
         }
         $pipArgs = @('-m', 'pip', 'install', '--quiet', '--upgrade',
             '--disable-pip-version-check')
@@ -686,11 +729,6 @@ function Install-JustMakeit {
                 "from $venv. Re-run with `$env:JM_FORCE = '1' to rebuild it.")
         }
         Write-Information "  ok  just-makeit $installed in $venv"
-        if ($hash) {
-            Set-Content -LiteralPath $stamp -Value $hash -Encoding ASCII
-        } elseif (Test-Path -LiteralPath $stamp) {
-            Remove-Item -LiteralPath $stamp
-        }
     }
 
     # -- 4. The launchers, PATH, and the proof -----------------------------
@@ -778,7 +816,7 @@ try {
     'Test-JmSamePath', 'Test-JmProjectRoot', 'Get-JmVenvDir',
     'Get-JmVenvBin', 'Get-JmVenvPython', 'Get-JmPythonCandidate',
     'Get-JmPythonVersion', 'Test-JmPythonFloor', 'Find-JmPython',
-    'Get-JmInstalledVersion', 'Get-JmTargetVersion', 'Add-JmPath',
+    'Get-JmInstalledVersion', 'Get-JmInstalledHash', 'Get-JmTargetVersion', 'Add-JmPath',
     'Get-JmBinDir',
     'Get-JmScriptName', 'Test-JmLauncher', 'Copy-JmLauncher',
     'Test-JmOnUserPath', 'Write-JmToolchain',
