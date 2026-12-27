@@ -92,6 +92,36 @@ It installs jm into its own venv and puts it on this window's `PATH`; the
 compiler is Visual Studio's clang-cl. See
 [Building on Windows](https://just-buildit.github.io/just-makeit/windows/).
 
+**Read the installer and check its SHA-256 first:**
+
+<!-- --8<-- [start:check-installer] -->
+
+Each [release on GitHub](https://github.com/just-buildit/just-makeit/releases/latest)
+has the installers under Assets, with the SHA-256 of each beside it. On Linux
+and macOS:
+
+```sh
+curl -fsSLO https://github.com/just-buildit/just-makeit/releases/latest/download/install.sh
+less install.sh
+sha256sum install.sh   # compare with the release page; macOS: shasum -a 256
+. ./install.sh
+```
+
+On Windows:
+
+```powershell
+irm https://github.com/just-buildit/just-makeit/releases/latest/download/install.ps1 -OutFile install.ps1
+notepad install.ps1
+(Get-FileHash install.ps1).Hash   # compare with the release page
+Get-Content -Raw install.ps1 | iex
+```
+
+To choose the just-makeit it installs, set `JM_VERSION` to a release and
+`JM_SHA256` to the hash [PyPI](https://pypi.org/project/just-makeit/#files)
+lists for its wheel. Anything else is refused.
+
+<!-- --8<-- [end:check-installer] -->
+
 **Docker (no install needed):**
 
 ```sh

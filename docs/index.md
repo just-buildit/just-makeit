@@ -138,6 +138,10 @@ $ . <(curl -fsSL https://just-buildit.github.io/just-makeit/install.sh)
     just-makeit new my_project --object my_object
 ```
 
+??? note "Read the installer and check its SHA-256 first"
+
+    --8<-- "README.md:check-installer"
+
 !!! note
 
     `install-deps` installs cmake, a C compiler, pkg-config and, on Linux,
