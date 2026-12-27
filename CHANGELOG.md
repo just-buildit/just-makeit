@@ -1,5 +1,24 @@
 ## [Unreleased]
 
+## [0.146.0] — 2026-12-27
+
+### Added
+
+- **The installers can be checked, and told what to install** (gh-3148). Each
+    GitHub release has `install.sh` and `install.ps1`, with their SHA-256.
+    `JM_VERSION` names the just-makeit to install and `JM_SHA256` the wheel it
+    must be; anything else is refused and the venv is left as it was.
+
+### Fixed
+
+- **`install.sh` and `install.ps1` import nothing from the folder they are run
+    in.** A cloned project with a `json.py` of its own could break an install, or
+    make the installer accept the wrong file.
+
+- **`install.sh` and `just-makeit install-deps` no longer run `get-pip.py`**
+    (gh-3148), where Python has no pip of its own. They install one version of
+    pip, checked against its SHA-256.
+
 ## [0.145.0] — 2026-12-25
 
 ### Added
