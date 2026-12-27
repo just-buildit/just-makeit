@@ -715,7 +715,12 @@ function Install-JustMakeit {
         }
         & $venvPy @pipArgs $spec
         $code = $LASTEXITCODE
-        if ($tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force }
+        # Its python.exe has just run: a scanner may still hold it, and that
+        # is no reason to end a good install.
+        if ($tmp) {
+            Remove-Item -LiteralPath $tmp -Recurse -Force `
+                -ErrorAction SilentlyContinue
+        }
         if ($code -ne 0) {
             throw ("install.ps1: pip could not install $spec into $venv " +
                 "(exit $code); its output above says why.")
