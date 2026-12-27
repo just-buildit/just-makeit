@@ -221,7 +221,7 @@ _bootstrap_pip() {
     fi
     _jm_sha256_is "$py" "$whl" "$_JM_PIP_SHA256" \
         || die "${_JM_PIP_URL} is not the file jm expects; it was not run"
-    "$py" "${whl}/pip" install --quiet --no-index "$whl" \
+    "$py" -I "${whl}/pip" install --quiet --no-index "$whl" \
         || die "pip did not install into the venv"
     rm -rf "$dir"
 }
@@ -229,7 +229,7 @@ _bootstrap_pip() {
 # Does FILE have this SHA-256? Asked of the venv's Python, which
 # is there: macOS has no sha256sum.
 _jm_sha256_is() {
-    "$1" -c 'import hashlib, sys
+    "$1" -I -c 'import hashlib, sys
 with open(sys.argv[1], "rb") as f:
     sys.exit(hashlib.sha256(f.read()).hexdigest() != sys.argv[2].lower())' "$2" "$3"
 }
@@ -240,8 +240,8 @@ with open(sys.argv[1], "rb") as f:
 # dir from a different Python is rebuilt clean, not layered into an
 # inconsistent venv (mismatched bin/python vs libs).
 _make_venv() {
-    if ! "$PYTHON" -m venv --clear "$1" >/dev/null 2>&1; then
-        "$PYTHON" -m venv --clear --without-pip "$1"
+    if ! "$PYTHON" -I -m venv --clear "$1" >/dev/null 2>&1; then
+        "$PYTHON" -I -m venv --clear --without-pip "$1"
         _bootstrap_pip "${1}/bin/python"
     fi
 }
@@ -304,9 +304,12 @@ _jm_install() (
         die "Python not found. Install Python ${PY_FLOOR}+ and re-run."
     fi
 
-    PY_VERSION=$("$PYTHON" -c 'import sys; print("%d.%d" % sys.version_info[:2])')
-    PY_MINOR=$("$PYTHON"   -c 'import sys; print(sys.version_info[1])')
-    PY_MAJOR=$("$PYTHON"   -c 'import sys; print(sys.version_info[0])')
+    # -I, here and at every other call: without it Python imports from the
+    # current folder first, and that may be a cloned project with a json.py
+    # or a hashlib.py of its own (gh-3148).
+    PY_VERSION=$("$PYTHON" -I -c 'import sys; print("%d.%d" % sys.version_info[:2])')
+    PY_MINOR=$("$PYTHON" -I -c 'import sys; print(sys.version_info[1])')
+    PY_MAJOR=$("$PYTHON" -I -c 'import sys; print(sys.version_info[0])')
 
     if [[ "$PY_MAJOR" -lt "$PY_FLOOR_MAJOR" \
             || ("$PY_MAJOR" -eq "$PY_FLOOR_MAJOR" \
@@ -363,7 +366,7 @@ _jm_install() (
 
     JM_CURRENT=0
     if [[ $FORCE -eq 0 && -x "${VENV_DIR}/bin/python" ]]; then
-        _installed=$("${VENV_DIR}/bin/python" -c \
+        _installed=$("${VENV_DIR}/bin/python" -I -c \
             'from importlib.metadata import version; print(version("just-makeit"))' 2>/dev/null || true)
         # `pip index versions` opens with `just-makeit (X.Y.Z)`. POSIX sed,
         # not `grep -oP`: BSD grep (macOS) and busybox grep (Alpine) have no
@@ -377,7 +380,7 @@ _jm_install() (
         # The wheel it was installed from, by pip's own record. An install
         # or upgrade from an index leaves none, and so is not current.
         _sum=""
-        [[ -z "$WANT_SUM" ]] || _sum=$("${VENV_DIR}/bin/python" -c '
+        [[ -z "$WANT_SUM" ]] || _sum=$("${VENV_DIR}/bin/python" -I -c '
 import json, sys
 from importlib.metadata import distribution
 url = distribution("just-makeit").read_text("direct_url.json")
@@ -439,7 +442,7 @@ if have == sys.argv[1].lower():
             TMP="$(mktemp -d)" || die "cannot create a temporary directory"
             trap 'rm -rf "$TMP"' EXIT
             _make_venv "${TMP}/venv"
-            "${TMP}/venv/bin/python" -m pip download --quiet --no-deps \
+            "${TMP}/venv/bin/python" -I -m pip download --quiet --no-deps \
                 --only-binary=:all: --disable-pip-version-check \
                 -d "${TMP}/wheel" "$SPEC" \
                 || die "could not download ${SPEC}; nothing was installed"
@@ -451,7 +454,7 @@ if have == sys.argv[1].lower():
             ok "SHA-256 of ${SPEC##*/} matches"
             # As a URL with its hash, so that every pip records the hash (one
             # from before 2023 does so for no other) and checks it itself.
-            SPEC="$("$PYTHON" -c 'import pathlib, sys
+            SPEC="$("$PYTHON" -I -c 'import pathlib, sys
 print(pathlib.Path(sys.argv[1]).as_uri() + "#sha256=" + sys.argv[2].lower())' \
                 "$SPEC" "$WANT_SUM")"
         fi
@@ -468,10 +471,10 @@ print(pathlib.Path(sys.argv[1]).as_uri() + "#sha256=" + sys.argv[2].lower())' \
         # Verify the installs actually import — a pip that "succeeds" into a
         # mismatched tree would otherwise be reported ok with an empty
         # version.
-        _np=$("$VENV_PYTHON" -c 'import numpy; print(numpy.__version__)' 2>/dev/null) \
+        _np=$("$VENV_PYTHON" -I -c 'import numpy; print(numpy.__version__)' 2>/dev/null) \
             || die "numpy did not install into ${VENV_DIR}"
         ok "numpy ${_np}"
-        _jm=$("$VENV_PYTHON" -c \
+        _jm=$("$VENV_PYTHON" -I -c \
             'from importlib.metadata import version; print(version("just-makeit"))' \
             2>/dev/null) || die "just-makeit did not install into ${VENV_DIR}"
         ok "just-makeit ${_jm}"
@@ -506,7 +509,7 @@ _jm_link() (
     venv="$(cd -P -- "$1" >/dev/null && pwd -P)"
     bin="${HOME}/.local/bin"
     py="${venv}/bin/python"
-    names=$("$py" -c 'from importlib.metadata import distribution as d
+    names=$("$py" -I -c 'from importlib.metadata import distribution as d
 for e in d("just-makeit").entry_points:
     if e.group == "console_scripts":
         print(e.name)' 2>/dev/null || true)
@@ -531,7 +534,7 @@ for e in d("just-makeit").entry_points:
             # venv (its directory's python has just-makeit), or a link of
             # jm's shape (<venv>/bin/<name>) whose venv is gone: the
             # recovery path after a reboot emptied a temporary venv.
-            if [[ "$old" != "$target" ]] && ! "${old%/*}/python" -c \
+            if [[ "$old" != "$target" ]] && ! "${old%/*}/python" -I -c \
                 'from importlib.metadata import version; version("just-makeit")' \
                 >/dev/null 2>&1 \
                 && ! [[ ! -e "$old" && "$old" == */bin/"$name" ]]; then

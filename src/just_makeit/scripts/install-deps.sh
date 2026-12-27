@@ -295,7 +295,7 @@ _bootstrap_pip() {
     fi
     _jm_sha256_is "$py" "$whl" "$_JM_PIP_SHA256" \
         || die "${_JM_PIP_URL} is not the file jm expects; it was not run"
-    "$py" "${whl}/pip" install --quiet --no-index "$whl" \
+    "$py" -I "${whl}/pip" install --quiet --no-index "$whl" \
         || die "pip did not install into the venv"
     rm -rf "$dir"
 }
@@ -303,7 +303,7 @@ _bootstrap_pip() {
 # Does FILE have this SHA-256? Asked of the venv's Python, which
 # is there: macOS has no sha256sum.
 _jm_sha256_is() {
-    "$1" -c 'import hashlib, sys
+    "$1" -I -c 'import hashlib, sys
 with open(sys.argv[1], "rb") as f:
     sys.exit(hashlib.sha256(f.read()).hexdigest() != sys.argv[2].lower())' "$2" "$3"
 }
@@ -311,11 +311,11 @@ with open(sys.argv[1], "rb") as f:
 info "Creating venv at ${VENV_DIR}"
 # --clear so a reused dir from a different Python is rebuilt clean, not layered
 # into an inconsistent venv (mismatched bin/python vs lib site-packages).
-if "$SYSTEM_PYTHON" -m venv --clear "$VENV_DIR" >/dev/null 2>&1; then
+if "$SYSTEM_PYTHON" -I -m venv --clear "$VENV_DIR" >/dev/null 2>&1; then
     ok "venv created"
 else
     warn "ensurepip unavailable — downloading pip"
-    "$SYSTEM_PYTHON" -m venv --clear --without-pip "$VENV_DIR"
+    "$SYSTEM_PYTHON" -I -m venv --clear --without-pip "$VENV_DIR"
     _bootstrap_pip "${VENV_DIR}/bin/python"
     ok "venv created (pip bootstrapped)"
 fi
@@ -330,10 +330,10 @@ info "Installing numpy and just-makeit"
 "$VENV_PIP" install --quiet numpy just-makeit
 # Verify the installs actually import — a pip that "succeeds" into a mismatched
 # tree would otherwise be reported ok with an empty version.
-_np=$("$VENV_PYTHON" -c 'import numpy; print(numpy.__version__)' 2>/dev/null) \
+_np=$("$VENV_PYTHON" -I -c 'import numpy; print(numpy.__version__)' 2>/dev/null) \
     || die "numpy did not install into ${VENV_DIR}"
 ok "numpy ${_np}"
-"$VENV_PYTHON" -c 'import just_makeit' 2>/dev/null \
+"$VENV_PYTHON" -I -c 'import just_makeit' 2>/dev/null \
     || die "just-makeit did not install into ${VENV_DIR}"
 ok "just-makeit installed"
 

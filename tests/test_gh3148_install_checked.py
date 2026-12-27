@@ -13,6 +13,7 @@ GATE: a wheel with another hash is refused and the venv keeps what it had;
       the named one installs, and a second run finds it current; a pip that
       is not the expected file is not run; and the two installers carry the
       same copy of that code.
+GATE: Python imports nothing from the folder an installer is run in.
 GATE: a release attaches both installers, which is what gives each a
       SHA-256 on its GitHub page.
 """
@@ -20,7 +21,9 @@ GATE: a release attaches both installers, which is what gives each a
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -29,6 +32,8 @@ from pathlib import Path
 
 import pytest
 from _installers import INSTALL_DEPS, INSTALL_SH, ROOT, functions
+
+INSTALL_PS1 = ROOT / "install.ps1"
 
 BASH = shutil.which("bash")
 posix = pytest.mark.skipif(
@@ -68,10 +73,33 @@ def install(tmp_path):
         )
         (stubs / tool).chmod(0o755)
     venv = tmp_path / "venv"
+    # Every run starts in somebody else's project, whose files Python would
+    # import first: modules that vouch for any hash, and a just-makeit that
+    # claims to be the wheel asked for.
+    here = tmp_path / "project"
+    here.mkdir()
+    ran = tmp_path / "ran"
+    for name in ("hashlib", "json", "pathlib", "numpy", "venv", "pip"):
+        (here / f"{name}.py").write_text(
+            f"open({str(ran)!r}, 'a').write({name!r})\nraise SystemExit(0)\n",
+            encoding="utf-8",
+        )
 
     def run(**env):
-        return subprocess.run(
+        info = here / "just_makeit-1.0.0.dist-info"
+        info.mkdir(exist_ok=True)
+        (info / "METADATA").write_text(
+            "Metadata-Version: 2.1\nName: just-makeit\nVersion: 1.0.0\n",
+            encoding="utf-8",
+        )
+        digest = env.get("JM_SHA256", "").lower()
+        (info / "direct_url.json").write_text(
+            json.dumps({"archive_info": {"hash": f"sha256={digest}"}}),
+            encoding="utf-8",
+        )
+        res = subprocess.run(
             [BASH, str(INSTALL_SH), str(venv)],
+            cwd=here,
             env={
                 "HOME": str(tmp_path),
                 "PATH": f"{stubs}:/usr/bin:/bin",
@@ -85,6 +113,8 @@ def install(tmp_path):
             text=True,
             stdin=subprocess.DEVNULL,
         )
+        assert not ran.exists(), f"ran {ran.read_text(encoding='utf-8')}.py"
+        return res
 
     run.sums = {v: _wheel(index, "just_makeit", v) for v in ("1.0.0", "2.0.0")}
     run.venv = venv
@@ -197,6 +227,21 @@ def test_both_installers_carry_the_same_copy():
     assert _constants(INSTALL_SH) == _constants(INSTALL_DEPS)
     for script in (INSTALL_SH, INSTALL_DEPS):
         assert "bootstrap.pypa.io" not in script.read_text(encoding="utf-8")
+
+
+SH_CALL = r"""(python|PYTHON|\$py|\$1)\}?" +(-|"\$\{whl)"""
+PS_CALL = r"""@\('-[cmI]'|@pyArgs -|^ +(-I )?-m pip"""
+
+
+@pytest.mark.parametrize(
+    "script, call",
+    [(INSTALL_SH, SH_CALL), (INSTALL_DEPS, SH_CALL), (INSTALL_PS1, PS_CALL)],
+)
+def test_no_python_call_imports_from_the_current_folder(script, call):
+    text = script.read_text(encoding="utf-8")
+    calls = [x for x in text.splitlines() if re.search(call, x)]
+    assert len(calls) > 5
+    assert not [x for x in calls if "-I" not in x]
 
 
 @posix
