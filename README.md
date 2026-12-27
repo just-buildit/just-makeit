@@ -118,7 +118,8 @@ Get-Content -Raw install.ps1 | iex
 
 To choose the just-makeit it installs, set `JM_VERSION` to a release and
 `JM_SHA256` to the hash [PyPI](https://pypi.org/project/just-makeit/#files)
-lists for its wheel. Anything else is refused.
+lists for its wheel. Anything else is refused. The hash is of just-makeit only;
+what it depends on, such as numpy, comes from PyPI as usual.
 
 <!-- --8<-- [end:check-installer] -->
 

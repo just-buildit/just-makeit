@@ -92,6 +92,12 @@ def install(tmp_path):
     return run
 
 
+def _current(res) -> bool:
+    """Did install.sh find just-makeit itself, not a tool, current?"""
+    line = [x for x in res.stdout.splitlines() if " just-makeit " in x][0]
+    return "already installed" in line
+
+
 def _installed(venv: Path) -> str:
     code = (
         "from importlib.metadata import version as v; print(v('just-makeit'))"
@@ -121,13 +127,41 @@ def test_only_the_named_wheel_is_installed(install):
     assert mark.exists()
 
     # The same request again finds it current; another version replaces it.
-    assert "already installed)" in install(**good).stdout
+    assert _current(install(**good))
     assert mark.exists()
     assert install(JM_VERSION="v2.0.0").returncode == 0
+    assert _installed(install.venv) == "2.0.0"
+    # A release that is not there changes nothing either.
+    res = install(JM_VERSION="9.9.9")
+    assert res.returncode != 0
     assert _installed(install.venv) == "2.0.0"
     # The same version, but no record that it was that wheel: not current.
     res = install(JM_VERSION="2.0.0", JM_SHA256=install.sums["2.0.0"])
     assert "SHA-256 of just_makeit-2.0.0" in res.stdout
+
+
+@posix
+def test_an_upgrade_in_place_is_not_the_wheel_the_hash_named(install):
+    only = {"JM_SHA256": install.sums["2.0.0"]}
+    assert install(**only).returncode == 0
+    assert _current(install(**only))
+    index = install.venv.parent / "index"
+    _wheel(index, "just_makeit", "3.0.0")
+    subprocess.run(
+        [str(install.venv / "bin" / "pip"), "install", "-qU", "--no-index"]
+        + ["--find-links", str(index), "just-makeit"],
+        check=True,
+    )
+    res = install(JM_VERSION="2.0.0", **only)
+    assert res.returncode == 0, res.stderr
+    assert _installed(install.venv) == "2.0.0"
+    # With the hash alone, 3.0.0 is not taken for the wheel it names.
+    subprocess.run(
+        [str(install.venv / "bin" / "pip"), "install", "-qU", "--no-index"]
+        + ["--find-links", str(index), "just-makeit"],
+        check=True,
+    )
+    assert not _current(install(**only))
 
 
 @posix
@@ -137,6 +171,7 @@ def test_only_the_named_wheel_is_installed(install):
         ({"JM_VERSION": "../x"}, "is not a version"),
         ({"JM_VERSION": "1.0.0 numpy"}, "is not a version"),
         ({"JM_SHA256": "abc"}, "is not a SHA-256"),
+        ({"JM_SHA256": ""}, "JM_SHA256 is empty"),
     ],
 )
 def test_what_is_not_a_version_or_a_hash_is_refused(install, env, says):

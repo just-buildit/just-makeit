@@ -237,8 +237,8 @@ Assert-That (@(Compare-Object $stamp $stamp2).Count -eq 0) 'and writes nothing i
 $sum = (Get-FileHash -Algorithm SHA256 -LiteralPath $fromWheel).Hash
 function Install-Pinned {
     param([string]$Version, [string]$Sha256)
-    $env:JM_VERSION = $Version
-    $env:JM_SHA256 = $Sha256
+    if ($Version) { $env:JM_VERSION = $Version }
+    if ($Sha256) { $env:JM_SHA256 = $Sha256 }
     try {
         Get-Content -Raw -LiteralPath $script |
             Invoke-Expression 6>&1 3>&1 | Out-String -Width 4096
@@ -259,11 +259,25 @@ $stamp2 = @(Get-ChildItem -LiteralPath $venv -Recurse -File |
 Assert-That (@(Compare-Object @($stamp | Where-Object { $_ -notmatch '__pycache__' }) $stamp2).Count -eq 0) 'and writes nothing in the venv'
 $log = Install-Pinned $want $sum
 Assert-That ($log -match 'already current') "the wheel already installed is current (got '$log')"
-Remove-Item -LiteralPath (Join-Path $venv 'just-makeit-wheel.sha256')
+# Installed again from the index: the same version, and no record of a file.
+& $py -m pip install --quiet --force-reinstall --no-deps --disable-pip-version-check "just-makeit==$want"
 $log = Install-Pinned $want $sum
 Assert-That ($log -match "ok  just-makeit $([regex]::Escape($want)) in") "the named wheel is installed (got '$log')"
-$recorded = (Get-Content -Raw -LiteralPath (Join-Path $venv 'just-makeit-wheel.sha256')).Trim()
+$recorded = & $py -c "import json; from importlib.metadata import distribution as d; print(json.loads(d('just-makeit').read_text('direct_url.json'))['archive_info']['hashes']['sha256'])"
 Assert-That ($recorded -eq $sum) 'and the venv records it'
+# Refused under JM_FORCE too, which rebuilds the venv: not before the check.
+$env:JM_FORCE = '1'
+foreach ($case in @(@($want, ('0' * 64), 'not the file JM_SHA256 names'), @('9.9.9', '', 'could not download'))) {
+    $log = Install-Pinned $case[0] $case[1]
+    Assert-That ($log -match $case[2]) "JM_FORCE: $($case[2]) (got '$log')"
+    & $py -c 'import just_makeit'
+    Assert-That ($LASTEXITCODE -eq 0) 'and the installed just-makeit is still there'
+}
+Remove-Item Env:JM_FORCE
+$env:JM_INSTALL_FROM = $fromWheel
+$log = Install-Pinned '9.9.9' ''
+Assert-That ($log -match 'JM_INSTALL_FROM is not just-makeit 9.9.9') "a file of another version is refused (got '$log')"
+Remove-Item Env:JM_INSTALL_FROM
 $log = Install-Pinned '../x' ''
 Assert-That ($log -match 'is not a version') "what is not a version is refused (got '$log')"
 Remove-Item Env:PIP_NO_INDEX, Env:PIP_FIND_LINKS
@@ -283,7 +297,7 @@ $log = Get-Content -Raw -LiteralPath $script | Invoke-Expression 6>&1 | Out-Stri
 $env:JM_INSTALL_FROM = $fromWheel
 Write-Information $log
 Assert-That ($log -notmatch 'already current') "a rebuilt wheel at the same version is installed (got '$log')"
-$recorded = (Get-Content -Raw -LiteralPath (Join-Path $venv 'just-makeit-wheel.sha256')).Trim()
+$recorded = & $py -c "import json; from importlib.metadata import distribution as d; print(json.loads(d('just-makeit').read_text('direct_url.json'))['archive_info']['hashes']['sha256'])"
 Assert-That ($recorded -eq (Get-FileHash -Algorithm SHA256 -LiteralPath $rebuilt).Hash) 'the venv records the rebuilt wheel'
 
 # -- in a project root: the project's .venv, nothing copied ------------------
