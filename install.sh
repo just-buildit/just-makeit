@@ -381,7 +381,8 @@ _jm_install() (
 import json, sys
 from importlib.metadata import distribution
 url = distribution("just-makeit").read_text("direct_url.json")
-if json.loads(url)["archive_info"]["hashes"]["sha256"] == sys.argv[1].lower():
+info = json.loads(url)["archive_info"]
+if info.get("hash") == "sha256=" + sys.argv[1].lower():
     print(sys.argv[1])
 ' "$WANT_SUM" 2>/dev/null || true)
         if [[ -n "$_installed" && "$_installed" == "$_latest" \
@@ -446,6 +447,11 @@ if json.loads(url)["archive_info"]["hashes"]["sha256"] == sys.argv[1].lower():
             _jm_sha256_is "$PYTHON" "$SPEC" "$WANT_SUM" \
                 || die "${SPEC##*/} is not the file JM_SHA256 names; nothing was installed"
             ok "SHA-256 of ${SPEC##*/} matches"
+            # As a URL with its hash, so that every pip records the hash (one
+            # from before 2023 does so for no other) and checks it itself.
+            SPEC="$("$PYTHON" -c 'import pathlib, sys
+print(pathlib.Path(sys.argv[1]).as_uri() + "#sha256=" + sys.argv[2].lower())' \
+                "$SPEC" "$WANT_SUM")"
         fi
 
         _setup_venv() {

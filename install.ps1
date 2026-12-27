@@ -368,13 +368,13 @@ function Get-JmInstalledHash {
         The SHA-256 of the wheel file just-makeit was installed from, by
         pip's own record, or nothing.
     .DESCRIPTION
-        An install or upgrade from an index leaves no such record, and nor
-        does a pip from before 2023: nothing then means "install".
+        An install or upgrade from an index leaves no such record: nothing
+        then means "install".
     #>
     param([Parameter(Mandatory)][string]$Python)
     $probe = 'import json; from importlib.metadata import distribution; ' +
         "print(json.loads(distribution('$JmPackage').read_text(" +
-        "'direct_url.json'))['archive_info']['hashes']['sha256'])"
+        "'direct_url.json'))['archive_info']['hash'].split('=')[1])"
     $out = @(Invoke-JmQuiet -Command @($Python) -Arguments @('-c', $probe))
     if ($LASTEXITCODE -eq 0 -and $out.Count -gt 0) {
         ([string]$out[-1]).Trim()
@@ -713,7 +713,14 @@ function Install-JustMakeit {
             # at that version. Its dependencies are the same version's.
             $pipArgs += '--force-reinstall', '--no-deps'
         }
-        & $venvPy @pipArgs $spec
+        # A file as a URL with its hash, so that every pip records the hash
+        # (one from before 2023 does so for no other) and checks it itself.
+        $what = if ($wheel) {
+            [uri]::new((Convert-Path -LiteralPath $wheel),
+                [UriKind]::Absolute).AbsoluteUri +
+                "#sha256=$($hash.ToLowerInvariant())"
+        } else { $spec }
+        & $venvPy @pipArgs $what
         $code = $LASTEXITCODE
         # Its python.exe has just run: a scanner may still hold it, and that
         # is no reason to end a good install.
