@@ -6,8 +6,8 @@ no ensurepip, both installers piped ``get-pip.py`` into python, whatever that
 site served: they now run one pip wheel, checked against a SHA-256.
 
 Every case RUNS install.sh offline. The index is a directory of wheels made
-here (``PIP_FIND_LINKS``), and pip for the bootstrap is the wheel this Python
-bundles. install.ps1's half is in ``tests/install-ps1.windows.ps1``.
+here (``PIP_FIND_LINKS``), and pip for the bootstrap is a stand-in made here,
+since a Python may bundle none. install.ps1's half is in ``tests/install-ps1.windows.ps1``.
 
 GATE: a wheel with another hash is refused and the venv keeps what it had;
       the named one installs, and a second run finds it current; a pip that
@@ -202,26 +202,28 @@ def test_both_installers_carry_the_same_copy():
 @posix
 @pytest.mark.parametrize("good", [True, False])
 def test_pip_is_run_only_when_it_is_the_expected_file(tmp_path, good):
-    # Debian's Python has none, which is the case this code is for.
-    ensurepip = pytest.importorskip("ensurepip")
-    bundled = Path(ensurepip.__file__).parent / "_bundled"
-    wheels = sorted(bundled.glob("pip-*.whl"))
-    if not wheels:
-        pytest.skip("this Python bundles no pip wheel")
+    wheel = tmp_path / "pip-0-py3-none-any.whl"
+    with zipfile.ZipFile(wheel, "w") as z:
+        z.writestr(
+            "pip/__main__.py",
+            "import pathlib, sys\n"
+            "to = pathlib.Path(sys.executable).parent / 'pip'\n"
+            "to.write_text(' '.join(sys.argv[1:]), encoding='utf-8')\n",
+        )
     venv = tmp_path / "venv"
     subprocess.run(
         [sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True
     )
     curl = tmp_path / "curl"
-    curl.write_text(f'#!/bin/sh\ncp "{wheels[0]}" "$3"\n', encoding="utf-8")
+    curl.write_text(f'#!/bin/sh\ncp "{wheel}" "$3"\n', encoding="utf-8")
     curl.chmod(0o755)
-    digest = hashlib.sha256(wheels[0].read_bytes()).hexdigest()
+    digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
     fns = functions(INSTALL_SH)
     code = "\n".join(
         [
             "set -euo pipefail",
             'die() { echo "$*" >&2; exit 1; }',
-            f"_JM_PIP_URL=https://example.com/{wheels[0].name}",
+            f"_JM_PIP_URL=https://example.com/{wheel.name}",
             f"_JM_PIP_SHA256={digest if good else '0' * 64}",
             *(fns[n] for n in NAMES),
             f'_bootstrap_pip "{venv}/bin/python"',
@@ -234,7 +236,10 @@ def test_pip_is_run_only_when_it_is_the_expected_file(tmp_path, good):
         text=True,
     )
     assert (res.returncode == 0) is good, res.stderr
-    assert (venv / "bin" / "pip").exists() is good
+    ran = venv / "bin" / "pip"
+    assert ran.exists() is good
+    if good:
+        assert ran.read_text(encoding="utf-8").startswith("install ")
     if not good:
         assert "it was not run" in res.stderr
 
