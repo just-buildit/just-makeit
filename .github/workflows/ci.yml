@@ -655,7 +655,11 @@ jobs:
       needs.changes.outputs.tested == 'true') &&
       needs.toolchain.outputs.examples_windows != ''
     runs-on: windows-latest
-    timeout-minutes: 30
+    # Every leg measured on 2026-12-27 took 15 to 30 minutes with no test
+    # failing, and at a limit of 30 one was cancelled in its last step, which
+    # stopped a release. 50 holds the slowest at about 60%, as MATRIX does
+    # for the suite's legs.
+    timeout-minutes: 50
     # Its Pythons, from the classifiers (the toolchain job's `legs` step,
     # gh-2626): the middle one and the newest.
     strategy:
