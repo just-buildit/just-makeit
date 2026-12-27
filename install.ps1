@@ -140,8 +140,12 @@ function Invoke-JmQuiet {
         Windows PowerShell 5.1 turns a redirected native stderr line into
         an error record, which the caller's 'Stop' would make terminating.
         So the preference is relaxed here, in this function's scope only.
+
+        Every Python call in this file has -I. Without it Python imports
+        from the current folder first, and that may be a cloned project with
+        a json.py of its own (gh-3148).
     .EXAMPLE
-        Invoke-JmQuiet -Command @('py', '-3') -Arguments @('-c', 'print(1)')
+        Invoke-JmQuiet -Command @('py', '-3') -Arguments @('-I', '-c', 'print(1)')
     #>
     param(
         [Parameter(Mandatory)][string[]]$Command,
@@ -303,7 +307,7 @@ function Get-JmPythonVersion {
     # A path that does not exist is not a command at all: PowerShell
     # throws rather than setting an exit code.
     try {
-        $out = @(Invoke-JmQuiet -Command $Command -Arguments @('-c', $probe))
+        $out = @(Invoke-JmQuiet -Command $Command -Arguments @('-I', '-c', $probe))
     } catch [Management.Automation.CommandNotFoundException] { return }
     if ($LASTEXITCODE -ne 0 -or $out.Count -eq 0) { return }
     $v = $null
@@ -356,7 +360,7 @@ function Get-JmInstalledVersion {
     if (-not (Test-Path -LiteralPath $Python -PathType Leaf)) { return }
     $probe = 'from importlib.metadata import version; ' +
         "print(version('$JmPackage'))"
-    $out = @(Invoke-JmQuiet -Command @($Python) -Arguments @('-c', $probe))
+    $out = @(Invoke-JmQuiet -Command @($Python) -Arguments @('-I', '-c', $probe))
     if ($LASTEXITCODE -eq 0 -and $out.Count -gt 0) {
         ([string]$out[-1]).Trim()
     }
@@ -377,7 +381,7 @@ function Get-JmInstalledHash {
         "i = json.loads(distribution('$JmPackage').read_text(" +
         "'direct_url.json'))['archive_info']; " +
         "print(i.get('hashes', {}).get('sha256') or i['hash'].split('=')[1])"
-    $out = @(Invoke-JmQuiet -Command @($Python) -Arguments @('-c', $probe))
+    $out = @(Invoke-JmQuiet -Command @($Python) -Arguments @('-I', '-c', $probe))
     if ($LASTEXITCODE -eq 0 -and $out.Count -gt 0) {
         ([string]$out[-1]).Trim()
     }
@@ -407,7 +411,7 @@ function Get-JmTargetVersion {
     }
     if (-not $Python) { return }
     if (-not (Test-Path -LiteralPath $Python -PathType Leaf)) { return }
-    $out = @(Invoke-JmQuiet -Command @($Python) -Arguments @('-m', 'pip',
+    $out = @(Invoke-JmQuiet -Command @($Python) -Arguments @('-I', '-m', 'pip',
             'index', 'versions', $JmPackage, '--disable-pip-version-check'))
     foreach ($line in $out) {
         if ([string]$line -match "^$JmPackage \(([0-9.]+)\)") {
@@ -457,7 +461,7 @@ function Get-JmScriptName {
     $probe = 'from importlib.metadata import distribution as d; ' +
         "print(chr(10).join(e.name for e in d('$JmPackage').entry_points " +
         "if e.group == 'console_scripts'))"
-    @(Invoke-JmQuiet -Command @($Python) -Arguments @('-c', $probe) |
+    @(Invoke-JmQuiet -Command @($Python) -Arguments @('-I', '-c', $probe) |
             ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
 }
 
@@ -663,10 +667,10 @@ function Install-JustMakeit {
             try {
                 $py0 = $py.Command[0]
                 $pyArgs = @($py.Command | Select-Object -Skip 1)
-                & $py0 @pyArgs -m venv (Join-Path $tmp 'venv')
+                & $py0 @pyArgs -I -m venv (Join-Path $tmp 'venv')
                 if ($LASTEXITCODE -eq 0) {
                     & (Get-JmVenvPython -Venv (Join-Path $tmp 'venv')) `
-                        -m pip download --quiet --no-deps `
+                        -I -m pip download --quiet --no-deps `
                         --only-binary=:all: --disable-pip-version-check `
                         -d (Join-Path $tmp 'wheel') $spec
                 }
@@ -698,7 +702,7 @@ function Install-JustMakeit {
         if ($force -or -not (Get-JmPythonVersion -Command @($venvPy))) {
             $py0 = $py.Command[0]
             $pyArgs = @($py.Command | Select-Object -Skip 1)
-            & $py0 @pyArgs -m venv --clear $venv
+            & $py0 @pyArgs -I -m venv --clear $venv
             if ($LASTEXITCODE -ne 0) {
                 $cmd = $py.Command -join ' '
                 throw ("install.ps1: '$cmd -m venv' could not create " +
@@ -706,7 +710,7 @@ function Install-JustMakeit {
                     'says why. Set JM_VENV to another folder to use one.')
             }
         }
-        $pipArgs = @('-m', 'pip', 'install', '--quiet', '--upgrade',
+        $pipArgs = @('-I', '-m', 'pip', 'install', '--quiet', '--upgrade',
             '--disable-pip-version-check')
         if ($force) { $pipArgs += '--force-reinstall' }
         elseif ($wheel -and $installed -and

@@ -42,11 +42,11 @@ pytestmark = pytest.mark.skipif(
 )
 
 # Replaces what `import sys` hands the installer's `-c` probes, then runs
-# the probe. The script is run as `python -c CODE`, so CODE is argv[2].
+# the probe. The script is run as `python -I -c CODE`: CODE is last.
 _SHIM = """\
 import sys
 sys.version_info = ({major}, {minor}, 0, "final", 0)
-exec(sys.argv[2])
+exec(sys.argv[-1])
 """
 
 
