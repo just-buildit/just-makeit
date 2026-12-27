@@ -93,7 +93,7 @@ MANAGER_COMMANDS = (
     "zypper",
 )
 
-#: The interpreter that builds the venv, given ``-m venv DIR``: it builds a
+#: The interpreter that builds the venv, given ``-I -m venv DIR``: it builds a
 #: stub one whose pip installs nothing and whose python answers every
 #: probe. Anything else runs on the suite's own Python, so install.sh's
 #: version check sees a real one.
@@ -102,7 +102,7 @@ import os
 import sys
 
 args = sys.argv[1:]
-if args[:2] == ["-m", "venv"]:
+if args[:3] == ["-I", "-m", "venv"]:
     bindir = os.path.join(args[-1], "bin")
     os.makedirs(bindir, exist_ok=True)
     for name, body in (("python", "echo 0"), ("pip", ":")):
