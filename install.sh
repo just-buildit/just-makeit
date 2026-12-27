@@ -382,7 +382,9 @@ import json, sys
 from importlib.metadata import distribution
 url = distribution("just-makeit").read_text("direct_url.json")
 info = json.loads(url)["archive_info"]
-if info.get("hash") == "sha256=" + sys.argv[1].lower():
+# The key is `hashes` now; an older pip writes only `hash`.
+have = info.get("hashes", {}).get("sha256") or info["hash"].split("=")[1]
+if have == sys.argv[1].lower():
     print(sys.argv[1])
 ' "$WANT_SUM" 2>/dev/null || true)
         if [[ -n "$_installed" && "$_installed" == "$_latest" \

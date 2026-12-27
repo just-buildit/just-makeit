@@ -372,9 +372,11 @@ function Get-JmInstalledHash {
         then means "install".
     #>
     param([Parameter(Mandatory)][string]$Python)
+    # `hashes` is today's key; an older pip writes only `hash`.
     $probe = 'import json; from importlib.metadata import distribution; ' +
-        "print(json.loads(distribution('$JmPackage').read_text(" +
-        "'direct_url.json'))['archive_info']['hash'].split('=')[1])"
+        "i = json.loads(distribution('$JmPackage').read_text(" +
+        "'direct_url.json'))['archive_info']; " +
+        "print(i.get('hashes', {}).get('sha256') or i['hash'].split('=')[1])"
     $out = @(Invoke-JmQuiet -Command @($Python) -Arguments @('-c', $probe))
     if ($LASTEXITCODE -eq 0 -and $out.Count -gt 0) {
         ([string]$out[-1]).Trim()
@@ -670,7 +672,7 @@ function Install-JustMakeit {
                 }
                 if ($LASTEXITCODE -eq 0) {
                     $file = Get-ChildItem -Filter 'just_makeit-*.whl' `
-                        -Path (Join-Path $tmp 'wheel') |
+                        -LiteralPath (Join-Path $tmp 'wheel') |
                         Select-Object -First 1 -ExpandProperty FullName
                 }
                 if (-not $file) {
