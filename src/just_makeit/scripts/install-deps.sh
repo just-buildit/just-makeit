@@ -271,13 +271,41 @@ fi
 #
 # `python -m venv` normally bundles pip via ensurepip. Debian/Ubuntu ship
 # ensurepip in a separate package, so if the default path fails, create the
-# venv without pip and bootstrap it from get-pip.py — no sudo or distro
-# package required (the script already needs the network to fetch numpy).
+# venv without pip and give it one — no sudo or distro package required (the
+# script already needs the network to fetch numpy).
 
-_fetch() {
-    if   command -v curl >/dev/null 2>&1; then curl -fsSL "$1"
-    elif command -v wget >/dev/null 2>&1; then wget -qO- "$1"
-    else die "curl or wget is required to bootstrap pip into the venv."; fi
+# pip for a venv whose Python has no ensurepip: one pip wheel, by an address
+# that never changes, run only when it has the SHA-256 PyPI lists for it
+# (gh-3148). The newest pip that runs on the oldest Python jm supports; the
+# install then upgrades it. install.sh and install-deps.sh carry the same
+# copy, since install.sh is fetched alone; tests/test_gh3148_install_checked.py
+# holds them to each other.
+_JM_PIP_URL="https://files.pythonhosted.org/packages/de/f0/c81e05b613866b76d2d1066490adf1a3dbc4ee9d9c839961c3fc8a6997af/pip-26.0.1-py3-none-any.whl"
+_JM_PIP_SHA256="bdb1b08f4274833d62c1aa29e20907365a2ceb950410df15fc9521bad440122b"
+_bootstrap_pip() {
+    local py="$1" dir whl
+    dir="$(mktemp -d)" || die "cannot create a temporary directory"
+    whl="${dir}/${_JM_PIP_URL##*/}"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL -o "$whl" "$_JM_PIP_URL" || die "could not download pip"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -qO "$whl" "$_JM_PIP_URL" || die "could not download pip"
+    else
+        die "curl or wget is required to bootstrap pip into the venv."
+    fi
+    _jm_sha256_is "$py" "$whl" "$_JM_PIP_SHA256" \
+        || die "${_JM_PIP_URL} is not the file jm expects; it was not run"
+    "$py" "${whl}/pip" install --quiet --no-index "$whl" \
+        || die "pip did not install into the venv"
+    rm -rf "$dir"
+}
+
+# Does FILE have this SHA-256? Asked of the venv's Python, which
+# is there: macOS has no sha256sum.
+_jm_sha256_is() {
+    "$1" -c 'import hashlib, sys
+with open(sys.argv[1], "rb") as f:
+    sys.exit(hashlib.sha256(f.read()).hexdigest() != sys.argv[2].lower())' "$2" "$3"
 }
 
 info "Creating venv at ${VENV_DIR}"
@@ -286,9 +314,9 @@ info "Creating venv at ${VENV_DIR}"
 if "$SYSTEM_PYTHON" -m venv --clear "$VENV_DIR" >/dev/null 2>&1; then
     ok "venv created"
 else
-    warn "ensurepip unavailable — bootstrapping pip via get-pip.py"
+    warn "ensurepip unavailable — downloading pip"
     "$SYSTEM_PYTHON" -m venv --clear --without-pip "$VENV_DIR"
-    _fetch https://bootstrap.pypa.io/get-pip.py | "${VENV_DIR}/bin/python"
+    _bootstrap_pip "${VENV_DIR}/bin/python"
     ok "venv created (pip bootstrapped)"
 fi
 

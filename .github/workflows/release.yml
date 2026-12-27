@@ -439,7 +439,9 @@ jobs:
           fi
           latest=false
           if [ "${NEWEST}" = "true" ]; then latest=true; fi
-          if ! gh release create "${RELEASE_TAG}" \
+          # The installers, so that each has an address that does not change
+          # and GitHub shows its SHA-256 (gh-3148).
+          if ! gh release create "${RELEASE_TAG}" install.sh install.ps1 \
             --title "${RELEASE_TAG}" \
             "--latest=${latest}" \
             --notes-file release-notes.md; then

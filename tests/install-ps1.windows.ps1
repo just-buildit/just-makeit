@@ -233,6 +233,42 @@ $stamp2 = @(Get-ChildItem -LiteralPath $venv -Recurse -File |
         ForEach-Object { "$($_.FullName)|$($_.LastWriteTimeUtc.Ticks)" })
 Assert-That (@(Compare-Object $stamp $stamp2).Count -eq 0) 'and writes nothing in the venv'
 
+# -- JM_VERSION and JM_SHA256: that wheel, or no change (gh-3148) ------------
+$sum = (Get-FileHash -Algorithm SHA256 -LiteralPath $fromWheel).Hash
+function Install-Pinned {
+    param([string]$Version, [string]$Sha256)
+    $env:JM_VERSION = $Version
+    $env:JM_SHA256 = $Sha256
+    try {
+        Get-Content -Raw -LiteralPath $script |
+            Invoke-Expression 6>&1 3>&1 | Out-String -Width 4096
+    } catch { "threw: $_" }
+    Remove-Item Env:JM_VERSION, Env:JM_SHA256 -ErrorAction SilentlyContinue
+}
+$log = Install-Pinned '' ('0' * 64)
+Assert-That ($log -match 'not the file JM_SHA256 names') "a wheel file with another hash is refused (got '$log')"
+# From an index: the folder that holds the wheel.
+Remove-Item Env:JM_INSTALL_FROM
+$env:PIP_NO_INDEX = '1'
+$env:PIP_FIND_LINKS = Split-Path -Parent $fromWheel
+$log = Install-Pinned $want ('0' * 64)
+Assert-That ($log -match 'not the file JM_SHA256 names') "a download with another hash is refused (got '$log')"
+$stamp2 = @(Get-ChildItem -LiteralPath $venv -Recurse -File |
+        Where-Object { $_.FullName -notmatch '__pycache__' } |
+        ForEach-Object { "$($_.FullName)|$($_.LastWriteTimeUtc.Ticks)" })
+Assert-That (@(Compare-Object @($stamp | Where-Object { $_ -notmatch '__pycache__' }) $stamp2).Count -eq 0) 'and writes nothing in the venv'
+$log = Install-Pinned $want $sum
+Assert-That ($log -match 'already current') "the wheel already installed is current (got '$log')"
+Remove-Item -LiteralPath (Join-Path $venv 'just-makeit-wheel.sha256')
+$log = Install-Pinned $want $sum
+Assert-That ($log -match "ok  just-makeit $([regex]::Escape($want)) in") "the named wheel is installed (got '$log')"
+$recorded = (Get-Content -Raw -LiteralPath (Join-Path $venv 'just-makeit-wheel.sha256')).Trim()
+Assert-That ($recorded -eq $sum) 'and the venv records it'
+$log = Install-Pinned '../x' ''
+Assert-That ($log -match 'is not a version') "what is not a version is refused (got '$log')"
+Remove-Item Env:PIP_NO_INDEX, Env:PIP_FIND_LINKS
+$env:JM_INSTALL_FROM = $fromWheel
+
 # -- a wheel rebuilt at the same version is installed ------------------------
 # Same file name and version, different bytes (a zip comment): new code as
 # far as the installer can tell, so it must not be "already current".

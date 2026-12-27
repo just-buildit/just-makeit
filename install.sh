@@ -31,6 +31,13 @@
 #   . <(curl -fsSL ...) --check       # report what would change, no writes
 #   . <(curl -fsSL ...) --force       # reinstall even if up to date
 #
+# ── One release, checked (gh-3148)
+#
+#   JM_VERSION   install this just-makeit, like 1.2.3 (default: the latest)
+#   JM_SHA256    install only the wheel with this SHA-256, as PyPI lists it
+#
+#   Anything else is refused, and the venv is left as it was.
+#
 # A leading `--` end-of-options separator is accepted and ignored.
 #
 # ── Sourced, this file runs in the CALLER's shell (gh-2582)
@@ -190,6 +197,54 @@ _install_brew() {
     fi
 }
 
+# ── pip, where Python has none ────────────────────────────────────────────────
+
+# pip for a venv whose Python has no ensurepip: one pip wheel, by an address
+# that never changes, run only when it has the SHA-256 PyPI lists for it
+# (gh-3148). The newest pip that runs on the oldest Python jm supports; the
+# install then upgrades it. install.sh and install-deps.sh carry the same
+# copy, since install.sh is fetched alone; tests/test_gh3148_install_checked.py
+# holds them to each other.
+_JM_PIP_URL="https://files.pythonhosted.org/packages/de/f0/c81e05b613866b76d2d1066490adf1a3dbc4ee9d9c839961c3fc8a6997af/pip-26.0.1-py3-none-any.whl"
+_JM_PIP_SHA256="bdb1b08f4274833d62c1aa29e20907365a2ceb950410df15fc9521bad440122b"
+_bootstrap_pip() {
+    local py="$1" dir whl
+    dir="$(mktemp -d)" || die "cannot create a temporary directory"
+    whl="${dir}/${_JM_PIP_URL##*/}"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL -o "$whl" "$_JM_PIP_URL" || die "could not download pip"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -qO "$whl" "$_JM_PIP_URL" || die "could not download pip"
+    else
+        die "curl or wget is required to bootstrap pip into the venv."
+    fi
+    _jm_sha256_is "$py" "$whl" "$_JM_PIP_SHA256" \
+        || die "${_JM_PIP_URL} is not the file jm expects; it was not run"
+    "$py" "${whl}/pip" install --quiet --no-index "$whl" \
+        || die "pip did not install into the venv"
+    rm -rf "$dir"
+}
+
+# Does FILE have this SHA-256? Asked of the venv's Python, which
+# is there: macOS has no sha256sum.
+_jm_sha256_is() {
+    "$1" -c 'import hashlib, sys
+with open(sys.argv[1], "rb") as f:
+    sys.exit(hashlib.sha256(f.read()).hexdigest() != sys.argv[2].lower())' "$2" "$3"
+}
+
+# A venv with pip at DIR. ensurepip (bundled pip) is split into a separate
+# package on Debian/Ubuntu; where the default venv fails, it is made without
+# pip and given one -- no sudo or distro package needed. --clear so a reused
+# dir from a different Python is rebuilt clean, not layered into an
+# inconsistent venv (mismatched bin/python vs libs).
+_make_venv() {
+    if ! "$PYTHON" -m venv --clear "$1" >/dev/null 2>&1; then
+        "$PYTHON" -m venv --clear --without-pip "$1"
+        _bootstrap_pip "${1}/bin/python"
+    fi
+}
+
 # ── The install, in a subshell ────────────────────────────────────────────────
 #
 # Exits 0 when the venv is ready (or, under --check, up to date), non-zero
@@ -205,6 +260,16 @@ _jm_install() (
     if [[ -n "$_jm_badflag" ]]; then
         printf 'Unknown flag: %s\n' "$_jm_badflag" >&2
         exit 1
+    fi
+
+    WANT="${JM_VERSION:-}"
+    WANT="${WANT#v}"
+    if [[ -n "$WANT" && ! "$WANT" =~ ^[0-9]+(\.[0-9]+)+[a-z0-9.]*$ ]]; then
+        die "JM_VERSION=${WANT} is not a version like 1.2.3"
+    fi
+    WANT_SUM="${JM_SHA256:-}"
+    if [[ -n "$WANT_SUM" && ! "$WANT_SUM" =~ ^[0-9a-fA-F]{64}$ ]]; then
+        die "JM_SHA256 is not a SHA-256 (64 hex digits)"
     fi
 
     # ── 0. Native Windows has its own installer (gh-2601) ─────────────────────
@@ -293,6 +358,7 @@ _jm_install() (
     # ── 3. Check if just-makeit is already current in the venv ────────────────
 
     JM_CURRENT=0
+    STAMP="${VENV_DIR}/just-makeit-wheel.sha256"
     if [[ $FORCE -eq 0 && -x "${VENV_DIR}/bin/python" ]]; then
         _installed=$("${VENV_DIR}/bin/python" -c \
             'from importlib.metadata import version; print(version("just-makeit"))' 2>/dev/null || true)
@@ -300,9 +366,16 @@ _jm_install() (
         # not `grep -oP`: BSD grep (macOS) and busybox grep (Alpine) have no
         # -P, so the version read back empty there and just-makeit was never
         # current (gh-1993).
-        _latest=$(pip index versions just-makeit 2>/dev/null \
+        _latest="$WANT"
+        # With only a hash, any version will do: the hash is what says.
+        [[ -n "$WANT_SUM" && -z "$WANT" ]] && _latest="$_installed"
+        [[ -n "$_latest" ]] || _latest=$(pip index versions just-makeit 2>/dev/null \
             | sed -n 's/^just-makeit (\([0-9.]*\)).*/\1/p' | sed -n 1p || true)
-        if [[ -n "$_installed" && "$_installed" == "$_latest" ]]; then
+        # The wheel the venv was made from, when a hash was asked for then.
+        _sum=""
+        [[ -f "$STAMP" ]] && _sum=$(<"$STAMP")
+        if [[ -n "$_installed" && "$_installed" == "$_latest" \
+                && ( -z "$WANT_SUM" || "$_sum" == "$WANT_SUM" ) ]]; then
             JM_CURRENT=1
             skip "just-makeit ${_installed} in ${VENV_DIR}"
         else
@@ -343,21 +416,31 @@ _jm_install() (
     # ── 6. Create venv + install just-makeit ──────────────────────────────────
 
     if [[ $JM_CURRENT -eq 0 ]]; then
+        # Before the venv is touched: a refused wheel leaves it as it was.
+        # pip is a venv of its own, since the system's Python may have none.
+        SPEC="just-makeit${WANT:+==${WANT}}"
+        TMP=""
+        if [[ -n "$WANT_SUM" ]]; then
+            TMP="$(mktemp -d)" || die "cannot create a temporary directory"
+            trap 'rm -rf "$TMP"' EXIT
+            _make_venv "${TMP}/venv"
+            "${TMP}/venv/bin/python" -m pip download --quiet --no-deps \
+                --only-binary=:all: --disable-pip-version-check \
+                -d "${TMP}/wheel" "$SPEC" || die "could not download ${SPEC}"
+            SPEC="$(printf '%s\n' "${TMP}"/wheel/just_makeit-*.whl)"
+            _jm_sha256_is "$PYTHON" "$SPEC" "$WANT_SUM" \
+                || die "${SPEC##*/} is not the file JM_SHA256 names; nothing was installed"
+            ok "SHA-256 of ${SPEC##*/} matches"
+        fi
+
         _setup_venv() {
-            # ensurepip (bundled pip) is split into a separate package on
-            # Debian/Ubuntu; if the default venv fails, create it without pip
-            # and bootstrap from get-pip.py — no sudo or distro package
-            # needed. --clear so a reused dir from a different Python is
-            # rebuilt clean, not layered into an inconsistent venv
-            # (mismatched bin/python vs libs).
-            if ! "$PYTHON" -m venv --clear "$VENV_DIR" >/dev/null 2>&1; then
-                "$PYTHON" -m venv --clear --without-pip "$VENV_DIR"
-                curl -fsSL https://bootstrap.pypa.io/get-pip.py \
-                    | "${VENV_DIR}/bin/python"
-            fi
+            _make_venv "$VENV_DIR"
             "${VENV_DIR}/bin/pip" install --quiet --upgrade pip
             "${VENV_DIR}/bin/pip" install --quiet numpy
-            "${VENV_DIR}/bin/pip" install --quiet --upgrade just-makeit
+            "${VENV_DIR}/bin/pip" install --quiet --upgrade "$SPEC"
+            if [[ -n "$WANT_SUM" ]]; then
+                printf '%s\n' "$WANT_SUM" >"$STAMP"
+            fi
         }
         _spin "Setting up venv at ${VENV_DIR}" _setup_venv
 
@@ -539,7 +622,8 @@ if [[ $_jm_sourced -eq 1 ]]; then
     unset -f _tty info ok skip will warn die _spin _detect_mgr _need \
         _install_apt _install_dnf _install_pacman _install_zypper \
         _install_apk _install_brew _jm_install _jm_link _jm_where \
-        _jm_project _jm_mark
+        _jm_project _jm_mark _bootstrap_pip _jm_sha256_is _make_venv
+    unset _JM_PIP_URL _JM_PIP_SHA256
     unset _jm_check _jm_force _jm_venv _jm_badflag _jm_arg _jm_sourced \
         _jm_mode
     # eval expands the status before the unset runs, so it outlives its name.
