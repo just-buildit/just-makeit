@@ -1,0 +1,1 @@
+- **Variable-output methods document the dtype they return (gh-3091).** When a kernel returns a count and writes an array of a different type, the `.pyi` and runtime `Returns` section now use `out_type` for the array. With `multi_output`, this corrects the first tuple entry. The change covers standalone objects, module objects and views.
