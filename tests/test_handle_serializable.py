@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from just_makeit import _config as C
 from just_makeit._apply import run as apply_run
+from just_makeit._context._methods import set_state_size_c
 from just_makeit._new import run as new_run
 
 
@@ -72,6 +73,8 @@ def test_serializable_handle_emits_triplet(tmp_path):
     assert '{"state_bytes", (PyCFunction)Ring_state_bytes, METH_NOARGS' in ext
     assert '{"get_state", (PyCFunction)Ring_get_state, METH_NOARGS' in ext
     assert '{"set_state", (PyCFunction)Ring_set_state, METH_O' in ext
+    # gh-3162: the object binding's length test, over this handle.
+    assert set_state_size_c("ringbuf_state_bytes(self->h)") in ext
     # closed guard reused.
     assert '"Ring is closed"' in ext
 

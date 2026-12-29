@@ -48,7 +48,11 @@ from . import _procglobal
 from . import _incpath as INC
 from ._stubs import positional_only
 from ._context import _diagnostics
-from ._context._methods import set_state_check_c, validate_setter_error
+from ._context._methods import (
+    set_state_check_c,
+    set_state_size_c,
+    validate_setter_error,
+)
 from ._context._modpath import module_docstring_lines, module_m_doc
 from ._context._parse import _build_ml_doc
 from ._context._types import kind_doc_default
@@ -2499,6 +2503,7 @@ static PyObject *
             f"{backing}_set_state(self->h, PyBytes_AS_STRING(arg))",
             C.set_state_status_errors(cfg, module),
         )
+        set_state_size = set_state_size_c(f"{backing}_state_bytes(self->h)")
         guard = (
             f"    if (self->closed) {{\n"
             f"        PyErr_SetString(PyExc_RuntimeError,"
@@ -2530,11 +2535,7 @@ static PyObject *
         PyErr_SetString(PyExc_TypeError, "set_state expects bytes");
         return NULL;
     }}
-    if ((size_t)PyBytes_GET_SIZE(arg) != {backing}_state_bytes(self->h)) {{
-        PyErr_SetString(PyExc_ValueError, "state blob size mismatch");
-        return NULL;
-    }}
-{set_state_check}    Py_RETURN_NONE;
+{set_state_size}{set_state_check}    Py_RETURN_NONE;
 }}
 """
         method_rows.append(
