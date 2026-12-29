@@ -1085,19 +1085,31 @@ class _RecordUnit(NamedTuple):
     regs: list  # `module_record_regs`
 
 
-def _record_unit(cfg: dict, module: str, object_name: str) -> _RecordUnit:
+def _record_unit(
+    cfg: dict, module: str, object_name: str
+) -> "_RecordUnit | None":
     """The unit *module*, or the standalone *object_name*, is built into.
 
-    >>> _record_unit({"project": {"name": "p"}, "module": {"m": {}}},
-    ...              "m", "")[:3]
+    ``None`` when it publishes no record, which is most of them: it takes
+    none from another module and gives none.
+
+    >>> row = {"name": "f", "single": True, "return_type": "r_t",
+    ...        "result_fields": [{"name": "x", "type": "int"}]}
+    >>> cfg = {"project": {"name": "p"}, "o": {"methods": [row]},
+    ...        "module": {"m": {"functions": [row]}, "n": {}}}
+    >>> _record_unit(cfg, "m", "")[:3]
     ('[module.m]', 'p.m', 'p.m.m')
-    >>> _record_unit({"project": {"name": "p"}, "o": {}}, "", "o")[:3]
+    >>> _record_unit(cfg, "", "o")[:3]
     ('[o]', 'p.o', 'p.o')
+    >>> _record_unit(cfg, "n", "") is None
+    True
     """
     from ._docstring import class_import_path
 
-    pkg = project_name(cfg).replace("-", "_")
     regs = module_record_regs(cfg, module, object_name)
+    if not regs:
+        return None
+    pkg = project_name(cfg).replace("-", "_")
     if not module:
         path = f"{pkg}.{object_name}"
         return _RecordUnit(f"[{object_name}]", path, path, regs)
@@ -1114,7 +1126,7 @@ def _record_units(cfg: dict) -> "list[_RecordUnit]":
         for c in components(cfg)
         if not module_of(cfg, c)
     ]
-    return [u for u in units if u.regs]
+    return [u for u in units if u]
 
 
 def _record_sources(
@@ -1173,7 +1185,7 @@ def record_imports(cfg: dict, module: str, object_name: str = "") -> dict:
     if not module and object_name not in cfg:
         return {}
     unit = _record_unit(cfg, module, object_name)
-    if all(r.module in ("", unit.package) for r in unit.regs):
+    if not unit or all(r.module in ("", unit.package) for r in unit.regs):
         return {}
     return {
         name: RecordImport(src.package, src.extension)
