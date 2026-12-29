@@ -841,6 +841,81 @@ def ensure_type_c(sid: str, release: "str | None" = None) -> str:
     )
 
 
+class RecordImport(NamedTuple):
+    """Where a record type defined by another module comes from (gh-3157).
+
+    ``package`` is the path a user imports it from, the row's own
+    ``record_module``; ``extension`` is the C extension that creates it. The
+    binding imports the extension, not the package: a package's
+    ``__init__.py`` can be half run when it reaches this module, and the
+    name is not in it yet.
+    """
+
+    package: str
+    extension: str
+
+
+def import_type_c(sid: str, name: str, n_fields: int, extension: str) -> str:
+    """The C that points *sid*'s type at the one *extension* defines.
+
+    gh-3157. The import twin of the ``PyStructSequence_NewType`` a module
+    init runs for a record of its own. ``PyStructSequence_New`` trusts the
+    type it is handed, so one that is not a record of *n_fields* fields --
+    an *extension* built from an older manifest -- would be written past its
+    end. The type is therefore checked here, once, and refused as an
+    ``ImportError`` that says to rebuild.
+
+    Examples
+    --------
+    >>> c = import_type_c("F_m", "Rate", 2, "p.ber.ber")
+    >>> 'PyImport_ImportModule("p.ber.ber")' in c
+    True
+    >>> "PyStructSequence_NewType" in c
+    False
+    """
+    return (
+        f"    if (!{sid}_type) {{\n"
+        f"        /* {name}: defined by {extension}, shared by this module */\n"
+        f'        PyObject *_mod = PyImport_ImportModule("{extension}");\n'
+        f"        PyObject *_typ =\n"
+        f'            _mod ? PyObject_GetAttrString(_mod, "{name}") : NULL;\n'
+        f"        Py_XDECREF(_mod);\n"
+        f"        if (!_typ) return NULL;\n"
+        f"        PyObject *_num = PyObject_GetAttrString(_typ,"
+        f' "n_fields");\n'
+        f"        long _n = _num ? PyLong_AsLong(_num) : -1;\n"
+        f"        Py_XDECREF(_num);\n"
+        f"        PyErr_Clear();\n"
+        f"        if (_n != {n_fields} || !PyType_Check(_typ)\n"
+        f"            || !PyType_IsSubtype((PyTypeObject *)_typ,"
+        f" &PyTuple_Type)) {{\n"
+        f"            Py_DECREF(_typ);\n"
+        f"            PyErr_SetString(PyExc_ImportError,\n"
+        f'                "{extension}.{name} is not the record of"\n'
+        f'                " {n_fields} field(s) this module was built for;"\n'
+        f'                " rebuild both");\n'
+        f"            return NULL;\n"
+        f"        }}\n"
+        f"        {sid}_type = (PyTypeObject *)_typ;\n"
+        f"    }}"
+    )
+
+
+def pyi_imports(imports: "dict[str, RecordImport]") -> list[str]:
+    """The ``.pyi`` import line of each shared record (gh-3157).
+
+    ``X as X`` is the stub spelling of a re-export: the module publishes the
+    type too, so ``from p.wfm import X`` has to type-check.
+
+    >>> pyi_imports({"Rate": RecordImport("p.ber", "p.ber.ber")})
+    ['from p.ber import Rate as Rate']
+    """
+    return [
+        f"from {imp.package} import {name} as {name}"
+        for name, imp in sorted(imports.items())
+    ]
+
+
 def build_c(sid: str, result_fields: list[dict], value: str = "_r") -> str:
     """Fill a new *sid* record from the C struct *value* and return it.
 
@@ -1221,17 +1296,24 @@ def pyi_class(name: str, doc: str, flds: list[RecordField]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def pyi_classes(methods: list[dict], doc_blocks: dict | None = None) -> str:
+def pyi_classes(
+    methods: list[dict],
+    doc_blocks: dict | None = None,
+    imports: "dict[str, RecordImport] | None" = None,
+) -> str:
     """Every record class a method table needs, deduplicated by type name.
 
     Two methods returning the same record declare it once; the first wins, the
     way a C header's first declaration does. Every member reads *doc_blocks*;
     :func:`pyi_classes_of` is the form whose members read their own.
     """
-    return pyi_classes_of([(m, doc_blocks) for m in methods])
+    return pyi_classes_of([(m, doc_blocks) for m in methods], imports)
 
 
-def pyi_classes_of(members: "list[tuple[dict, dict | None]]") -> str:
+def pyi_classes_of(
+    members: "list[tuple[dict, dict | None]]",
+    imports: "dict[str, RecordImport] | None" = None,
+) -> str:
     """Every record class *members* need, each read from its own doc blocks.
 
     gh-2755. A member is ``(row, doc_blocks)``: a method with the blocks of
@@ -1242,8 +1324,11 @@ def pyi_classes_of(members: "list[tuple[dict, dict | None]]") -> str:
     struct documented in one header documented, in the stub alone, a record
     whose descriptor reads another. First claim on a name wins, the order
     the module registers them in (:func:`resolve`).
+
+    A name in *imports* is another module's class (gh-3157): the stub
+    imports it (:func:`pyi_imports`) and declares none.
     """
-    seen: set[str] = set()
+    seen: set[str] = set(imports or ())
     out: list[str] = []
     for m, doc_blocks in members:
         if not is_record(m):
@@ -1277,6 +1362,10 @@ class RecordReg(NamedTuple):
     name: str
     shape: tuple[tuple[str, str], ...]
     doc: str = ""
+    #: The row's own ``record_module``, ``""`` when it declares none. Read by
+    #: `_config.record_imports` (gh-3157) to tell a record this binding
+    #: defines from one another module of the project already does.
+    module: str = ""
 
 
 def registrations(
@@ -1319,6 +1408,7 @@ def registrations(
                 public_name(m),
                 tuple((f.name, f.ctype) for f in flds),
                 type_doc(m, flds),
+                str(m.get("record_module") or ""),
             )
         )
     return out

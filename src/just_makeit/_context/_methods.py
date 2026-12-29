@@ -108,14 +108,18 @@ def _pyi_scalar(ctype: str) -> str:
     return T.scalar_py_annotation(ctype)
 
 
-def _pyi_records(methods: list[dict], doc_blocks: dict | None) -> str:
+def _pyi_records(
+    methods: list[dict],
+    doc_blocks: dict | None,
+    imports: "dict[str, _record.RecordImport] | None" = None,
+) -> str:
     """The `.pyi` record-class block for a component's methods (gh-646).
 
     Rendered above the component class, since the class annotates a return with
     a record's name. `_stubs.make_module_pyi` emits the same block from the
     same builder for the module-aggregated stub.
     """
-    body = _record.pyi_classes(methods, doc_blocks)
+    body = _record.pyi_classes(methods, doc_blocks, imports)
     return f"\n{body}\n" if body else ""
 
 
@@ -2306,6 +2310,7 @@ def make_methods_ctx(
     host: "MethodHost | None" = None,
     set_state_status_errors: "list[dict] | None" = None,
     exclusive: bool = False,
+    record_imports: "dict[str, _record.RecordImport] | None" = None,
 ) -> dict[str, str]:
     """Generate template context keys for extra named methods.
 
@@ -2368,6 +2373,11 @@ def make_methods_ctx(
     ``tests/test_gh3073_exclusive.py`` refuses one that does not, so a new
     render path cannot drop it by omission; the default serves callers
     outside jm.
+
+    record_imports (gh-3157, `_config.record_imports`) names the records
+    another module defines, whose class ``pyi_records`` leaves out. Only a
+    STANDALONE object's stub reads that slot, so only its caller passes it;
+    a module's stub asks `_config.record_imports` itself.
     """
     # gh-2889: a `single` method returning a declared record struct --
     # this component's or another's -- carries no columns of its own; every
@@ -5744,7 +5754,7 @@ def make_methods_ctx(
         # gh-646: the record classes a single-record method returns, declared
         # at module level above the component class that returns them. Empty
         # for every project without one, so the slot costs nothing.
-        "pyi_records": _pyi_records(methods, doc_blocks),
+        "pyi_records": _pyi_records(methods, doc_blocks, record_imports),
         # gh-1264: (sid, public_name) pairs the module init must create the
         # structseq type for and register under -- see _record.registrations.
         # Consumed by the module-init assembly in _render.py, not by the

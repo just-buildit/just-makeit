@@ -3715,6 +3715,7 @@ def make_module_pyi(cfg: dict, module: str, root=None) -> str:
     # functions), so the first claim on a name wins on both faces. A map
     # merged across them documented a record in the stub that its
     # descriptor left bare.
+    _rec_imports = C.record_imports(cfg, module)
     _rec_block = _record.pyi_classes_of(
         [
             (m, cfg.get(obj, {}).get("_doc_blocks", {}))
@@ -3742,7 +3743,9 @@ def make_module_pyi(cfg: dict, module: str, root=None) -> str:
             for m in C.resolved_methods(cfg, synth, C.methods(vcfg, synth))
         ]
         # gh-2755: and a module function returning one record.
-        + [(fn, fn_doc_blocks) for fn in functions]
+        + [(fn, fn_doc_blocks) for fn in functions],
+        # gh-3157: a record another module defines is imported below.
+        _rec_imports,
     )
     if _rec_block:
         if not (objects or _foreign):
@@ -3863,6 +3866,7 @@ def make_module_pyi(cfg: dict, module: str, root=None) -> str:
             "import os" if _uses_os(body) else "",
         ],
         third=numpy_imports(body),
+        first=_record.pyi_imports(_rec_imports),
     )
     # gh-2513: a module with objects gets its import/body separator above;
     # a functions-only module did not, so its imports ran straight into the
