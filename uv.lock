@@ -527,7 +527,7 @@ wheels = [
 
 [[package]]
 name = "just-makeit"
-version = "0.146.0"
+version = "0.147.0"
 source = { editable = "." }
 dependencies = [
     { name = "just-buildit", marker = "sys_platform == 'win32'" },
