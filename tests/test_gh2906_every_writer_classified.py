@@ -170,6 +170,8 @@ WRITERS = {
     "_remove.py:_strip_pkg_init": "caller:_remove.py:_remove_object_files",
     "_remove.py:_strip_umbrella": "guarded",
     "_remove.py:_unlist_varargs_source": "guarded",
+    "_scratch.py:copy": _SCRATCH,
+    "_scratch.py:room": _SCRATCH + " (a probe, removed at once)",
     "_split_objects.py:run": _MANIFEST
     + "; its reorder is settle_aggregate_order",
     "_status.py:run": _SCRATCH,
