@@ -188,6 +188,14 @@ def component_ctx(
         if root is not None
         else frozenset()
     )
+    # gh-3157: the records another module of the project defines, which this
+    # binding imports; its stub imports the class where it declared one.
+    _rec_imports = C.record_imports(
+        cfg, C.module_of(cfg, object_name), object_name
+    )
+    ctx["pyi_object_imports"] = ctx.get("pyi_object_imports", "") + "".join(
+        f"{ln}\n" for ln in _record.pyi_imports(_rec_imports)
+    )
     ctx.update(
         Ctx.make_methods_ctx(
             object_name,
@@ -207,6 +215,7 @@ def component_ctx(
             builtin_members=_owned,
             enums=C.enums(cfg),  # gh-1021
             records=C.record_scope(cfg, object_name),  # gh-1405, gh-2889
+            record_imports=_rec_imports,  # gh-3157
             properties=C.properties(cfg, object_name),  # gh-1426
             csym=ctx["csym"],
             exclusive=C.is_exclusive(cfg, object_name),  # gh-3073
@@ -377,7 +386,7 @@ def component_ctx(
     # standalone template splices — the `stream_type_ready` line above it is
     # the one that already needed the "blank when empty" trick this copies.
     _rec_ready, _rec_add = R.record_registration_c(
-        ctx.get("record_registrations") or []
+        ctx.get("record_registrations") or [], imports=_rec_imports
     )
     ctx["record_type_ready"] = "\n".join(_rec_ready)
     ctx["record_add_object"] = "\n".join(_rec_add) + "\n" if _rec_add else ""

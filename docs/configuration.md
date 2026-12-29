@@ -1777,6 +1777,48 @@ by-value record never reads (`check_return`, `why`, `status_errors`,
 `max_results_param`). `jm function --single --record-name NAME` writes the
 same row.
 
+#### One record class shared by several modules
+
+When two modules return the same C struct, let one module define the record
+and name that module in the others (gh-3157), on a method or a function:
+
+```toml
+# module ber defines RateInterval
+[[meter.methods]]
+name          = "ber"
+single        = true
+return_type   = "rate_t"
+record_name   = "RateInterval"
+result_fields = [
+  { name = "p_hat", type = "double" },
+  { name = "errors", type = "size_t" },
+]
+
+# module wfm returns ber's class
+[[reader.methods]]
+name          = "fer"
+single        = true
+return_type   = "rate_t"
+record_name   = "RateInterval"
+record_module = "my_pkg.ber"
+result_fields = [
+  { name = "p_hat", type = "double" },
+  { name = "errors", type = "size_t" },
+]
+```
+
+`isinstance(reader.fer(), my_pkg.ber.RateInterval)` is then true, and
+`my_pkg.wfm.RateInterval` is the same class. `record_module` is the path the
+defining module's classes are imported from, so a module's `package` counts.
+Declare the columns once with [`[[<obj>.records]]`](#record-dtype) and
+neither row needs `result_fields`.
+
+- Importing `my_pkg.wfm` imports the extension of `my_pkg.ber`.
+- Fields that differ between the two are refused, as are two modules that
+    take records from each other: neither could be imported first.
+- A `record_module` that names no module of the project defining the record
+    sets the type's `__module__` and nothing else.
+
 ### Counts
 
 Read the column above rather than a number here: this section used to state

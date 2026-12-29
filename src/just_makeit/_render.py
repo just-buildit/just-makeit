@@ -2878,6 +2878,7 @@ def make_functions_ctx(
 def record_registration_c(
     registrations: "list[_record.RecordReg]",
     seen: "dict[str, _record.RecordReg] | None" = None,
+    imports: "dict[str, _record.RecordImport] | None" = None,
 ) -> "tuple[list[str], list[str]]":
     """``(type_ready_lines, add_object_lines)`` for a component's records.
 
@@ -2906,6 +2907,11 @@ def record_registration_c(
     at it. Passing ``None`` starts a fresh namespace, which is what a
     standalone object's own ``PyInit_`` wants: its `.so` is its own module.
 
+    *imports* (`_config.record_imports`, gh-3157) names the records another
+    module of the project defines. Such a type is imported instead of
+    created and then published here as well, so both modules hold ONE class
+    under the name.
+
     Raises
     ------
     ValueError
@@ -2930,8 +2936,11 @@ def record_registration_c(
                 f"  /* {name}: one public name, one type */"
             )
             continue
+        shared = (imports or {}).get(name)
         ready.append(
-            f"    if (!{sid}_type) {{\n"
+            _record.import_type_c(sid, name, len(reg.shape), shared.extension)
+            if shared
+            else f"    if (!{sid}_type) {{\n"
             f"        {sid}_type = PyStructSequence_NewType(&{sid}_desc);\n"
             f"        if (!{sid}_type) return NULL;\n"
             f"    }}"
@@ -3170,6 +3179,7 @@ def render_module_ext_aggregator(
     """
     mp = C.module_paths(module)
     leaf = mp.leaf
+    module_id = module
     module = mp.cname
     Module = "".join(w.title() for w in module.split("_"))
     object_list = ", ".join(ctx["Component"] for ctx in comp_ctxs)
@@ -3259,6 +3269,8 @@ def render_module_ext_aggregator(
     # component, so a view and its parent sharing a record_name publish one
     # type object rather than two, the second of which frees the first.
     _rec_seen: dict[str, _record.RecordReg] = {}
+    # gh-3157: the records another module of the project defines.
+    _rec_imports = C.record_imports(INC.manifest(owner), module_id)
     # gh-2344: one Python name per enum for the whole module. Two objects
     # that index the same [[enum]] each carry its table, but only the first
     # publishes it -- a second would overwrite the same attribute.
@@ -3276,7 +3288,7 @@ def render_module_ext_aggregator(
         # here instead of lazily inside the method (which never told the
         # module it existed).
         _rec_ready, _rec_add = record_registration_c(
-            ctx.get("record_registrations") or [], _rec_seen
+            ctx.get("record_registrations") or [], _rec_seen, _rec_imports
         )
         type_ready_lines += _rec_ready
         C_ = ctx["Component"]
@@ -3291,7 +3303,7 @@ def render_module_ext_aggregator(
     # gh-2755: a module function's record, in the same namespace -- a
     # function returning a record a method also returns shares its type.
     _rec_ready, _rec_add = record_registration_c(
-        fn_ctx["record_registrations"], _rec_seen
+        fn_ctx["record_registrations"], _rec_seen, _rec_imports
     )
     type_ready_lines += _rec_ready
     add_object_calls_lines += _rec_add
