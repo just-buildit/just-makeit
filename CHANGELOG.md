@@ -1,5 +1,32 @@
 ## [Unreleased]
 
+## [0.148.0] — 2026-12-29
+
+### Added
+
+- **Two modules that return the same record can share one Python class**
+    (gh-3157). `record_module` naming another module of the project that
+    defines a record of that `record_name` now means that module's class:
+    the binding and its stub import it, so `isinstance` holds across the
+    modules. It set only the name the type reports, so a manifest that
+    already says this gets the shared class on its next `jm apply`, and is
+    refused if the fields differ. Any other `record_module` works as before.
+
+- **An object argument of a constructor can have a default that C defines**
+    (gh-3159). `default_raw = "standard_frame ()"` on a capsule or `object`
+    init-param makes it omittable: left out, `create()` receives what the
+    expression returns, and `None` is still `NULL`. The stub says `= ...`.
+    jm read no `default_raw` there before, so one already in a manifest takes
+    effect now.
+
+### Changed
+
+- **`set_state()` says both lengths when it refuses a state of the wrong
+    length** (gh-3162), and that the state may be from another version or
+    configuration, or damaged. It said only "state blob size mismatch",
+    which the message still begins with. `jm apply` updates an existing
+    binding unless its `set_state` wrapper was changed by hand.
+
 ## [0.147.0] — 2026-12-29
 
 ### Added
