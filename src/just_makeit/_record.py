@@ -898,6 +898,13 @@ def dtype_c(sid: str, record_t: str, flds: list[RecordField]) -> str:
     paths use, so a newly registered ctype reaches this without a second
     mapping to forget (the gh-450 lesson: a parallel table drifts).
 
+    **The row type is ``numpy.record``**, so a row reads as ``row.name`` as
+    well as ``row["name"]``. The array stays a plain ``ndarray`` and the dtype
+    equals the same fields without it, in both directions, so nothing that
+    compares or accepts such an array changes. A field named like an attribute
+    a numpy scalar already has (``flags``, ``data``, ``size``) keeps numpy's
+    meaning with the dot and is read with brackets.
+
     Cached in a file-scope static because a descr is immutable and building
     one per call would allocate four Python objects per read on the hot path.
     """
@@ -923,6 +930,7 @@ def dtype_c(sid: str, record_t: str, flds: list[RecordField]) -> str:
         f"{{\n"
         f"    PyObject *names = NULL, *formats = NULL;\n"
         f"    PyObject *offsets = NULL, *spec = NULL;\n"
+        f"    PyObject *numpy = NULL, *record = NULL, *pair = NULL;\n"
         f"    PyArray_Descr *out = NULL;\n"
         f"    if ({sid}_dtype) {{\n"
         f"        Py_INCREF({sid}_dtype);\n"
@@ -941,8 +949,19 @@ def dtype_c(sid: str, record_t: str, flds: list[RecordField]) -> str:
         f'        "offsets", offsets,\n'
         f'        "itemsize", (Py_ssize_t)sizeof({record_t}));\n'
         f"    if (!spec) goto done;\n"
-        f"    if (!PyArray_DescrConverter(spec, &out)) out = NULL;\n"
+        f"    /* numpy.record as the row type: rows[0].name reads a field as\n"
+        f'       rows[0]["name"] does. The layout is unchanged. */\n'
+        f'    numpy = PyImport_ImportModule("numpy");\n'
+        f"    if (!numpy) goto done;\n"
+        f'    record = PyObject_GetAttrString(numpy, "record");\n'
+        f"    if (!record) goto done;\n"
+        f"    pair = PyTuple_Pack(2, record, spec);\n"
+        f"    if (!pair) goto done;\n"
+        f"    if (!PyArray_DescrConverter(pair, &out)) out = NULL;\n"
         f"done:\n"
+        f"    Py_XDECREF(pair);\n"
+        f"    Py_XDECREF(record);\n"
+        f"    Py_XDECREF(numpy);\n"
         f"    Py_XDECREF(names);\n"
         f"    Py_XDECREF(formats);\n"
         f"    Py_XDECREF(offsets);\n"

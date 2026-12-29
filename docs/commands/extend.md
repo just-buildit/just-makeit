@@ -814,8 +814,17 @@ just-makeit method tlm read --module link --arg-type void \
 ```python
 rows = tlm.read(64)
 rows["n"]              # a column, no per-record Python objects
+rows[0].n              # one row's field; rows[0]["n"] is the same
 rows.dtype.itemsize    # C's itemsize, padding included
 ```
+
+A row reads its fields with a dot or with brackets: the dtype's row type is
+`numpy.record`, and the array is a plain `ndarray`. The dot costs more per
+read, so use a column in a loop that matters. **A field named like an
+attribute numpy's scalars already have** (`flags`, `data`, `size`, `shape`,
+`real`, ...) keeps numpy's meaning with the dot: read it as `row["flags"]`.
+Combining the array with one of the plain dtype (`numpy.concatenate`), or
+saving and loading it, can give rows that take brackets only.
 
 **The dtype is built at runtime by the generated C**, from `offsetof` and
 `sizeof` on the author's struct. That is not an optimisation — it is the only
