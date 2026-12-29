@@ -422,7 +422,7 @@ def _build_no_state_init_ctx(
     # gh-805 §H: (name, ctype, capsule_name, nullable). `required` on the
     # manifest entry already meant "reject None"; it simply had no
     # contrasting branch, so both sides rejected it.
-    capsule_ip: list[tuple[str, str, str, bool, str]] = []
+    capsule_ip: list[tuple[str, str, str, bool, str, str]] = []
     # gh-1224: `.pyi` import lines for `object`-referenced classes, in
     # declaration order and de-duplicated at render.
     object_imports: list[str] = []
@@ -493,9 +493,21 @@ def _build_no_state_init_ctx(
                 raise ValueError(
                     f"'{component}': capsule init-param '{name}' cannot"
                     " declare a default. A foreign handle has no zero value"
-                    " jm could invent — the object exists to wrap it, so it"
-                    " is always a required positional (like 'path' and"
-                    " 'bytes')."
+                    " jm could invent. If C has one, name the expression"
+                    ' that returns it: `default_raw = "<C expression>"`'
+                    " (gh-3159). Without either, the argument is a required"
+                    " positional (like 'path' and 'bytes')."
+                )
+            # gh-3159: left out takes this C expression, None stays NULL.
+            # A param that refuses None has no such pair of answers.
+            _raw = param[3] if len(param) > 3 else ""
+            if _raw and required_flag:
+                raise Refusal(
+                    f"'{component}': capsule init-param '{name}' declares"
+                    " both required = true and default_raw. `required` says"
+                    " the argument must be passed and cannot be None;"
+                    " `default_raw` says what leaving it out means. Drop"
+                    " one (gh-3159)."
                 )
             # gh-1224: slot 19 is the Python class an `object` reference
             # resolved to, and "" for a capsule declared the gh-790 way. It
@@ -507,7 +519,7 @@ def _build_no_state_init_ctx(
             if _obj_imp and _obj_imp not in object_imports:
                 object_imports.append(_obj_imp)
             capsule_ip.append(
-                (name, ct, capsule_flag, not required_flag, _obj_cls)
+                (name, ct, capsule_flag, not required_flag, _obj_cls, _raw)
             )
         elif is_array_param_type(ct):
             elem_ct = array_elem_ctype(ct)
@@ -753,8 +765,9 @@ def _build_no_state_init_ctx(
     _c_render_name = _create
     _path_names: frozenset[str] = frozenset(path_ip)
     _bytes_names: frozenset[str] = frozenset(bytes_ip)
-    _capsule_meta: dict[str, tuple[str, str, bool, str]] = {
-        n: (ct, cn, nullable, cls) for n, ct, cn, nullable, cls in capsule_ip
+    _capsule_meta: dict[str, tuple[str, str, bool, str, str]] = {
+        n: (ct, cn, nullable, cls, raw)
+        for n, ct, cn, nullable, cls, raw in capsule_ip
     }
 
     # gh-266: split scalar init-params into required (no default — parsed as a
@@ -789,8 +802,9 @@ def _build_no_state_init_ctx(
         # a bytes init-param is always a required positional.
         + [("bytes", n) for n in bytes_ip]
         # gh-790: same reasoning again. There is no object to build around a
-        # handle that is not there, so a capsule is always required.
-        + [("capsule", n) for n, _, __, ___, ____ in capsule_ip]
+        # handle that is not there, so a capsule is required -- unless its
+        # `default_raw` says which one leaving it out means (gh-3159).
+        + [("capsule", c[0]) for c in capsule_ip if not c[5]]
         # gh-2743: a string enum with no default is required, parsed
         # before the `|` like a required scalar.
         + [
@@ -808,7 +822,8 @@ def _build_no_state_init_ctx(
         ]
         + [("opt_arr", n) for n, *_ in opt_arr_ip]
         + [("def_arr", n) for n, *_ in def_arr_ip]
-        + [("scalar", n) for n, *_ in opt_scalar_ip],
+        + [("scalar", n) for n, *_ in opt_scalar_ip]
+        + [("capsule", c[0]) for c in capsule_ip if c[5]],
         key=lambda e: _order[e[1]],
     )
     _req_scalar_meta: dict[str, tuple] = {
@@ -1041,7 +1056,9 @@ def _build_no_state_init_ctx(
             # Python-side transport, so the create() signature is what the
             # author would have written by hand and the C smoke test can call
             # it directly.
-            _cap_ct, _cap_name, _cap_nullable, _ = _capsule_meta[pname]
+            _cap_ct, _cap_name, _cap_nullable, _, _cap_raw = _capsule_meta[
+                pname
+            ]
             _cap_disp = _cap_ct
             if not _cap_disp.endswith("*"):
                 _cap_disp += " "
@@ -1054,11 +1071,13 @@ def _build_no_state_init_ctx(
                 # the author's create() must then handle, and the header is
                 # where they read its contract.
                 + (" May be NULL (Python: None)." if _cap_nullable else "")
+                + (f" Left out in Python: {_cap_raw}." if _cap_raw else "")
             )
             call_parts.append(pname)
             # The zero-seeded C smoke/bench create() passes NULL — jm has no
-            # way to conjure a foreign handle (see _unseedable_required).
-            c_create_parts_ordered.append((pname, "NULL"))
+            # way to conjure a foreign handle (see _unseedable_required) --
+            # or the binding's own default, as a scalar's does (gh-2556).
+            c_create_parts_ordered.append((pname, _cap_raw or "NULL"))
         else:
             ct_s, dflt_s = _scalar_meta[pname]
             sig_parts.append(
@@ -1215,6 +1234,69 @@ def _build_no_state_init_ctx(
         post_lines.extend(enum_lines)
         return f"&{name}_str"
 
+    def _emit_capsule(name: str) -> None:
+        """Parse, unwrap and own capsule init-param *name*.
+
+        One emitter for both groups (gh-3159): a handle with a
+        ``default_raw`` is parsed after the PyArg ``|``, and everything
+        else about it is what a required one's is.
+        """
+        # gh-790: parses as a plain object, then unwraps AFTER PyArg —
+        # the same two-step the method path uses, through the same
+        # emitter. It must run before any array acquisition so a failed
+        # unwrap has nothing to release.
+        _cap_ct, _cap_name, _cap_nullable, _, _cap_raw = _capsule_meta[name]
+        local_lines.append(f"    PyObject *{name}_obj = NULL;")
+        parse_args.append(f"&{name}_obj")
+        # gh-515/gh-219, same rule the str_enum check above follows: by
+        # the time this runs, PyArg's `O&` has already produced a path
+        # borrow (PyUnicode_FSConverter returns a NEW reference), so every
+        # bail-out has to release it. A bare `return -1` here leaked one
+        # bytes object per rejected construction — invisible in a test that
+        # only checks the exception, which is why it survived review.
+        _cap_fail = (
+            "{ "
+            + "".join(f"{_coerce.path_release(p)} " for p in path_ip)
+            + "return -1; }"
+            if path_ip
+            else "return -1;"
+        )
+        post_lines.append(
+            _capsule_unwrap_c(
+                name,
+                _cap_ct,
+                _cap_name,
+                f"{name}_obj",
+                _cap_fail,
+                # gh-805 §H: this was hard-coded False, so `required` had
+                # no contrasting branch and the key was inert. doppler's
+                # capture borrows a clock whose NULL *means* "no time base
+                # stated" — the sidecar then omits the keys rather than
+                # fabricating a sample rate into a file that outlives the
+                # process — and the Python face could not say it.
+                allow_none=_cap_nullable,
+                omitted=_cap_raw,
+            )
+        )
+        # gh-790, and the half that is easy to forget by hand: the C
+        # pointer is BORROWED, so this object must keep the Python owner
+        # alive for its own lifetime. Without it the producer can be
+        # collected the instant the constructor returns — the capsule's
+        # pointer dangles and the next call is a use-after-free with
+        # nothing at the crash site naming the cause.
+        #
+        # Py_XSETREF, not a bare assignment: __init__ is callable twice
+        # on the same object, and the second call would otherwise leak
+        # the first owner.
+        #
+        # gh-3159: a defaulted handle left out has no Python owner. The
+        # pointer is C's own, so nothing is kept and nothing is freed.
+        _incref = "Py_XINCREF" if _cap_raw else "Py_INCREF"
+        post_lines.append(
+            f"    {_incref}({name}_obj);\n"
+            f"    Py_XSETREF(self->_{name}_owner, {name}_obj);"
+        )
+
     # Required scalars are parsed before the optional kwargs (str-enum, optional
     # array, optional scalar), matching their position ahead of the PyArg `|`
     # — but, per gh-422, in TOML declaration order relative to any required
@@ -1250,56 +1332,7 @@ def _build_no_state_init_ctx(
             )
             parse_args.append(_coerce.bytes_addr(name))
         elif kind == "capsule":
-            # gh-790: parses as a plain object, then unwraps AFTER PyArg —
-            # the same two-step the method path uses, through the same
-            # emitter. It must run before any array acquisition so a failed
-            # unwrap has nothing to release.
-            _cap_ct, _cap_name, _cap_nullable, _ = _capsule_meta[name]
-            local_lines.append(f"    PyObject *{name}_obj = NULL;")
-            parse_args.append(f"&{name}_obj")
-            # gh-515/gh-219, same rule the str_enum check above follows: by
-            # the time this runs, PyArg's `O&` has already produced a path
-            # borrow (PyUnicode_FSConverter returns a NEW reference), so every
-            # bail-out has to release it. A bare `return -1` here leaked one
-            # bytes object per rejected construction — invisible in a test that
-            # only checks the exception, which is why it survived review.
-            _cap_fail = (
-                "{ "
-                + "".join(f"{_coerce.path_release(p)} " for p in path_ip)
-                + "return -1; }"
-                if path_ip
-                else "return -1;"
-            )
-            post_lines.append(
-                _capsule_unwrap_c(
-                    name,
-                    _cap_ct,
-                    _cap_name,
-                    f"{name}_obj",
-                    _cap_fail,
-                    # gh-805 §H: this was hard-coded False, so `required` had
-                    # no contrasting branch and the key was inert. doppler's
-                    # capture borrows a clock whose NULL *means* "no time base
-                    # stated" — the sidecar then omits the keys rather than
-                    # fabricating a sample rate into a file that outlives the
-                    # process — and the Python face could not say it.
-                    allow_none=_cap_nullable,
-                )
-            )
-            # gh-790, and the half that is easy to forget by hand: the C
-            # pointer is BORROWED, so this object must keep the Python owner
-            # alive for its own lifetime. Without it the producer can be
-            # collected the instant the constructor returns — the capsule's
-            # pointer dangles and the next call is a use-after-free with
-            # nothing at the crash site naming the cause.
-            #
-            # Py_XSETREF, not a bare assignment: __init__ is callable twice
-            # on the same object, and the second call would otherwise leak
-            # the first owner.
-            post_lines.append(
-                f"    Py_INCREF({name}_obj);\n"
-                f"    Py_XSETREF(self->_{name}_owner, {name}_obj);"
-            )
+            _emit_capsule(name)
 
     # Optional string-enum / array / scalar kwargs, in TOML declaration
     # order (gh-422). (gh-244: a parse_type scalar such as size_t seeds its
@@ -1317,6 +1350,8 @@ def _build_no_state_init_ctx(
             # array rather than dispatching to an alternate create_fn.
             local_lines.append(f"    PyObject *{name}_obj = NULL;")
             parse_args.append(f"&{name}_obj")
+        elif kind == "capsule":
+            _emit_capsule(name)  # gh-3159
         else:  # "scalar"
             ct, dflt, dflt_raw = _opt_scalar_meta[name]
             parse_args.append(_emit_scalar(name, ct, dflt, dflt_raw))
@@ -1347,7 +1382,7 @@ def _build_no_state_init_ctx(
         "s"
         if kind == "str_enum"
         else "O"
-        if kind in ("opt_arr", "def_arr")
+        if kind in ("opt_arr", "def_arr", "capsule")
         # gh-1271: an optional `const char *` seeded NULL takes `z`, so a
         # caller can say None where the manifest said NULL -- the slot's
         # answer, through `_types.param_fmt`.
@@ -1778,6 +1813,10 @@ def _build_no_state_init_ctx(
             pyi_parts.append(
                 f"{name}: {_arr_ann(name)}{T.OMITTABLE_ARRAY_SUFFIX}"
             )
+        elif kind == "capsule":
+            # gh-3159: `...`, not `None` -- they are two different calls.
+            _base = _capsule_meta[name][3] or "object"
+            pyi_parts.append(f"{name}: {_base} | None = ...")
         else:
             ct, dflt, _dr = _opt_scalar_meta[name]
             # gh-1099: `default_raw` is C jm cannot evaluate, so the stub says
@@ -1984,12 +2023,10 @@ def _build_no_state_init_ctx(
         # replaces those wholesale, so an owner field put there would be
         # silently dropped the moment the object also declared a method.
         "capsule_owner_fields": "".join(
-            f"    PyObject *_{n}_owner;\n"
-            for n, _, __, ___, ____ in capsule_ip
+            f"    PyObject *_{c[0]}_owner;\n" for c in capsule_ip
         ),
         "capsule_owner_free": "".join(
-            f"    Py_XDECREF(self->_{n}_owner);\n"
-            for n, _, __, ___, ____ in capsule_ip
+            f"    Py_XDECREF(self->_{c[0]}_owner);\n" for c in capsule_ip
         ),
         "create_params": create_params,
         "create_param_docs": create_param_docs,
@@ -2092,7 +2129,10 @@ def _seed_problem(p: "tuple | list") -> str:
     """
     if len(p) > 14 and p[14]:
         return ""
-    if str(p[1]) in ("path", "bytes") or (len(p) > 10 and p[10]):
+    if len(p) > 10 and p[10]:
+        # gh-3159: with a `default_raw` the generated call leaves it out.
+        return "" if p[3] else "none"
+    if str(p[1]) in ("path", "bytes"):
         return "none"
     if (
         len(p) > 8

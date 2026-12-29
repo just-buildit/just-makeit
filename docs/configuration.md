@@ -944,6 +944,7 @@ for the full semantics.
 | `doc = "<text>"`                                                       | (TOML only)                                                                  | ✅                          |
 | `type = "enum:<name>"` / `type = "string_enum:a,b"`                    | `jm object --init-param 'name:enum:<name>[:default]'` (or `string_enum:a,b`) | ✅ (gh-1489)                |
 | `default_raw = "<C constant>"` (a default jm must not evaluate)        | (TOML only)                                                                  | ✅ (gh-1099)                |
+| `default_raw = "<C expression>"` on a capsule or `object` param        | (TOML only)                                                                  | ✅ (gh-3159)                |
 | `real_type`, `real_create_fn`                                          | (TOML only)                                                                  | 🟡                          |
 | `capsule = "<name>"`, `header = "path/hdr.h"`                          | `jm object --init-param 'name:type:capsule:<name>[:<header>]'`               | ✅ (0.47.0)                 |
 | `object = "<comp>[.<Class>]"` (derives `type`/`capsule`/`header`)      | `jm object --init-param 'name:object:<comp>[.<Class>][:optional]'`           | ✅ (gh-1224)                |
@@ -1182,6 +1183,41 @@ gh-611 defect this project ships a checker for.
 The generated `create()`'s Doxygen says `May be NULL (Python: None).` on a
 nullable handle, so the contract is visible where the author writes the body
 that has to honour it.
+
+**`default_raw`: leaving the handle out means something C defines** (gh-3159).
+Name the C expression that returns it, and the argument becomes omittable:
+
+```toml
+[[receiver.init_params]]
+name        = "frame"
+type        = "const frame_desc_t *"
+capsule     = "proj.frame"
+header      = "frame.h"               # declares standard_frame() too
+default_raw = "standard_frame ()"
+doc         = "The frame to look for. Left out: the standard's own frame."
+```
+
+```python
+Receiver()            # C receives standard_frame ()
+Receiver(None)        # C receives NULL -- "no frame"
+Receiver(desc)        # borrows the handle
+```
+
+```python
+def __init__(self, frame: object | None = ...) -> None: ...
+```
+
+- The expression is evaluated at each construction. jm never frees what it
+    returns and keeps no reference to it, so it has to return a pointer that
+    outlives the object: a `static` one, usually.
+- It has to be declared in the object's core header, through `header` or an
+    `#include` of your own, and its library linked (`depends_on`).
+- The docstring's `Parameters` entry names the expression, with `doc` under
+    it. The generated C smoke test constructs with the same expression.
+- The argument keeps its declared place among the optional ones. One without
+    `default_raw` is still required, and is placed ahead of them.
+- It goes on an `object` parameter as well, and on a view's own
+    `init_params`. `required = true` beside it is refused, and so is `default`.
 
 #### `object`: naming another generated class instead of its capsule
 

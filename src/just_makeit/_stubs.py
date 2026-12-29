@@ -1138,6 +1138,9 @@ def _build_class_docstring(
                 continue
             if ctype.startswith("string_enum:"):
                 py_d = f'"{dflt}"' if dflt else ""
+            elif len(rest) > 7 and rest[7]:
+                # gh-3159: a handle's default is C, named as written.
+                py_d = str(rest[0])
             elif ctype in T._CTYPE_META or ctype.endswith("[]"):
                 # gh-2703: a scalar's clause is a method param's (gh-2679),
                 # so a `default_raw` constant -- C the signature can only
@@ -1864,7 +1867,7 @@ def _obj_stub(cfg: dict, obj: str, pkg: str = "", module: str = "") -> str:
             is_required_array = t.endswith("[]") and not optional and not dflt
             # gh-845: a capsule init-param is required-POSITIONAL whatever its
             # nullability — `_context/_state.py`'s `required_entries` adds
-            # every capsule unconditionally, so the binding puts it before the
+            # every capsule with no `default_raw` (gh-3159), so the binding puts it before the
             # `|` either way. Tested directly rather than inferred from
             # `required`, which caught it only by accident while every capsule
             # was also mandatory. gh-805 §H made a nullable one `required =
@@ -1896,6 +1899,11 @@ def _obj_stub(cfg: dict, obj: str, pkg: str = "", module: str = "") -> str:
                 # third time.
                 _ocls = param[19] if len(param) > 19 else ""
                 _base = _ocls or "object"
+                if param[3]:
+                    # gh-3159: omittable, so it keeps its declared place
+                    # after the required ones, as in the kwlist.
+                    parts_init.append(f"{n}: {_base} | None = ...")
+                    continue
                 req_parts.append(
                     f"{n}: {_base} | None" if not required else f"{n}: {_base}"
                 )
