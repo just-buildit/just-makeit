@@ -1,5 +1,30 @@
 ## [Unreleased]
 
+## [0.147.0] — 2026-12-29
+
+### Added
+
+- **A row of a `record_dtype` array reads its fields with a dot**: `rows[0].n`
+    as well as `rows[0]["n"]`. The array is still a plain `ndarray` and its
+    dtype still equals the same fields without it; its `repr` now names
+    `numpy.record`. A field named like an
+    attribute numpy's scalars have (`flags`, `data`, `size`) needs the brackets.
+    An existing project gets it from `jm apply`, and until then `jm status`
+    reports a standalone object's binding as STALE.
+
+### Fixed
+
+- **A full disk no longer reads as drift.** `jm status` names the directory
+    that is full, says nothing was compared, and points to `TMPDIR`.
+
+- **`jm status` copies less, and leaves nothing in the temporary directory**
+    (gh-3135). A file over 16 KiB of a kind jm never reads (benchmark records,
+    images, a built site, a tool's cache) is empty in the copy. A `status` or
+    `apply` that is stopped by `SIGTERM` or `SIGHUP` cleans up first, and any
+    command so stopped puts the project back. What `SIGKILL` leaves is removed
+    by the next run, except on Windows. Folders an older jm left are not
+    touched: delete `jm-status-*` and `jm-apply-*` once no `jm` is running.
+
 ## [0.146.0] — 2026-12-27
 
 ### Added
