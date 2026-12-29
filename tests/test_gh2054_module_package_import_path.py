@@ -147,6 +147,12 @@ def tree(tmp_path_factory):
         _ok(root, "module", "fx")
         _ok(root, "function", "fx_run", "--module", "fx")
 
+        # gh-3157: a record of the module whose `package` is set, so the
+        # path another module would import its type from is asked for.
+        _ok(root, "function", "o_rec", *_M, "--return-type", "rec_t",
+            "--single", "--record-name", "Rec",
+            "--result-field", "x:double")  # fmt: skip
+
         def _declare(cfg: dict) -> None:
             # An authored class doc is what renders the runtime class block.
             cfg["o"]["doc"] = "An o."
