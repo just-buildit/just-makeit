@@ -292,6 +292,18 @@ def test_state_round_trips(make):
     assert b.get_state() == blob
 
 
+@pytest.mark.parametrize("make", [Osc, Mo, Ho])
+@pytest.mark.parametrize("blob", [b"", b"x" * 3, b"x" * 999])
+def test_a_blob_of_the_wrong_length_names_both_lengths(make, blob):
+    # gh-3162
+    a = make()
+    kept = a.get_state()
+    says = f"got {len(blob)} bytes, this object needs {a.state_bytes()};"
+    with pytest.raises(ValueError, match=says):
+        a.set_state(blob)
+    assert a.get_state() == kept
+
+
 def test_the_blob_carries_every_declared_field():
     import numpy as np
 
