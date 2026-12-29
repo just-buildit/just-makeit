@@ -1402,12 +1402,7 @@ def serializable_triplet_parts(
             f' "set_state expects bytes");\n'
             f"        return NULL;\n"
             f"    }}\n"
-            f"    if ((size_t)PyBytes_GET_SIZE(arg)"
-            f" != {csym}_state_bytes(self->handle)) {{\n"
-            f"        PyErr_SetString(PyExc_ValueError,"
-            f' "state blob size mismatch");\n'
-            f"        return NULL;\n"
-            f"    }}\n"
+            + set_state_size_c(f"{csym}_state_bytes(self->handle)")
             + set_state_check_c(
                 f"{csym}_set_state(self->handle, PyBytes_AS_STRING(arg))",
                 status_errors,
@@ -1454,6 +1449,60 @@ def serializable_triplet_parts(
 #: What a serializable ``set_state`` raises when its core refuses the blob
 #: and no ``set_state_status_errors`` row names the status.
 SET_STATE_REJECTED = "set_state rejected the blob"
+
+
+def set_state_size_c(size_call: str) -> str:
+    """The C refusing a state blob of the wrong length, for both faces.
+
+    gh-3162. The length is tested before the core sees the blob, so this is
+    the message a reader gets for a state from another version of the
+    library, from an object built with other arguments, or cut short. It
+    said "state blob size mismatch" and neither length. jm cannot say WHICH
+    cause: only the core knows what its blob holds.
+
+    One emitter for the object binding (`serializable_triplet_parts`) and a
+    ``kind = "handle"`` module's, which each carried the text.
+
+    Examples
+    --------
+    >>> print(set_state_size_c("f_state_bytes(h)"), end="")
+        size_t _need = f_state_bytes(h);
+        if ((size_t)PyBytes_GET_SIZE(arg) != _need) {
+            PyErr_Format(PyExc_ValueError,
+                         "state blob size mismatch: got %zd bytes, this object"
+                         " needs %zu; it was saved by another version or with"
+                         " another configuration, or it is damaged",
+                         PyBytes_GET_SIZE(arg), _need);
+            return NULL;
+        }
+    """
+    pad = " " * 21
+    return (
+        f"    size_t _need = {size_call};\n"
+        "    if ((size_t)PyBytes_GET_SIZE(arg) != _need) {\n"
+        "        PyErr_Format(PyExc_ValueError,\n"
+        f'{pad}"state blob size mismatch: got %zd bytes, this object"\n'
+        f'{pad}" needs %zu; it was saved by another version or with"\n'
+        f'{pad}" another configuration, or it is damaged",\n'
+        f"{pad}PyBytes_GET_SIZE(arg), _need);\n"
+        "        return NULL;\n"
+        "    }\n"
+    )
+
+
+def set_state_size_c_before_3162(size_call: str) -> str:
+    """`set_state_size_c` as jm wrote it before gh-3162.
+
+    Kept to recognise jm's own earlier wrapper in a fragment on disk
+    (`_object._earlier_set_state`), so `jm apply` can replace it.
+    """
+    return (
+        f"    if ((size_t)PyBytes_GET_SIZE(arg) != {size_call}) {{\n"
+        '        PyErr_SetString(PyExc_ValueError, "state blob size'
+        ' mismatch");\n'
+        "        return NULL;\n"
+        "    }\n"
+    )
 
 
 def set_state_check_c(call: str, rows: "list[dict] | None" = None) -> str:

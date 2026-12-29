@@ -3131,6 +3131,8 @@ def jm_owned_functions(
       the element contract asserts the new one.
     - gh-2918: the stream generator's glue (`_is_stream_glue`), which
       calls the producer method the manifest resolves.
+    - gh-3162: a ``set_state`` that is jm's own earlier text
+      (`_earlier_set_state`), whose refusal named neither length.
 
     A teardown that parks is taken from the render only where the text it
     lands in declares `PARK_FIELD`. *into* is the fresh render for a verb,
@@ -3204,7 +3206,13 @@ def jm_owned_functions(
     _rendered = _extract_c_function_bodies(rendered)
     _streams = any("StreamIter" in n for n in _rendered)
     stream = tuple(n for n in _rendered if _is_stream_glue(n, _streams))
-    return teardown + _record.dtype_builders(rendered) + shared + stream
+    return (
+        teardown
+        + _record.dtype_builders(rendered)
+        + shared
+        + stream
+        + _earlier_set_state(ctx, _rendered, kept)
+    )
 
 
 #: One struct member declaration, its name captured. Read on comment-masked
@@ -3479,6 +3487,41 @@ def _declares_inflight(text: str) -> bool:
         )
         is not None
     )
+
+
+def _earlier_set_state(
+    ctx: dict, rendered: "dict[str, str]", kept: "dict[str, str]"
+) -> "tuple[str, ...]":
+    """The ``set_state`` wrapper in *kept*, when it is jm's from before
+    gh-3162 and so jm's to replace.
+
+    A fragment keeps the bodies it has, so without this only a new object
+    would ever say which lengths did not match. Earlier jm's body is the
+    current render with the earlier length test in it. Its code is compared
+    token for token (`_docsync._norm_unit`), and its strings as well, which
+    that masks: a message the author reworded is the author's.
+    """
+    from ._context._methods import (
+        set_state_size_c,
+        set_state_size_c_before_3162,
+    )
+    from ._docsync import _norm_unit
+
+    name = f"{ctx['ComponentW']}_set_state"
+    if name not in kept or name not in rendered:
+        return ()
+    size = f"{ctx['csym']}_state_bytes(self->handle)"
+    was = rendered[name].replace(
+        set_state_size_c(size), set_state_size_c_before_3162(size)
+    )
+
+    def strings(text: str) -> "list[str]":
+        # A formatter splits a long literal in two; C joins them again.
+        joined = re.sub(r'"\s*"', "", text)
+        return re.findall(r'"(?:[^"\\\\]|\\\\.)*"', joined)
+
+    same = _norm_unit(kept[name]) == _norm_unit(was)
+    return (name,) if same and strings(kept[name]) == strings(was) else ()
 
 
 def _relent_teardown(
