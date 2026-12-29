@@ -1013,7 +1013,7 @@ def function_record_errors(cfg: dict) -> "list[str]":
         conflict = _record.name_conflict(module_record_regs(cfg, mid, ""))
         if conflict:
             errors.append(f"[module.{mid}] {conflict}")
-    return errors
+    return errors + record_import_errors(cfg)
 
 
 def module_record_regs(
@@ -1074,6 +1074,180 @@ def module_record_regs(
         )
     out += _record.function_registrations(resolved_functions(cfg, module))
     return out
+
+
+class _RecordUnit(NamedTuple):
+    """One extension module and the records it publishes (gh-3157)."""
+
+    label: str  # how the manifest spells it: ``[module.x]`` or ``[obj]``
+    package: str  # the path its classes are imported from
+    extension: str  # the C extension that creates them
+    regs: list  # `module_record_regs`
+
+
+def _record_unit(cfg: dict, module: str, object_name: str) -> _RecordUnit:
+    """The unit *module*, or the standalone *object_name*, is built into.
+
+    >>> _record_unit({"project": {"name": "p"}, "module": {"m": {}}},
+    ...              "m", "")[:3]
+    ('[module.m]', 'p.m', 'p.m.m')
+    >>> _record_unit({"project": {"name": "p"}, "o": {}}, "", "o")[:3]
+    ('[o]', 'p.o', 'p.o')
+    """
+    from ._docstring import class_import_path
+
+    pkg = project_name(cfg).replace("-", "_")
+    regs = module_record_regs(cfg, module, object_name)
+    if not module:
+        path = f"{pkg}.{object_name}"
+        return _RecordUnit(f"[{object_name}]", path, path, regs)
+    path = class_import_path(pkg, module_package_resolved(cfg, module))
+    leaf = module_paths(module).leaf
+    return _RecordUnit(f"[module.{module}]", path, f"{path}.{leaf}", regs)
+
+
+def _record_units(cfg: dict) -> "list[_RecordUnit]":
+    """Every unit of the project that publishes a record, modules first."""
+    units = [_record_unit(cfg, m, "") for m in modules(cfg)]
+    units += [
+        _record_unit(cfg, "", c)
+        for c in components(cfg)
+        if not module_of(cfg, c)
+    ]
+    return [u for u in units if u.regs]
+
+
+def _record_sources(
+    unit: _RecordUnit, units: "list[_RecordUnit]"
+) -> "dict[str, tuple]":
+    """``name -> (unit, reg)`` for each record *unit* takes from another.
+
+    A record is another unit's when one of *unit*'s rows names that unit's
+    import path as its ``record_module`` and a row THERE defines a record of
+    the name: with no ``record_module``, or with that unit's own. One such
+    row decides for the whole unit, since a ``.so`` holds one type per name
+    (`_record.resolve`).
+    """
+    out: dict[str, tuple] = {}
+    for reg in unit.regs:
+        if not reg.module or reg.module == unit.package or reg.name in out:
+            continue
+        for other in units:
+            if other.package != reg.module:
+                continue
+            for theirs in other.regs:
+                if theirs.name == reg.name and theirs.module in (
+                    "",
+                    other.package,
+                ):
+                    out.setdefault(reg.name, (other, theirs))
+    return out
+
+
+def record_imports(cfg: dict, module: str, object_name: str = "") -> dict:
+    """``record name -> RecordImport`` for each record this binding imports.
+
+    gh-3157. ``record_module`` used to set only the name a record type
+    reports, so two modules returning one C struct each built a class
+    claiming to be ``p.ber.Rate``, and ``isinstance`` across them was false.
+    Naming another module OF THE SAME PROJECT that defines the record now
+    means that module's class. A ``record_module`` that names anything else
+    -- this module, the project's root, a package jm does not build -- sets
+    the name alone, as before.
+
+    *module* is the module id, or ``""`` with the standalone *object_name*.
+
+    >>> row = {"name": "f", "single": True, "record_name": "Rate",
+    ...        "record_module": "p.ber",
+    ...        "result_fields": [{"name": "x", "type": "double"}]}
+    >>> cfg = {"project": {"name": "p"},
+    ...        "module": {"ber": {"functions": [row]},
+    ...                   "wfm": {"functions": [row]}}}
+    >>> record_imports(cfg, "wfm")["Rate"].extension
+    'p.ber.ber'
+    >>> record_imports(cfg, "ber")
+    {}
+    """
+    from ._record import RecordImport
+
+    if not module and object_name not in cfg:
+        return {}
+    unit = _record_unit(cfg, module, object_name)
+    if all(r.module in ("", unit.package) for r in unit.regs):
+        return {}
+    return {
+        name: RecordImport(src.package, src.extension)
+        for name, (src, _reg) in _record_sources(
+            unit, _record_units(cfg)
+        ).items()
+    }
+
+
+def record_import_errors(cfg: dict) -> "list[str]":
+    """Every shared record the project cannot build (gh-3157).
+
+    Two refusals. The fields differ from the defining module's: the binding
+    would fill one struct's columns into a type made for another. And two
+    modules that take records from each other: each imports the other while
+    it is itself being imported, so neither can finish.
+    """
+    units = _record_units(cfg)
+    if all(r.module in ("", u.package) for u in units for r in u.regs):
+        return []
+
+    def shape(reg) -> str:
+        return ", ".join(f"{n}:{t}" for n, t in reg.shape) or "(no fields)"
+
+    errors: list[str] = []
+    needs: dict[str, set[str]] = {}
+    for unit in units:
+        sources = _record_sources(unit, units)
+        needs[unit.label] = {src.label for src, _ in sources.values()}
+        for reg in unit.regs:
+            if reg.name not in sources:
+                continue
+            src, theirs = sources[reg.name]
+            if reg.shape != theirs.shape:
+                errors.append(
+                    f"{unit.label} record '{reg.name}' is {src.package}'s "
+                    f"(record_module), but the fields differ:\n"
+                    f"  {src.label} {theirs.sid}: {shape(theirs)}\n"
+                    f"  {unit.label} {reg.sid}: {shape(reg)}\n"
+                    f"Make the result_fields agree, or give one record its "
+                    f"own record_name."
+                )
+    for label in needs:
+        path = _import_cycle(label, needs)
+        # Once per cycle, from its first member by name.
+        if path and label == min(path):
+            errors.append(
+                f"{label} modules take records from each other "
+                f"({' -> '.join([*path, label])}), so none of them can be "
+                f"imported first. Define those records in one module and "
+                f"name it as record_module in the others."
+            )
+    return errors
+
+
+def _import_cycle(start: str, needs: "dict[str, set[str]]") -> "list[str]":
+    """The path from *start* back to itself in *needs*, or ``[]``.
+
+    >>> _import_cycle("a", {"a": {"b"}, "b": {"a"}})
+    ['a', 'b']
+    >>> _import_cycle("a", {"a": {"b"}, "b": set()})
+    []
+    """
+    stack = [[start]]
+    seen: set[str] = set()
+    while stack:
+        path = stack.pop()
+        for nxt in sorted(needs.get(path[-1], ())):
+            if nxt == start:
+                return path
+            if nxt not in seen:
+                seen.add(nxt)
+                stack.append([*path, nxt])
+    return []
 
 
 def _refuse(errors: "list[str]") -> None:
