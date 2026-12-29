@@ -792,7 +792,9 @@ class TestItCompilesAndRoundTrips:
         assert proc.returncode == 0, proc.stdout + proc.stderr
         dt, itemsize, ns, values, probes = proc.stdout.strip().splitlines()
         # The exact dtype the issue asks for.
-        assert np.dtype(eval(dt, {"dtype": np.dtype})) == np.dtype(
+        assert np.dtype(
+            eval(dt, {"dtype": np.dtype, "numpy": np})
+        ) == np.dtype(
             [
                 ("n", "<u8"),
                 ("value", "<f4"),
