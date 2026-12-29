@@ -1774,7 +1774,7 @@ result_fields = [
 `isinstance(reader.fer(), my_pkg.ber.RateInterval)` is then true, and
 `my_pkg.wfm.RateInterval` is the same class. `record_module` is the path the
 defining module's classes are imported from, so a module's `package` counts.
-Declare the columns once with [`[[<obj>.records]]`](#record-dtype) and
+Declare the columns once with [`[[<obj>.records]]`](commands/extend.md#record-shapes) and
 neither row needs `result_fields`.
 
 - Importing `my_pkg.wfm` imports the extension of `my_pkg.ber`.
