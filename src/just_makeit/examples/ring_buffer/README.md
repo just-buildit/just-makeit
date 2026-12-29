@@ -196,7 +196,8 @@ q = Iq16Ring()
 iq = np.dtype([("i", "<i2"), ("q", "<i2")])
 q.write(np.array([(1, 100), (2, 101), (3, 102)], dtype=iq))  # rows of iq16_t
 w = q.wait(3)
-w.dtype          # dtype([('i', '<i2'), ('q', '<i2')])
+w.dtype          # dtype((numpy.record, [('i', '<i2'), ('q', '<i2')]))
+w[0].i           # one sample's field; w[0]["i"] is the same
 w.itemsize       # 4  == sizeof(iq16_t)
 w.shape          # (3,)  — one element per SAMPLE, not per int16
 w['i']           # array([1, 2, 3], dtype=int16)
