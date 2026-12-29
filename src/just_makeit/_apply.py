@@ -44,6 +44,7 @@ from . import _procglobal
 from . import _createonly
 from . import _libwiring
 from . import _report
+from . import _scratch
 from . import _stubs as S
 from . import _incpath as INC
 from . import _csym as CSYM
@@ -5424,7 +5425,7 @@ def _apply_manifest(
 
     from . import _object as _obj_mod
 
-    with tempfile.TemporaryDirectory(prefix="jm-apply-") as tmp:
+    with _scratch.directory(_scratch.APPLY) as tmp:
         temp_root = Path(tmp) / C.project_name(cfg)
         # The generators print progress for the throwaway temp tree; that
         # output names temp paths and would only confuse the user.

@@ -3116,6 +3116,10 @@ _LISTS_OWN = {
         1,
         "copies the private snapshot `LK.copytree` made of the project",
     ),
+    ("_scratch.py", "_sweep", "scandir"): (
+        1,
+        "lists the temporary directory, not a project",
+    ),
     ("_example.py", "_discover", "iterdir"): (1, _JMS),
     ("_vsexample.py", "_check_names_against_presets", "glob"): (2, _JMS),
     ("_app.py", "remove", "iterdir"): (1, _NAMES_ONLY),
