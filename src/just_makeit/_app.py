@@ -385,8 +385,8 @@ def _unflagged_required(cfg: dict, component: str) -> "list[str]":
 
     A parameter with no CLI form (:func:`_no_cli_form`) that the binding
     also cannot do without: an array with neither ``default = "[]"`` nor
-    ``optional`` dispatch, a path, a byte buffer, a handle, and every
-    ``--array-arg``. The app is regenerated whole, so nothing written into
+    ``optional`` dispatch, a path, a byte buffer, a handle with no
+    ``default_raw``, and every ``--array-arg``. The app is regenerated whole, so nothing written into
     it could supply one: the C face would pass the smoke test's ``NULL``
     and the Python face would leave a required argument out.
 
@@ -403,6 +403,8 @@ def _unflagged_required(cfg: dict, component: str) -> "list[str]":
             for p in init
             if _no_cli_form(p)
             and not (T.is_array_param_type(p[1]) and (p[2] or p[6]))
+            # gh-3159: a handle C has a default for.
+            and not (len(p) > 10 and p[10] and p[3])
         ]
     return [name for name, _dtype in C.array_args(cfg, component)]
 

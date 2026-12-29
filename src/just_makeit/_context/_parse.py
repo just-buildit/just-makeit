@@ -497,6 +497,7 @@ def capsule_unwrap_c(
     fail: str,
     indent: str = "    ",
     allow_none: bool = True,
+    omitted: str = "",
 ) -> str:
     """C that turns *obj_var* into a borrowed C pointer named *name*.
 
@@ -536,6 +537,12 @@ def capsule_unwrap_c(
         the C-side detach idiom. When False, the pointer is mandatory and
         ``None`` is rejected up front rather than surfacing later as a failed
         ``create()`` with nothing pointing at the cause.
+    omitted : str
+        gh-3159: the C expression the pointer takes when the argument was
+        left out, which *obj_var* says by still being ``NULL``. ``""`` when
+        leaving it out is not a case of its own. Only a constructor passes
+        it, and only with *allow_none*: a param that refuses ``None`` and
+        yet has a default is refused before it gets here.
 
     A wrong object is always a ``TypeError`` naming the pointer and the capsule
     it wants (gh-2355), on a method, a constructor and a composer's owned
@@ -602,9 +609,15 @@ def capsule_unwrap_c(
         f"{inner}    {fail}\n"
     )
     if allow_none:
+        # gh-3159: left out (NULL) and None are two answers here.
+        left_out = (
+            f"if (!{obj_var}) {{\n{i}    {name} = {omitted};\n{i}}} else "
+            if omitted
+            else ""
+        )
         return (
             f"{i}{disp}{name} = NULL;\n"
-            f"{i}if ({obj_var} != Py_None) {{\n"
+            f"{i}{left_out}if ({obj_var} != Py_None) {{\n"
             f"{body}"
             f"{i}}}"
         )
