@@ -21,7 +21,7 @@ from mypy import api as mypy_api
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from test_gh2755_function_single_record import scene_project  # noqa: E402
+from test_gh2755_function_single_record import FRAGMENT, scene_project  # noqa: E402
 
 _ERROR = re.compile(r"^(.*?):(\d+): error:")
 
@@ -38,6 +38,58 @@ z = r.no_such_field
 
 #: The one line mypy must refuse: a field the record does not declare.
 REFUSED = {8}
+
+
+#: gh-3157: a module that returns ANOTHER module's record. Its stub imports
+#: the class, so both paths name one type; the last line is refused.
+SHARED = """
+
+[module.wfm]
+objects = []
+
+[[module.wfm.functions]]
+name = "scene"
+return_type = "dp_ccsds415_scene_t"
+single = true
+record_name = "Ccsds415Scene"
+record_module = "p.ccsds"
+result_fields = [
+  { name = "chip_rate", type = "double" },
+  { name = "ratio", type = "double" },
+  { name = "start_ppm", type = "double" },
+  { name = "rate_ppm_s", type = "double" },
+]
+"""
+
+USE_SHARED = """\
+import p.ccsds
+import p.wfm
+
+r: p.ccsds.Ccsds415Scene = p.wfm.scene()
+s: p.wfm.Ccsds415Scene = p.ccsds.ccsds415_scene(1.0, 2.0, 3.0)
+z = r.no_such_field
+"""
+
+
+def test_a_shared_record_is_one_type(tmp_path, monkeypatch):
+    root, err = scene_project(tmp_path, FRAGMENT + SHARED)
+    assert not err, err
+    use = tmp_path / "use.py"
+    use.write_text(USE_SHARED, encoding="utf-8")
+    monkeypatch.setenv("MYPYPATH", str(root / "src"))
+    out, err, _ = mypy_api.run(
+        [
+            "--strict",
+            "--no-incremental",
+            "--cache-dir",
+            str(tmp_path / ".mypy_cache"),
+            str(use),
+        ]
+    )
+    errs = [m.groups() for m in map(_ERROR.match, out.splitlines()) if m]
+    assert [(Path(p).name, line) for p, line in errs] == [("use.py", "6")], (
+        out + err
+    )
 
 
 def test_the_record_return_type_checks(tmp_path, monkeypatch):
