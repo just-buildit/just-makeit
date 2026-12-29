@@ -28,8 +28,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent))
 
 from just_makeit import _config as C  # noqa: E402
 from just_makeit._keys import (  # noqa: E402
-    project_field_key_errors,
-    project_field_keys,
+    project_own_key_errors,
+    project_own_keys,
     unknown_keys,
 )
 from just_makeit._report import Refusal  # noqa: E402
@@ -100,7 +100,7 @@ def test_the_message_it_replaces_is_the_one_the_issue_quotes() -> None:
 
 class TestTheDeclarationIsRefusedWhenWrong:
     def test_a_key_jm_reads_is_refused(self) -> None:
-        (err,) = project_field_key_errors(
+        (err,) = project_own_key_errors(
             {"project": {"composer_field_keys": ["cli", "doc"]}}
         )
         assert "`doc`" in err and "jm reads" in err
@@ -108,14 +108,14 @@ class TestTheDeclarationIsRefusedWhenWrong:
     def test_a_source_only_key_jm_reads_is_refused(self) -> None:
         """``copy_fn`` is read on a SOURCE field only; it is still a jm key
         on a row the list applies to."""
-        (err,) = project_field_key_errors(
+        (err,) = project_own_key_errors(
             {"project": {"composer_field_keys": ["copy_fn"]}}
         )
         assert "`copy_fn`" in err
 
     @pytest.mark.parametrize("value", ["cli", ["cli", 3], {"cli": 1}])
     def test_a_malformed_value_is_refused(self, value: object) -> None:
-        (err,) = project_field_key_errors(
+        (err,) = project_own_key_errors(
             {"project": {"composer_field_keys": value}}
         )
         assert "must be a list of key names" in err
@@ -126,7 +126,7 @@ class TestTheDeclarationIsRefusedWhenWrong:
         a list declares no key rather than every character of a string."""
         cfg = _declared(None)
         cfg["project"] = {"composer_field_keys": value}
-        assert project_field_keys(cfg) == frozenset()
+        assert project_own_keys(cfg) == {}
         assert ("composer source field", "cli") in _keys_reported(cfg)
 
     def test_load_refuses_it(self, tmp_path: pathlib.Path) -> None:

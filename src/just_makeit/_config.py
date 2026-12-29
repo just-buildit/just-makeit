@@ -529,15 +529,15 @@ def load(root: Path) -> dict:
         _refuse(set_state_errors)
     from ._keys import (
         default_raw_errors,
-        project_field_key_errors,
+        project_own_key_errors,
         warn_unknown_keys,
     )
 
-    # gh-1752: a project-declared field key jm itself reads is a mistake, and
-    # the walk below would take the declaration at its word.
-    field_key_errors = project_field_key_errors(cfg)
-    if field_key_errors:
-        _refuse(field_key_errors)
+    # gh-1752, gh-3168: a project-declared key jm itself reads is a mistake,
+    # and the walk below would take the declaration at its word.
+    own_key_errors = project_own_key_errors(cfg)
+    if own_key_errors:
+        _refuse(own_key_errors)
     # gh-2709: an init-param's `default_raw` on a parameter that does not
     # read it. Warned about, it exited 0 and the argument rendered required.
     raw_errors = default_raw_errors(cfg)

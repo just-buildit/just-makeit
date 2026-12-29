@@ -1051,7 +1051,20 @@ COMPOSER_SOURCE_FIELD_KEYS = COMPOSER_FIELD_KEYS | frozenset(
 #: none of them, and warning on every one buried a real typo among ~20 lines
 #: of expected noise per apply. A declared name is skipped on these rows ONLY,
 #: so every other unknown key -- a misspelt jm key above all -- still warns.
-PROJECT_FIELD_VOCABS = ("composer field", "composer source field")
+#:
+#: gh-3168: ``[project] method_keys`` is the same thing for a method entry --
+#: a note the project's own gate reads there. Each list names the rows it is
+#: about, for the refusal, and the vocabularies it extends.
+PROJECT_OWN_KEYS: "dict[str, tuple[str, tuple[str, ...]]]" = {
+    "composer_field_keys": (
+        "composer field row",
+        ("composer field", "composer source field"),
+    ),
+    "method_keys": (
+        "method entry",
+        ("method", "handle method", "capsule method", "composer method"),
+    ),
+}
 COMPOSER_COMPUTED_KEYS = frozenset({"name", "type", "fn", "doc"})
 COMPOSER_SOURCE_KEYS = frozenset(
     {
@@ -1384,19 +1397,19 @@ class Unknown:
 
 
 def _check(
-    kind: str, where: str, table: dict, own: frozenset = frozenset()
+    kind: str, where: str, table: dict, own: "dict | None" = None
 ) -> list:
     """Collect the unrecognised keys of one table.
 
     Keys beginning with ``_`` are transient render state (``_doc_blocks``) and
     are never manifest-authored, so they are skipped exactly as ``_dump``
-    skips them. ``own`` is the keys the project declared as its own on this
-    table (gh-1752, :func:`project_field_keys`); they are skipped too.
+    skips them. ``own`` is the keys the project declared as its own, by table
+    kind (gh-1752, :func:`project_own_keys`); this kind's are skipped too.
     """
-    valid = KIND_KEYS[kind]
+    valid = KIND_KEYS[kind] | (own or {}).get(kind, frozenset())
     out = []
     for key in table:
-        if key.startswith("_") or key in valid or key in own:
+        if key.startswith("_") or key in valid:
             continue
         valid_for = tuple(
             k for k, keys in KIND_KEYS.items() if k != kind and key in keys
@@ -1418,13 +1431,15 @@ def _accepted_keys(kind: str) -> frozenset:
     return KIND_KEYS.get(f"{kind} module", frozenset())
 
 
-def project_field_keys(cfg: dict) -> frozenset:
-    """The keys a project declared as its own on composer field rows.
+def project_own_keys(cfg: dict) -> "dict[str, frozenset]":
+    """The keys a project declared as its own, by the table kind they are on.
 
-    gh-1752. ``[project] composer_field_keys`` names the keys a project's own
-    generator reads off ``source.fields`` / ``segment.fields`` rows. jm reads
-    none of them, keeps them on a save as it keeps every key (gh-2045), and
-    stops warning that they have no effect -- on those rows only.
+    gh-1752, gh-3168. ``[project] composer_field_keys`` names the keys a
+    project's own generator reads off ``source.fields`` / ``segment.fields``
+    rows; ``[project] method_keys`` names the ones its own tools read off a
+    method entry. jm reads none of them, keeps them on a save as it keeps
+    every key (gh-2045), and stops warning that they have no effect -- on
+    those rows only (:data:`PROJECT_OWN_KEYS`).
 
     Parameters
     ----------
@@ -1433,46 +1448,57 @@ def project_field_keys(cfg: dict) -> frozenset:
 
     Returns
     -------
-    frozenset of str
-        The declared names; empty when the key is absent. A malformed value
-        contributes nothing here: :func:`project_field_key_errors` refuses it
-        first, in ``_config.load``.
+    dict of str to frozenset of str
+        The declared names under each :data:`KIND_KEYS` kind they apply to;
+        empty when no list is declared. A malformed value contributes nothing
+        here: :func:`project_own_key_errors` refuses it first, in
+        ``_config.load``.
 
     Examples
     --------
     >>> cfg = {"project": {"composer_field_keys": ["cli", "json"]}}
-    >>> sorted(project_field_keys(cfg))
+    >>> sorted(project_own_keys(cfg)["composer field"])
     ['cli', 'json']
-    >>> project_field_keys({"project": {}})
-    frozenset()
+    >>> own = project_own_keys({"project": {"method_keys": ["caller_data"]}})
+    >>> own["method"]
+    frozenset({'caller_data'})
+    >>> project_own_keys({"project": {}})
+    {}
     """
-    value = (cfg.get("project") or {}).get("composer_field_keys", [])
-    if not isinstance(value, list):
-        return frozenset()
-    return frozenset(k for k in value if isinstance(k, str))
+    proj = cfg.get("project") or {}
+    own: "dict[str, frozenset]" = {}
+    for name, (_, kinds) in PROJECT_OWN_KEYS.items():
+        value = proj.get(name)
+        if not isinstance(value, list):
+            continue
+        keys = frozenset(k for k in value if isinstance(k, str))
+        own.update(dict.fromkeys(kinds, keys))
+    return own
 
 
-def project_field_key_errors(cfg: dict) -> list:
-    """Why ``[project] composer_field_keys`` cannot be honoured, if it cannot.
+def project_own_key_errors(cfg: dict) -> list:
+    """Why a ``[project]`` list of own keys cannot be honored, if it cannot.
 
-    gh-1752. Two refusals:
+    gh-1752, gh-3168. Two refusals, for each list in
+    :data:`PROJECT_OWN_KEYS`:
 
     - the value is not a list of strings -- there is no name to skip;
-    - a listed name is one jm READS on a composer field row (``doc``,
+    - a listed name is one jm READS on a row the list is about (``doc``,
       ``copy_fn``, ...). Declaring it the project's would claim jm ignores a
-      key that changes what jm generates, and would hide nothing: a key jm
-      reads never warns. Listing it is a mistake, said so.
+      key that changes what jm generates, and would hide a misplaced one: a
+      key jm reads on a handle's method and not on an object's still warns
+      on the object's. Listing it is a mistake, said so.
 
     Returns
     -------
     list of str
-        One sentence per problem; empty when the declaration is sound.
+        One sentence per problem; empty when the declarations are sound.
 
     Examples
     --------
-    >>> project_field_key_errors({"project": {"composer_field_keys": ["cli"]}})
+    >>> project_own_key_errors({"project": {"composer_field_keys": ["cli"]}})
     []
-    >>> (err,) = project_field_key_errors(
+    >>> (err,) = project_own_key_errors(
     ...     {"project": {"composer_field_keys": ["cli", "doc"]}}
     ... )
     >>> print(err)  # doctest: +NORMALIZE_WHITESPACE
@@ -1481,28 +1507,30 @@ def project_field_key_errors(cfg: dict) -> list:
     list.
     """
     proj = cfg.get("project") or {}
-    if "composer_field_keys" not in proj:
-        return []
-    value = proj["composer_field_keys"]
-    if not isinstance(value, list) or not all(
-        isinstance(k, str) for k in value
-    ):
-        return [
-            "[project] composer_field_keys must be a list of key names, "
-            f"got {value!r}"
+    errors = []
+    for name, (row, kinds) in PROJECT_OWN_KEYS.items():
+        if name not in proj:
+            continue
+        value = proj[name]
+        if not isinstance(value, list) or not all(
+            isinstance(k, str) for k in value
+        ):
+            errors.append(
+                f"[project] {name} must be a list of key names, got {value!r}"
+            )
+            continue
+        jm_reads = frozenset().union(*(KIND_KEYS[k] for k in kinds))
+        errors += [
+            f"[project] {name} lists `{k}`, which jm reads on a {row}; it "
+            "cannot be declared the project's own. Remove it from the list."
+            for k in value
+            if k in jm_reads
         ]
-    jm_reads = frozenset().union(*(KIND_KEYS[v] for v in PROJECT_FIELD_VOCABS))
-    return [
-        f"[project] composer_field_keys lists `{k}`, which jm reads on a "
-        "composer field row; it cannot be declared the project's own. "
-        "Remove it from the list."
-        for k in value
-        if k in jm_reads
-    ]
+    return errors
 
 
 def _check_dict_subtables(
-    kind: str, mod: str, data: dict, own: frozenset = frozenset()
+    kind: str, mod: str, data: dict, own: "dict | None" = None
 ) -> list:
     """Collect the unrecognised keys of a kind module's TABLE sub-tables.
 
@@ -1548,16 +1576,14 @@ def _check_dict_subtables(
                 continue
             where = f"{mod}.{tbl}.{inner}"
             rows = val if isinstance(val, list) else [val]
-            # gh-1752: the project's own keys apply to its field rows only.
-            skip = own if nvocab in PROJECT_FIELD_VOCABS else frozenset()
             for row in rows:
                 if isinstance(row, dict):
-                    found += _check(nvocab, where, row, skip)
+                    found += _check(nvocab, where, row, own)
     return found
 
 
 def _check_kind_module(
-    mod: str, data: dict, own: frozenset = frozenset()
+    mod: str, data: dict, own: "dict | None" = None
 ) -> list:
     """Collect the unrecognised keys of one ``kind``-bearing module (gh-1114).
 
@@ -1604,7 +1630,7 @@ def _check_kind_module(
             if not isinstance(row, dict):
                 continue
             where = f"{mod}.{tbl}[{row.get('name', row.get('fn', '?'))}]"
-            found += _check(vocab, where, row)
+            found += _check(vocab, where, row, own)
             # Nested inline-table arrays: a method's `args`, a getter's
             # `fields`. They carry the shapes most likely to be typo'd.
             for nested, nvocab in (
@@ -1650,7 +1676,7 @@ def unknown_keys(cfg: dict) -> list:
     # `[app]` key as an unknown object key.
     from ._config import components, declared_methods
 
-    own = project_field_keys(cfg)
+    own = project_own_keys(cfg)
     found: list = []
     # gh-2606: the top-level `[[enum]]` rows, first because every face
     # reads them.
@@ -1710,7 +1736,7 @@ def unknown_keys(cfg: dict) -> list:
         for table, entry in declared_methods({name: section}):
             owner = table.removesuffix(".methods")
             where = f"{owner}.{entry.get('name', '?')}"
-            found += _check("method", where, entry)
+            found += _check("method", where, entry, own)
             # `C.load` read `extra_args` as `params` (gh-2208).
             for p in _entries(entry, "params"):
                 found += _check("param", f"{where}({p.get('name', '?')})", p)
