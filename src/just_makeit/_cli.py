@@ -878,13 +878,17 @@ def main() -> None:
     """
     from ._report import Refusal
     from . import _links
+    from . import _scratch
     from . import _undo
 
     args = sys.argv[1:]
     creates = bool(args) and COMMANDS.get(args[0]) == CREATES
     try:
         # gh-2947: outermost, so what the undo guard puts back is asked too.
+        # gh-3135: and outside both, so a command that is stopped puts back
+        # and cleans up before it ends.
         with (
+            _scratch.stoppable(),
             _links.confined(_confinement(args)),
             _undo.guard(_project_changed_by(args), creates=creates),
         ):

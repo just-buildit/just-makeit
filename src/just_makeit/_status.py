@@ -81,7 +81,6 @@ import io
 import json
 import shutil
 import sys
-import tempfile
 import textwrap
 from pathlib import Path
 
@@ -93,6 +92,7 @@ from . import _docsync
 from . import _fmtprobe
 from . import _pyfmt
 from . import _report
+from . import _scratch
 from . import _stubs
 from . import _csym as CSYM
 from . import _textio
@@ -663,7 +663,10 @@ def run(
     racing_entries: list[tuple[str, bool]] = []
     superseded_pairs: "list[tuple[str, str]]" = []
     relocating_pairs: "set[tuple[str, str]]" = set()
-    with tempfile.TemporaryDirectory(prefix="jm-status-") as tmp:
+    with (
+        _scratch.or_full("jm status"),
+        _scratch.directory(_scratch.STATUS) as tmp,
+    ):
         # gh-764: `root.name` is "" for a relative root — `jm status` run as
         # `_status.run(Path("."))` collapsed the scratch path onto the temp
         # directory itself and died in `copytree` with FileExistsError.
@@ -685,10 +688,17 @@ def run(
         # nothing can move under it, and `_COPY_IGNORE` has already kept the
         # caches and build trees out of both.
         snap = Path(tmp) / "snapshot" / _name
+        # gh-3135: a large file jm never looks inside is empty in both
+        # copies, so it is there to be named and equal to itself.
+        _named = "\n".join(
+            p.read_text(encoding="utf-8", errors="replace")
+            for p in C.manifest_files(root)
+        )
         LK.copytree(
             root,
             snap,
             ignore=functools.partial(_COPY_IGNORE, root),
+            copy_function=functools.partial(_scratch.copy, named=_named),
             why=_COPY_WHY,
         )
         shutil.copytree(snap, scratch, symlinks=True)
@@ -763,6 +773,8 @@ def run(
                 _replay_err.getvalue().strip()
                 or _replay_out.getvalue().strip()
             )
+            # gh-3135: a disk that filled up is not a refused manifest.
+            _scratch.room(tmp)
             if isinstance(_exc, Refusal):
                 _why = "\n".join(filter(None, [_why, _exc.report()]))
             print(
@@ -785,6 +797,7 @@ def run(
             raise SystemExit(_code if isinstance(_code, int) else 1) from None
         finally:
             _obj._FRAGMENT_ROOT_OVERRIDE = None
+        _scratch.room(tmp)
 
         # gh-1361: the link-check table is derived from the binding, and the
         # scratch copy above swapped every unreconciled fragment for a fresh
