@@ -446,14 +446,15 @@ def context_pyi(name: str) -> "list[str]":
 
     >>> context_pyi("Clock")[0]
     '    def __enter__(self) -> Clock:'
+    >>> sig = next(ln for ln in context_pyi("Clock") if "__exit__" in ln)
+    >>> sig.count("self"), sig.endswith("/) -> None:")
+    (1, True)
     """
     from ._stubs import positional_only
 
     gm = glue_methods(name, close_name="close")
     enter, leave = gm["__enter__"], gm["__exit__"]
-    sig = positional_only(
-        leave.pyi_params(defaults=True), "METH_VARARGS", "self"
-    )
+    sig = positional_only(leave.pyi_params(defaults=True), "METH_VARARGS")
     return [
         f"    def __enter__(self) -> {name}:",
         *enter.pyi_doc(),
