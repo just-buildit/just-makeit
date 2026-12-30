@@ -35,6 +35,7 @@ from typing import NamedTuple
 from . import _types as T
 from ._keys import is_set
 from ._docstring import struct_member_doc
+from ._outbuf import sizing_param
 from ._keys import truthy
 
 
@@ -158,13 +159,12 @@ def consumed_fn_why_not(m: dict, what: str) -> str:
     every face refuses the same declarations. Each refusal is a key that
     would otherwise be stored and then do nothing:
 
-    - the method is not a list of records. Only that shape's kernel fills a
-      fixed ``result`` buffer and returns the count, so only it can stop
-      short of its input; a ``single`` record, a record array or a plain
-      result has no records to concatenate across calls.
-    - the method has no array input (``arg_type`` void). What is re-offered
-      is the unconsumed rest of the input block; params ride along unchanged,
-      so without a block there is nothing to advance.
+    - the method is neither a list of records, whose binding offers the rest
+      again, nor ``variable_output``, whose binding raises when input is left
+      (gh-3175). No other shape's kernel fills a buffer and can stop short.
+    - the method has no array input. What is re-offered is the rest of the
+      ``arg_type`` block; a ``variable_output`` method may take its input as
+      an array param, the one its output is sized from.
     - the value is not a C identifier: it is emitted as a call.
 
     Examples
@@ -175,6 +175,14 @@ def consumed_fn_why_not(m: dict, what: str) -> str:
     ''
     >>> consumed_fn_why_not({**ok, "single": True}, "m").split(":")[0]
     'm'
+    >>> vo = {"variable_output": True, "consumed_fn": "f"}
+    >>> consumed_fn_why_not({**vo, "arg_type": "float"}, "m")
+    ''
+    >>> x = [{"name": "x", "type": "float[]"}]
+    >>> consumed_fn_why_not({**vo, "params": x}, "m")
+    ''
+    >>> "no array input" in consumed_fn_why_not(vo, "m")
+    True
     >>> "no array input" in consumed_fn_why_not({**ok, "arg_type": "void"},
     ...                                         "m")
     True
@@ -187,15 +195,23 @@ def consumed_fn_why_not(m: dict, what: str) -> str:
         return ""
     from ._borrow import _is_c_identifier
 
-    if not is_record_list(m):
+    has_arg = str(m.get("arg_type", "void") or "void").strip() != "void"
+    if truthy(m.get("variable_output", False)):
+        if not has_arg and sizing_param(False, m.get("params") or []) is None:
+            return (
+                f"{what}: consumed_fn '{fn}' says how much of its input a "
+                "call took, and this method has no array input. Drop "
+                "consumed_fn."
+            )
+    elif not is_record_list(m):
         return (
             f"{what}: consumed_fn '{fn}' re-offers the input a "
             "list-of-records kernel left when its result buffer filled, "
             "and this method does not return a list of records "
-            "(result_fields with neither single nor record_dtype). Drop "
-            "consumed_fn."
+            "(result_fields with neither single nor record_dtype), nor is "
+            "it variable_output. Drop consumed_fn."
         )
-    if str(m.get("arg_type", "void") or "void").strip() == "void":
+    elif not has_arg:
         return (
             f"{what}: consumed_fn '{fn}' advances the method's input block "
             "past what the last call took, and this method has no array "
