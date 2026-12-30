@@ -25,7 +25,9 @@ key's value.
 
 from __future__ import annotations
 
+from .._docstring import authored_doc_lines, authored_docstring
 from .._docstring import docstring_literal
+from ._parse import _build_ml_doc
 from .._types import _CTYPE_META
 from .._keys import truthy
 
@@ -82,9 +84,10 @@ def make_stream_ctx(
     methods: list[dict] | None = None,
     arg_type: str = "void",
     return_type: str = "void",
-    default_block: "int | str" = 1024,
+    default_block: "int | str | dict | None" = None,
     flag: "dict[str, str] | None" = None,
     hooks: bool = True,
+    doc: str = "",
 ) -> dict[str, str]:
     """Template keys for the ``stream()`` generator + ``__iter__``.
 
@@ -94,10 +97,11 @@ def make_stream_ctx(
     ``Component`` names the C iterator type so it stays stable across
     no-state/stateful objects.
 
-    *default_block* is a number or a C constant's name. *flag*
+    *default_block* is ``stream_block_default`` as the manifest has it. *flag*
     (``{name, method}``, gh-3172) adds the keyword *name*, under which the
     iterator drives *method* instead of the producer. *hooks* off leaves
-    ``count`` and ``on_block`` out of ``stream()``.
+    ``count`` and ``on_block`` out of ``stream()``. *doc*, when given, is the
+    text both faces show for it, as written.
     """
     if not streamable:
         return dict(_EMPTY)
@@ -106,7 +110,9 @@ def make_stream_ctx(
         return dict(_EMPTY)
     name, elem = producer
     nd = _ndarray_hint(elem)
-    block = default_block
+    from .. import _config as C
+
+    block = C.stream_block(default_block, 1024)
     # gh-3172: the constant's value is C's to know, so a stub elides it.
     pyi_block = block if isinstance(block, int) else "..."
     # While an object is replayed its methods arrive one by one, so a flag
@@ -272,7 +278,7 @@ static PyAsyncMethods {ComponentW}_as_async = {{
 
     stream_iter_block = f"""\
 /* ---- Block iterator: stream() / __iter__ --------------- */
-
+{C.stream_value_check(default_block)}
 typedef struct {{
     PyObject_HEAD
     PyObject *src;       /* the {Component} instance (holds a reference) */
@@ -373,18 +379,32 @@ static PyObject *
 
 {async_obj_funcs}"""
 
+    # gh-3172: a constant's name means nothing in Python, so a signature
+    # elides it, as the stub does.
+    sig = (
+        f"stream(block={pyi_block}"
+        + (", *, count=None, on_block=None" if hooks else "")
+        + (f", {fname}=False" if alt else "")
+        + ") -> iterator."
+    )
+    authored = authored_doc_lines(doc) if doc.strip() else []
     stream_def_entry = (
         f'    {{"stream", (PyCFunction)(void *){ComponentW}_stream,\n'
         f"     METH_VARARGS | METH_KEYWORDS,\n"
-        f'     "stream(block={block}'
-        + (", *, count=None, on_block=None" if hooks else "")
-        + (f", {fname}=False" if alt else "")
-        + ') -> iterator.\\n"\n'
         + (
-            '     "Yield output blocks; on_block(b) fires after each block'
-            ' is consumed."},\n'
-            if hooks
-            else '     "Yield output blocks."},\n'
+            f"     {_build_ml_doc([sig, '', *authored])}}},\n"
+            if authored
+            else f'     "{sig}\\n"\n'
+        )
+        + (
+            ""
+            if authored
+            else (
+                '     "Yield output blocks; on_block(b) fires after each block'
+                ' is consumed."},\n'
+                if hooks
+                else '     "Yield output blocks."},\n'
+            )
         )
     )
 
@@ -434,39 +454,43 @@ static PyObject *
         )
         + (f"        {fname}: bool = False,\n" if alt else "")
         + f"    ) -> Iterator[{nd}]:\n"
-        + "        "
-        + docstring_literal(
-            f"Yield output blocks, driving ``{name}`` block by block.\n"
-            "\n"
-            f"        Parameters\n"
-            f"        ----------\n"
-            f"        block : int\n"
-            f"            Producer argument for each step (block / sample count).\n"
-            + (
-                "        count : int or None\n"
-                "            Stop after this many blocks; ``None`` streams until the\n"
-                "            producer drains (or forever, for an inexhaustible"
-                " source).\n"
-                "        on_block : callable or None\n"
-                "            Invoked as ``on_block(block)`` after each block is\n"
-                "            yielded and consumed — the seam for pacing,"
-                " back-pressure,\n"
-                "            progress, or tee-to-sink.\n"
-                if hooks
-                else ""
+        + (
+            "\n".join(authored_docstring(authored, 8))
+            if authored
+            else "        "
+            + docstring_literal(
+                f"Yield output blocks, driving ``{name}`` block by block.\n"
+                "\n"
+                f"        Parameters\n"
+                f"        ----------\n"
+                f"        block : int\n"
+                f"            Producer argument for each step (block / sample count).\n"
+                + (
+                    "        count : int or None\n"
+                    "            Stop after this many blocks; ``None`` streams until the\n"
+                    "            producer drains (or forever, for an inexhaustible"
+                    " source).\n"
+                    "        on_block : callable or None\n"
+                    "            Invoked as ``on_block(block)`` after each block is\n"
+                    "            yielded and consumed — the seam for pacing,"
+                    " back-pressure,\n"
+                    "            progress, or tee-to-sink.\n"
+                    if hooks
+                    else ""
+                )
+                + (
+                    f"        {fname} : bool\n"
+                    f"            Read through ``{alt}`` instead of ``{name}``.\n"
+                    if alt
+                    else ""
+                )
+                + f"\n"
+                f"        Yields\n"
+                f"        ------\n"
+                f"        {nd}\n"
+                f"            One output block per iteration.\n"
+                "        "
             )
-            + (
-                f"        {fname} : bool\n"
-                f"            Read through ``{alt}`` instead of ``{name}``.\n"
-                if alt
-                else ""
-            )
-            + f"\n"
-            f"        Yields\n"
-            f"        ------\n"
-            f"        {nd}\n"
-            f"            One output block per iteration.\n"
-            "        "
         )
         + "\n"
         "\n"
