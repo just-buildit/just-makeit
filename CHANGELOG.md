@@ -1,5 +1,61 @@
 ## [Unreleased]
 
+## [0.149.0] — 2026-12-30
+
+### Added
+
+- **A project can keep its own keys on a method entry without a warning**
+    (gh-3168). `[project] method_keys = ["caller_data"]` names them, as
+    `composer_field_keys` does for a composer's field rows. Any other
+    unknown key on a method still warns, and a name jm itself reads there
+    is refused.
+
+- **A method's output can be sized by more than its input's length**
+    (gh-3171). `max_out_args = ["ctrl"]`, or `jm method --max-out-arg ctrl`,
+    also passes the named parameters to `<fn>_max_out()`, in C and in the
+    Python `<method>_max_out()`. A rate converter steered by a control lost
+    every sample past its input's length, without an error. Without the key
+    the generated code is unchanged.
+
+- **`stream()` can be fitted to a project** (gh-3172).
+    `stream_block_default` names a C constant as well as a number, and a
+    composer has it too. With `{constant = "MY_BLOCK", value = 65536}` Python
+    shows the number, and the build fails when the two differ. `realtime = {..., block_seconds = 0.1}` picks the
+    block when a paced composer is given none. An object can choose its
+    reader by a flag (`stream_flag`) and leave out `count` and `on_block`
+    (`stream_hooks = false`). `stream_doc` is the docstring `stream()`
+    shows, on both.
+
+- **`module_init_fn` names a C function a module's import ends by calling**
+    (gh-3174): `int f(PyObject *m)`, on every kind of module. A library
+    installs there what its kernels need from Python.
+
+- **`consumed_fn` on a `variable_output` method** (gh-3175): the binding
+    raises `RuntimeError` with both counts when the kernel left input because
+    its output was full, with `out=` and without. Those samples were lost in
+    silence. `consumed_exact = false` leaves the counts out, for a chain
+    that has no true one. A list-of-records method still offers the rest again.
+
+### Fixed
+
+- **An object's `stream(0)` is refused** (gh-3172): `block must be > 0`. It
+    ended at once, so a full source looked empty. A `stream_block_default`
+    that is neither a positive number nor a constant's name is refused too;
+    it was read as 1024.
+
+- **Ctrl-C can end a kernel that waits without the GIL** (gh-3174). The
+    binding looks for a Python error once a `nogil` call returns, so a
+    `KeyboardInterrupt` the kernel noticed arrives as itself. It surfaced as
+    `SystemError`, or a status table's exception replaced it.
+
+- **A handle's and a composer's `__enter__` and `__exit__` have help**
+    (gh-3176), the text an object's have.
+
+- **An object used after its teardown names its class** (gh-3176):
+    `Wave is destroyed`, or `Wave is closed` where the class has `close()`,
+    as a handle's does. It said `destroyed`. The generated test of a class
+    whose teardown is renamed calls it by that name.
+
 ## [0.148.0] — 2026-12-29
 
 ### Added
