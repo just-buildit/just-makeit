@@ -62,6 +62,7 @@ def run(args: list[str]) -> None:
     # gh-805 §A2 / §B
     fn = ""
     max_out_fn = ""
+    max_out_args: list[str] = []
     error_negative = False
     status_return = False
     why = False
@@ -266,6 +267,17 @@ def run(args: list[str]) -> None:
                 )
                 sys.exit(1)
             max_out_fn = remaining[i]
+            i += 1
+        elif tok == "--max-out-arg":
+            # gh-3171: a param the capacity function is given too.
+            i += 1
+            if i >= len(remaining):
+                print(
+                    "error: --max-out-arg requires a parameter name",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+            max_out_args.append(remaining[i])
             i += 1
         elif tok == "--error-negative":
             error_negative = True
@@ -961,6 +973,7 @@ def run(args: list[str]) -> None:
         nogil=nogil,
         fn=fn,
         max_out_fn=max_out_fn,
+        max_out_args=max_out_args or None,
         error_negative=error_negative,
         status_return=status_return,
         why=why,

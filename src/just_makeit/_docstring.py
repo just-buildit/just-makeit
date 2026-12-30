@@ -1470,6 +1470,33 @@ def max_out_declared_key() -> str:
     return _MAX_OUT_DECLARED_KEY
 
 
+# gh-3171: how many parameters each `*_max_out` declaration has, for the
+# methods whose `max_out_args` say how many it must have.
+_MAX_OUT_COUNTS_KEY = "<max_out_param_counts>"
+
+
+def max_out_counts_key() -> str:
+    """The reserved key `max_out_param_counts`' result rides under."""
+    return _MAX_OUT_COUNTS_KEY
+
+
+def max_out_param_counts(
+    header_text: str, named: "frozenset[str]"
+) -> "dict[str, int]":
+    """``{name: number of parameters}`` for every ``*_max_out`` declared.
+
+    The state counts as one (gh-3171).
+
+    >>> text = "size_t a_max_out(s *x, size_t n, double c);"
+    >>> max_out_param_counts(text, frozenset({"a_max_out"}))
+    {'a_max_out': 3}
+    """
+    return {
+        m.group(1): m.group(2).count(",") + 1
+        for m in _max_out_decls(header_text, named)
+    }
+
+
 def max_out_is_state_only(doc_blocks: "dict | None", c_name: str) -> bool:
     """True when *c_name*'s declaration takes only the state (gh-761).
 

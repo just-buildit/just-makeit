@@ -45,6 +45,7 @@ from .._docstring import (
     property_doc,
     class_import_line,
     max_out_is_declared,
+    max_out_counts_key,
     max_out_is_state_only,
     render_numpy_doc,
     render_runtime_doc,
@@ -1725,6 +1726,33 @@ def make_serializable_core_ctx(
     return {"serializable_decls": decls, "serializable_impls": impls}
 
 
+def _mo_extra_doc(
+    doc_params: "list[tuple[str, str]]", extra: "list[dict]"
+) -> "list[tuple[str, str]]":
+    """The ``max_out_args`` rows of a method's documented params (gh-3171).
+
+    >>> _mo_extra_doc([("x", "NDArray"), ("c", "float")], [{"name": "c"}])
+    [('c', 'float')]
+    """
+    want = {p["name"] for p in extra}
+    return [(n, a) for n, a in doc_params if n in want]
+
+
+def mo_extra_sig(sig_parts: "list[str]", extra: "list[dict]") -> str:
+    """The ``max_out_args`` as a stub's ``<m>_max_out`` takes them (gh-3171).
+
+    Read off the method's own signature, so the two spell one parameter one
+    way; both ``.pyi`` writers call this.
+
+    >>> mo_extra_sig(["x: NDArray", "c: float = 0.5"], [{"name": "c"}])
+    ', c: float = 0.5'
+    >>> mo_extra_sig(["x: NDArray"], [])
+    ''
+    """
+    want = {p["name"] for p in extra}
+    return "".join(f", {s}" for s in sig_parts if s.split(":", 1)[0] in want)
+
+
 def _max_out_doc(
     component,
     name,
@@ -1734,6 +1762,7 @@ def _max_out_doc(
     *,
     max_out_fn: str,
     elements_per_sample: int = 1,
+    extra: "list[tuple[str, str]] | None" = None,
 ):
     """The doc for ``<name>_max_out``: header block if authored, else jm's.
 
@@ -1747,7 +1776,8 @@ def _max_out_doc(
     the accessor -- the named function's, when the method declares
     ``max_out_fn``. *name* stays the PYTHON face — ``max_out_method`` below
     renders ``<name>_max_out`` for the reader — so the two are deliberately
-    separate arguments rather than one.
+    separate arguments rather than one. *extra* is the ``max_out_args``'
+    ``(name, annotation)`` pairs (gh-3171).
     """
     blk = block_of(max_out_fn)
     gm = max_out_method(
@@ -1756,6 +1786,7 @@ def _max_out_doc(
         int(max_out_const or 0),
         elements_per_sample,
         c_fn=max_out_fn,
+        extra=extra,
     )
     if blk is not None:
         # gh-1052: through the constructor, which also records that this
@@ -1882,6 +1913,7 @@ def _max_out_call_c(
     doc_blocks: "dict | None",
     count: "str | None",
     state: str = "self->handle",
+    extra: str = "",
 ) -> str:
     """The ``<max_out_fn>(...)`` call a wrapper sizes its output with.
 
@@ -1895,7 +1927,9 @@ def _max_out_call_c(
     ``obj``. *count* is the C expression the kernel is about to be handed as
     its input length, or ``None`` for a shape with no count to mirror.
     *state* is the state pointer the kernel is handed: ``self->handle``, a
-    :class:`MethodHost`'s (gh-2259), or the benchmark's ``obj``.
+    :class:`MethodHost`'s (gh-2259), or the benchmark's ``obj``. *extra* is
+    the C arguments of the method's ``max_out_args`` (gh-3171), spelled as
+    the kernel is handed them.
 
     gh-761: the header is the source of truth for the arity. A declaration
     that takes only the state is called with only the state, whatever count
@@ -1917,9 +1951,12 @@ def _max_out_call_c(
     'h_push_max_out(self->handle)'
     >>> _max_out_call_c("h_cap", None, "BENCH_N", "obj")
     'h_cap(obj, BENCH_N)'
+    >>> _max_out_call_c("h_cap", None, "x_len", extra="ctrl")
+    'h_cap(self->handle, x_len, ctrl)'
     """
     state_only = max_out_is_state_only(doc_blocks, max_out_fn)
     arg = f", {count}" if (count and not state_only) else ""
+    arg += f", {extra}" if extra else ""
     return f"{max_out_fn}({state}{arg})"
 
 
@@ -2947,6 +2984,31 @@ def make_methods_ctx(
                 f"method has no count to pass it: declare it as "
                 f"`size_t {mo_fn}({csym}_state_t *state)`."
             )
+        # gh-3171: the params `max_out_args` passes on to `<fn>_max_out()`,
+        # as C declares them, and as this wrapper hands them over once its
+        # parse has run. The header owns that declaration (gh-761), so one
+        # that does not take them is refused here, where it is read.
+        _mo_extra = _outbuf.max_out_params(m.get("max_out_args"), params)
+        _mo_late = ""
+        _mo_extra_decl = "".join(f", {p}" for p in c_param_parts(_mo_extra))
+        if _mo_extra:
+            _mo_want = (
+                f"{csym}_state_t *state"
+                + _max_out_count_param_ctx(
+                    arg_type != "void", bool(params), params, no_count
+                )[0]
+                + _mo_extra_decl
+            )
+            _mo_has = ((doc_blocks or {}).get(max_out_counts_key()) or {}).get(
+                mo_fn
+            )
+            if _mo_has not in (None, _mo_want.count(",") + 1):
+                raise Refusal(
+                    f"method '{component}.{name}' declares max_out_args = "
+                    f"{list(m['max_out_args'])}, but its header declares "
+                    f"{mo_fn}() without them. Declare it as "
+                    f"`size_t {mo_fn}({_mo_want});`, and define it so."
+                )
         _vo_out_disp = _vo_out_elem
         _vo_out_meta = _CTYPE_META.get(_vo_out_elem)
         _vo_out_np = (
@@ -3417,6 +3479,7 @@ def make_methods_ctx(
             # rewrites the author's prototype out from under their code.
             if max_out_is_state_only(doc_blocks, mo_fn):
                 _moc_decl = ""
+            _moc_decl += _mo_extra_decl  # gh-3171
             # gh-2012: the kernel returns its count in `count_type`, which
             # `_method._build_method_prototype` and the `_core.c` stub read
             # through the same accessor. `_max_out` stays `size_t`: it is a
@@ -3894,6 +3957,21 @@ def make_methods_ctx(
                 # gh-607: same value about to be passed to the kernel as n.
                 _moc_arg = _lazy_fallback
 
+            # gh-3171: the `max_out_args`, as the parse above left them.
+            _moc_extra = (
+                _build_params_parse(
+                    _mo_extra, Component, enums, records, _sid, strict_in
+                )[1]
+                if _mo_extra
+                else ""
+            )
+            if _moc_arg is None and _moc_extra:
+                # The all-scalar shape's fallback IS this call (gh-421), and
+                # `_zero_bound_guard` recognises it as such.
+                _lazy_fallback = _max_out_call_c(
+                    mo_fn, None, None, _st, _moc_extra
+                )
+
             # gh-607: `*_max_out()`'s call-site argument list — empty for the
             # all-scalar-params shape, whose kernel has no count to mirror
             # (see `_max_out_count_param_ctx`).
@@ -3918,7 +3996,9 @@ def make_methods_ctx(
             _moc_state_only = not no_count and max_out_is_state_only(
                 doc_blocks, mo_fn
             )
-            _moc_call = _max_out_call_c(mo_fn, doc_blocks, _moc_arg, _st)
+            _moc_call = _max_out_call_c(
+                mo_fn, doc_blocks, _moc_arg, _st, _moc_extra
+            )
 
             # gh-604: NumPy owns every variable-output result, for one
             # output or many. Each call allocates its arrays at
@@ -4720,7 +4800,74 @@ def make_methods_ctx(
                 # and returns samples. Converted on both sides, so the
                 # sentence above still holds under an interleave.
                 _mo_per = f" / {_vo_e}" if _vo_e != 1 else ""
-                if _pymo_name:
+                if _mo_extra:
+                    # gh-3171: more than a count, so through the parse the
+                    # method itself uses: the same conversions, refusals and
+                    # keyword names, for the same arguments.
+                    _mo_names = [
+                        *([_pymo_name] if _pymo_name else []),
+                        *(p["name"] for p in _mo_extra),
+                    ]
+                    _mo_count = (
+                        [{"name": _pymo_name, "type": "size_t"}]
+                        if _pymo_name
+                        else []
+                    )
+                    _mo_parse, _, _mo_free = _build_params_parse(
+                        _mo_count + _mo_extra,
+                        Component,
+                        enums,
+                        records,
+                        _sid,
+                        strict_in,
+                    )
+                    _mo_n = (
+                        _build_params_parse(_mo_count, Component)[1] + _mo_per
+                        if _mo_count
+                        else None
+                    )
+                    _mo_c = _max_out_call_c(
+                        mo_fn, None, _mo_n, _st, _moc_extra
+                    )
+                    _mo_doc = _build_ml_doc(
+                        [f"{name}_max_out({', '.join(_mo_names)}) -> int", ""]
+                        + _max_out_doc(
+                            component,
+                            name,
+                            _pymo_name or "",
+                            m.get("max_out", 0),
+                            lambda k: (doc_blocks or {}).get(k),
+                            max_out_fn=mo_fn,
+                            elements_per_sample=_vo_e,
+                            extra=_mo_extra_doc(_doc_params, _mo_extra),
+                        ).c_doc_lines(raises=_host_raises or None)
+                    )
+                    _mo_cc = call_convention(_self_C, args=True, kwds=True)
+                    # After the method's own wrapper: a record array's dtype
+                    # helper is written there, and this parse calls it.
+                    _mo_late = (
+                        f"static PyObject *\n"
+                        f"{wrapper_prefix}_{name}_max_out({_mo_cc.params})\n"
+                        f"{{\n"
+                        f"{guard}"
+                        f"{_mo_parse}"
+                        + _inflight.recheck(
+                            "self", _mo_c, " ".join(_mo_free.split())
+                        )
+                        + f"    size_t _mo_n = {_mo_c};\n"
+                        + _mo_free
+                        + _max_out_return_c(
+                            "_mo_n", _vo_e, f"{_who}.{name}_max_out"
+                        )
+                        + "}"
+                    )
+                    pmd_lines.append(
+                        f'    {{"{name}_max_out",'
+                        f" {_mo_cc.cast}{wrapper_prefix}_{name}_max_out,"
+                        f" {_mo_cc.flags},\n"
+                        f"     {_mo_doc}}},\n"
+                    )
+                elif _pymo_name:
                     _mo_doc = _build_ml_doc(
                         [f"{name}_max_out({_pymo_name}) -> int", ""]
                         + _max_out_doc(
@@ -5630,6 +5777,8 @@ def make_methods_ctx(
             )
 
         method_c_parts.append(wrapper)
+        if _mo_late:
+            method_c_parts.append(_mo_late)
 
         # pyi stub for this method
         # gh-642: built once, at the top of the loop, and read by both faces.
@@ -5735,10 +5884,11 @@ def make_methods_ctx(
                 lambda k: (doc_blocks or {}).get(k),
                 max_out_fn=mo_fn,
                 elements_per_sample=_vo_e,
+                extra=_mo_extra_doc(_doc_params, _mo_extra),
             ).pyi_doc(raises=_host_raises or None)
             _mo_sig = (
                 f"self, {_stub_moc_name}: int" if _stub_moc_name else "self"
-            )
+            ) + mo_extra_sig(_sig_parts, _mo_extra)
             pyi_lines.append(
                 f"    def {name}_max_out({_mo_sig}) -> int:\n"
                 + "\n".join(_mo_doc_lines)

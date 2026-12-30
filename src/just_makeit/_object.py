@@ -76,9 +76,11 @@ from ._docstring import (
     is_scaffold_doc,
     declared_max_outs,
     max_out_arity_key,
+    max_out_counts_key,
     max_out_declared_key,
     max_out_is_declared,
     max_out_is_state_only,
+    max_out_param_counts,
     parse_doxygen_block,
     scan_max_out_arity,
 )
@@ -465,6 +467,21 @@ def _load_doc_blocks(
     _declared = declared_max_outs(text, _named) & _lists
     if _declared:
         out[max_out_declared_key()] = _declared
+    # gh-3171: and how many parameters the ones with `max_out_args` take,
+    # which their binding holds to the manifest. Only those, as above.
+    _given = {
+        C.method_max_out_symbol(stem, m)
+        for m in C.methods(manifest, obj)
+        + [m for v in C.views(manifest, obj) for m in C.view_methods(v)]
+        if m.get("max_out_args")
+    }
+    _counts = {
+        k: n
+        for k, n in max_out_param_counts(text, _named).items()
+        if k in _given
+    }
+    if _counts:
+        out[max_out_counts_key()] = _counts
     # gh-2681: a view whose constructor another object's core owns
     # (`create_core`) is documented from THAT header -- the one place its
     # Doxygen can be, since jm declares it nowhere else. Read here, where
