@@ -118,6 +118,8 @@ def test_object_rendering_is_unchanged():
     out = make_errors_ctx("acq", csym="acq")["create_fail_block"]
     assert out == (
         "    if (!self->handle) {\n"
+        "        if (PyErr_Occurred() || PyErr_CheckSignals())\n"
+        "            return -1;\n"
         "        PyErr_SetString(PyExc_MemoryError,\n"
         '                        "acq_create returned NULL");\n'
         "        return -1;\n"
@@ -135,6 +137,8 @@ def test_handle_expr_and_undeclared_body_compose():
     )["create_fail_block"]
     assert out == (
         "    if (!self->h) {\n"
+        "        if (PyErr_Occurred() || PyErr_CheckSignals())\n"
+        "            return -1;\n"
         '        PyErr_SetString(PyExc_RuntimeError, "x");\n'
         "        return -1;\n"
         "    }\n"

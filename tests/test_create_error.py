@@ -82,7 +82,7 @@ class TestCreateErrorCodegen:
         error_run(project, "acq", "ValueError", _MSG)
         body = _init_body(project)
         block = body[body.index("if (!self->handle)") :]
-        block = block[: block.index("return -1;")]
+        block = block[: block.index("    }\n")]
         assert "".join(re.findall(r'"([^"]*)"', block)) == _MSG
 
     def test_still_guarded_by_a_null_check(self, project):
@@ -122,13 +122,15 @@ class TestCreateErrorZeroChurn:
         assert "PyErr_SetString(PyExc_MemoryError," in body
         assert '"acq_create returned NULL");' in body
 
-    def test_undeclared_block_is_byte_identical_to_the_old_template(
+    def test_undeclared_block_is_the_old_template_after_the_check(
         self, project
     ):
         # Pins the equivalence that makes introducing the slot safe: this text
-        # is what component_ext.c used to hardcode.
+        # is what component_ext.c used to hardcode, after gh-3185's check.
         expected = (
             "    if (!self->handle) {\n"
+            "        if (PyErr_Occurred() || PyErr_CheckSignals())\n"
+            "            return -1;\n"
             "        PyErr_SetString(PyExc_MemoryError,\n"
             '                        "acq_create returned NULL");\n'
             "        return -1;\n"

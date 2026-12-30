@@ -29,6 +29,7 @@ from ._keys import KIND_PROPERTY_DEAD_KEYS, truthy
 from . import _csym as CSYM
 from ._builtins import require_scope_names
 from . import _modplatforms
+from ._context._diagnostics import pending_error_c
 from . import _render as R
 from . import _procglobal
 from . import _types as T
@@ -230,7 +231,10 @@ _fn_{backing}_create(PyObject *mod, PyObject *args)
     if (!w) return PyErr_NoMemory();
 
     w->state = {sym}_create({call_args});
-    if (!w->state) {{ free(w); return PyErr_NoMemory(); }}
+    if (!w->state) {{
+        free(w);
+{pending_error_c("return NULL;")}        return PyErr_NoMemory();
+    }}
     w->destroyed = 0;
 
     PyObject *cap = PyCapsule_New(w, _CAPS, _wrap_destructor);

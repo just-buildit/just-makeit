@@ -28,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from test_composer_codegen import _cfg  # noqa: E402
 
+from just_makeit._context._diagnostics import pending_error_c
 from just_makeit import _composer  # noqa: E402
 
 
@@ -58,7 +59,11 @@ class TestTheBindingAsksWhy:
 
     def test_the_question_is_asked_only_after_a_refusal(self):
         ext = _ext(_with_generates({"bridge_error_fn": "wfm_why_not"}))
-        refused = ext.index("if (!self->_gen) {\n            const char *why")
+        refused = ext.index(
+            "if (!self->_gen) {\n"
+            + pending_error_c("return -1;", 12)
+            + "            const char *why"
+        )
         built = ext.index("self->_gen = wfm_source_to_synth(")
         assert built < refused
 
