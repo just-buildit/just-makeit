@@ -843,6 +843,11 @@ CASES: "dict[str, dict[str, Case]]" = {
             "method", "o", "m2", "{M}", "--arg-type", "float[]",
             "--return-type", "float", "--variable-output", "--fn",
             "o_m2_why", "--max-out-fn", "o_m2_cap", only=BASE),
+        # gh-3171: a capacity that depends on a second argument.
+        "max-out-arg": _case(
+            "method", "o", "m2", "{M}", "--param", "x:float[]", "--param",
+            "rate:double", "--return-type", "float", "--variable-output",
+            "--max-out-arg", "rate", only=BASE),
         "varargs": _case("method", "o", "m2", "{M}", "--varargs",
                          only=BASE),
         "manual-stub": _case("method", "o", "m2", "{M}", "--manual-stub",
