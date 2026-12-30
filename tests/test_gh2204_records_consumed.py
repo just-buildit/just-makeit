@@ -448,11 +448,10 @@ _REFUSED = {
     "no input": f'arg_type = "void"\n{_DIV}',
     # one record, not a list of them
     "single": f'arg_type = "float"\n{_DIV}\nsingle = true',
-    # a record ARRAY: its buffer is sized for the call
-    "record array": (
-        'arg_type = "float"\nreturn_type = "div_t"\nvariable_output = true\n'
-        'record_dtype = "div_t"\n'
-        'result_fields = [{name = "quot", type = "int"}]'
+    # gh-3175: a `variable_output` method raises when input is left, so it
+    # needs an input as well
+    "variable output": (
+        'arg_type = "void"\nreturn_type = "float"\nvariable_output = true'
     ),
     # no records at all
     "plain": 'arg_type = "float"\nreturn_type = "float"',
@@ -461,7 +460,7 @@ _REFUSED = {
 _WHY = {
     "no input": "has no array input",
     "single": "does not return a list of records",
-    "record array": "does not return a list of records",
+    "variable output": "has no array input",
     "plain": "does not return a list of records",
 }
 

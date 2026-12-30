@@ -2142,6 +2142,47 @@ def consumed_guard_c(
     )
 
 
+def input_left_c(
+    count: str, who: str, release: str = "", *, indent: str = "    "
+) -> str:
+    """Refuse a ``variable_output`` call that left input behind (gh-3175).
+
+    The method returns one array, so what its kernel did not take has no way
+    back to the caller: the samples would be lost in silence. ``_took``, the
+    ``size_t`` local holding the declared ``consumed_fn``'s answer, is read
+    straight after the kernel; *count* is the length it was given.
+
+    Examples
+    --------
+    >>> print(input_left_c("_given", "R.execute", "Py_DECREF(arr0);"))
+        if (_took < _given) {
+            Py_DECREF(arr0);
+            PyErr_Format(PyExc_RuntimeError,
+                "R.execute: took %zu of %zu input samples; the output was "
+                "full. Please report this.",
+                _took, _given);
+            return NULL;
+        }
+    <BLANKLINE>
+    """
+    i = indent
+    rel = f"{i}    {release.strip()}\n" if release.strip() else ""
+    return (
+        f"{i}if (_took < {count}) {{\n"
+        f"{rel}"
+        f"{i}    PyErr_Format(PyExc_RuntimeError,\n"
+        f'{i}        "{who}: took %zu of %zu input samples; the output was "\n'
+        f'{i}        "full. Please report this.",\n'
+        f"{i}        _took, {count});\n"
+        f"{i}    return NULL;\n"
+        f"{i}}}\n"
+    )
+
+
+#: The opening of the check :func:`input_left_c` emits (``_docsync``).
+INPUT_LEFT_RE = re.compile(r"\bif\s*\(\s*_took\s*<")
+
+
 #: The opening of the guard :func:`consumed_guard_c` emits over the local the
 #: list-of-records loop names ``_consumed``: what says a binding re-offers its
 #: input (``_docsync``'s feature marker). Code, not text, so a formatter's

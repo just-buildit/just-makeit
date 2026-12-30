@@ -131,6 +131,13 @@ return_type = "float"
 variable_output = true
 max_out_args = ["ctrl"]
 params = [{ name = "x", type = "float[]" }, { name = "ctrl", type = "double" }]
+
+[[r.methods]]
+name = "vo"
+arg_type = "float[]"
+return_type = "float"
+variable_output = true
+consumed_fn = "p_r_rec_used"
 """
 
 
