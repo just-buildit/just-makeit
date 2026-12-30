@@ -434,6 +434,45 @@ def recheck(
     )
 
 
+#: The message every object emitter writes; `name_gone` names the class in it.
+_GONE_C = 'PyErr_SetString(PyExc_RuntimeError, "destroyed");'
+
+
+def name_gone(ctx: dict, destroy_name: str = "destroy") -> None:
+    """Name the class in *ctx*'s guards: ``"Wave is destroyed"`` (gh-3176).
+
+    A handle's say ``"Reader is closed"``; an object's said ``"destroyed"``,
+    in every wrapper of every builder. They are written before the teardown's
+    Python name is known, so this one pass over the assembled context spells
+    them all: ``closed`` where the class has ``close()``, else ``destroyed``.
+    The generated tests follow: their ``match=``, and the teardown they call,
+    which was ``destroy()`` whatever it was named. Rewrites *ctx* in place.
+
+    Examples
+    --------
+    >>> c = {"Component": "Wave", "n": 1,
+    ...      "f": 'PyErr_SetString(PyExc_RuntimeError, "destroyed");',
+    ...      "t": 'raises(RuntimeError, match="destroyed")'}
+    >>> d = dict(c)
+    >>> name_gone(c); c["f"], c["t"] == d["t"]
+    ('PyErr_SetString(PyExc_RuntimeError, "Wave is destroyed");', True)
+    >>> name_gone(d, "close"); d["f"], d["t"]  # doctest: +NORMALIZE_WHITESPACE
+    ('PyErr_SetString(PyExc_RuntimeError, "Wave is closed");',
+     'raises(RuntimeError, match="closed")')
+    """
+    word = "closed" if destroy_name == "close" else "destroyed"
+    said = _GONE_C.replace("destroyed", f"{ctx['Component']} is {word}")
+    for key, text in ctx.items():
+        if isinstance(text, str) and "destroyed" in text:
+            ctx[key] = text.replace(_GONE_C, said).replace(
+                'match="destroyed"', f'match="{word}"'
+            )
+        if isinstance(text, str) and "obj.destroy()" in text:
+            ctx[key] = ctx[key].replace(
+                "obj.destroy()", f"obj.{destroy_name}()"
+            )
+
+
 #: An object's `recheck` block, as `_docsync` reads it on a comment-and-
 #: string-masked body: the guard, whatever it releases, the refusal.
 #: Anchored on the guard's CONDITION and block, not its message: strings are

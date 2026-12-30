@@ -189,7 +189,7 @@ class TestByteIdenticalWhenUnset:
             "Keeper_reset(KeeperObject *self, PyObject *Py_UNUSED(ignored))\n"
             "{\n"
             "    if (!self->handle) {\n"
-            '        PyErr_SetString(PyExc_RuntimeError, "destroyed");\n'
+            '        PyErr_SetString(PyExc_RuntimeError, "Keeper is destroyed");\n'
             "        return NULL;\n"
             "    }\n"
             "    keeper_reset(self->handle);\n"

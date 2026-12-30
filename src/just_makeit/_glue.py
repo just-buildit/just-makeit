@@ -17,6 +17,7 @@ hand-written algorithm code and are only ever spliced, never re-rendered.
 
 from __future__ import annotations
 
+from . import _inflight
 from . import _textio
 
 from pathlib import Path
@@ -302,6 +303,7 @@ def component_ctx(
             properties=C.properties(cfg, object_name),
         )
     )
+    _inflight.name_gone(ctx, C.destroy_name(cfg, object_name))
     ctx.update(
         Ctx.make_stream_ctx(
             object_name,
