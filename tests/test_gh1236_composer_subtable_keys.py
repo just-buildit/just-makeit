@@ -124,6 +124,7 @@ _REPRESENTATIVE: dict[str, object] = {
     # composer ergonomics
     "stream": True,
     "stream_block_default": "WC_BLOCK",
+    "stream_doc": "Chunks.",
     "to_dict": True,
     "realtime": {"clk_new": "wfm_clk_new"},
     # json / cli
