@@ -1467,10 +1467,11 @@ def run(root: Path) -> None:
             err_lines.append(_create_why_note(f"[{comp}]"))
     # gh-3172: manifest-only.
     for comp in C.components(cfg):
-        for key in ("stream_flag", "stream_hooks"):
-            if key in cfg[comp]:
+        for stream_key in ("stream_flag", "stream_hooks"):
+            if stream_key in cfg[comp]:
                 err_lines.append(
-                    f"# NOTE: [{comp}] {key} has no CLI flag — re-add it to\n"
+                    f"# NOTE: [{comp}] {stream_key} has no CLI flag — "
+                    "re-add it to\n"
                     "# the manifest after replaying.\n"
                 )
     if err_lines:

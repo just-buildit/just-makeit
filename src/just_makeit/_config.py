@@ -4871,10 +4871,10 @@ def stream_block(raw: object, fallback: int) -> "int | str":
     (1024, 256)
     >>> stream_block("DP_BLOCK", 1024)
     'DP_BLOCK'
-    >>> stream_block(0, 1024)
+    >>> stream_block(0, 1024)  # doctest: +IGNORE_EXCEPTION_DETAIL
     Traceback (most recent call last):
     ...
-    ValueError: 0 is not a positive integer or the name of a C constant
+    Refusal: 0 is not a positive integer or the name of a C constant
     """
     from ._borrow import _is_c_identifier
 
@@ -4886,7 +4886,7 @@ def stream_block(raw: object, fallback: int) -> "int | str":
             return int(text)
         if isinstance(raw, str) and _is_c_identifier(text):
             return text
-    raise ValueError(
+    raise Refusal(
         f"{raw!r} is not a positive integer or the name of a C constant"
     )
 
@@ -4910,8 +4910,7 @@ def stream_hooks(cfg: dict, component: str) -> bool:
     >>> stream_hooks({}, "o"), stream_hooks({"o": {"stream_hooks": False}}, "o")
     (True, False)
     """
-    raw = cfg.get(component, {}).get("stream_hooks")
-    return raw is None or _truthy(raw)
+    return _truthy(cfg.get(component, {}).get("stream_hooks", True))
 
 
 def stream_flag(cfg: dict, component: str) -> "dict[str, str]":
