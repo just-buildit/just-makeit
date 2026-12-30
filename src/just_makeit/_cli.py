@@ -130,7 +130,7 @@ Commands:
                                 __iter__, so callers write
                                 `for blk in obj.stream(4096)` instead of a
                                 hand-rolled drain loop.
-    --stream-block N            Default block size for __iter__ and stream().
+    --stream-block N|CONST      Default block size for __iter__ and stream().
                                 Implies --streamable.
     --async-stream              Also generate __aiter__/__anext__ so
                                 `async for blk in obj` works alongside the sync

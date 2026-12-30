@@ -40,6 +40,7 @@ def run(
     package: str = "",
     doc: str = "",
     platforms: list[str] | None = None,
+    module_init_fn: str = "",
 ) -> None:
     """Scaffold module *module* under *root*.
 
@@ -56,6 +57,9 @@ def run(
     *platforms* (gh-1463) is ``[module.X] platforms``: the platforms the
     module's extension is built on. It has no CLI flag; ``apply`` passes it so
     the replayed scaffold renders the guard from its first file.
+
+    *module_init_fn* (gh-3174) is ``[module.X] module_init_fn``, passed by
+    ``apply`` for the same reason.
     """
     err = C.validate_module_id(module)
     if err:
@@ -119,6 +123,8 @@ def run(
         cfg["module"][module]["doc"] = doc
     if platforms:
         cfg["module"][module]["platforms"] = list(platforms)
+    if module_init_fn:
+        cfg["module"][module]["module_init_fn"] = module_init_fn
     # Optional Phase-2 metadata persisted into the [module.X] section so
     # jm apply's renderer picks them up. The renderer + dump already
     # handle these keys (gh-66 / v0.13.22 for include_dirs and link_libs;

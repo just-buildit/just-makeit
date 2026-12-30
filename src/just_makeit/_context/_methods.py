@@ -418,6 +418,9 @@ def _nogil_call(
         k(_jm_h, _ng0);
         Py_END_ALLOW_THREADS
         jm_inflight_leave(&self->_jm_inflight);
+        if (PyErr_Occurred()) {
+            return NULL;
+        }
     """
     again = _inflight.recheck(owner, call_expr, release, gone)
     if status or why:
@@ -442,7 +445,7 @@ def _nogil_call(
         + (f"    {decl} {var};\n" if var else "")
         + h_decl
         + _inflight.busy(owner, exclusive, release)
-        + _inflight.region(owner, f"    {stmt}{rewritten};\n")
+        + _inflight.region(owner, f"    {stmt}{rewritten};\n", release=release)
     )
 
 

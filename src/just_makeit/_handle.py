@@ -29,12 +29,13 @@ guard*; everything else calls the reused helpers.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import NamedTuple, TYPE_CHECKING
+from typing import Callable, NamedTuple, TYPE_CHECKING
 
 from . import _borrow
 from . import _capsule
 from . import _coerce
 from ._keys import truthy
+from . import _gluedoc
 from . import _inflight
 from . import _config as C
 from . import _csym as CSYM
@@ -1238,7 +1239,11 @@ def set_state_doc(rows: "list[dict]", runtime: bool = False) -> list[str]:
 
 
 def _status_call_c(
-    m: dict, call: str, gil_open: str, gil_close: str, release: str
+    m: dict,
+    call: str,
+    gil_open: str,
+    gil_close: "Callable[[str], str]",
+    release: str,
 ) -> str:
     """The C that makes a status call, raises on a non-zero rc, else ``None``.
 
@@ -1269,7 +1274,7 @@ def _status_call_c(
     _rows = _borrow.status_switch_c(_borrow.status_rows(m), m["fn"], {}, why)
     return f"""    {m["returns"]} _rc;
 {decl}{gil_open}    _rc = {call};
-{gil_close}{release}    if (_rc != 0) {{
+{gil_close(" ".join(release.split()))}{release}    if (_rc != 0) {{
 {_rows}{_diagnostics._rc_raise_c(_cat, _msg, why=why)}    }}
     Py_RETURN_NONE;"""
 
@@ -1301,7 +1306,10 @@ def _emit_method(cfg: dict, module: str, m: dict) -> str:
     nogil = truthy(m.get("nogil"))
     # gh-2272: counted, so close() waits for a released call to finish.
     gil_open = _inflight.opening("self") if nogil else ""
-    gil_close = _inflight.closing("self") if nogil else ""
+
+    def gil_close(release: str) -> str:
+        """The region's end, and a pending Python error's way out (gh-3174)."""
+        return _inflight.closing("self", release=release) if nogil else ""
 
     closed_guard = f"""    if (self->closed) {{
         PyErr_SetString(PyExc_RuntimeError, "{tname} is closed");
@@ -1364,7 +1372,7 @@ def _emit_method(cfg: dict, module: str, m: dict) -> str:
     {out_elem} *_out = ({out_elem} *)PyArray_DATA((PyArrayObject *)arr);
     size_t _got;
 {gil_open}    _got = {fn}(self->h{call_args}, _out);
-{gil_close}{_got_guard}    PyArray_DIMS((PyArrayObject *)arr)[0] = (npy_intp)_got; /* trim */
+{gil_close("Py_DECREF(arr);")}{_got_guard}    PyArray_DIMS((PyArrayObject *)arr)[0] = (npy_intp)_got; /* trim */
     return arr;
 }}
 """
@@ -1391,7 +1399,7 @@ def _emit_method(cfg: dict, module: str, m: dict) -> str:
     if (!_buf) return PyErr_NoMemory();
     size_t _got;
 {gil_open}    _got = {fn}(self->h{call_args}, _buf);
-{gil_close}{_got_guard}    PyObject *_r = PyBytes_FromStringAndSize(_buf, (Py_ssize_t)_got);
+{gil_close("PyMem_Free(_buf);")}{_got_guard}    PyObject *_r = PyBytes_FromStringAndSize(_buf, (Py_ssize_t)_got);
     PyMem_Free(_buf);
     return _r;
 }}
@@ -1479,7 +1487,7 @@ def _emit_method(cfg: dict, module: str, m: dict) -> str:
     {out_elem} *out = ({out_elem} *)PyArray_DATA((PyArrayObject *)arr);
     size_t got;
 {gil_open}    got = {fn}(self->h, out, (size_t){cnt}{c_call});
-{gil_close}{_got_guard}    PyArray_DIMS((PyArrayObject *)arr)[0] = (npy_intp)got; /* trim */
+{gil_close("Py_DECREF(arr);")}{_got_guard}    PyArray_DIMS((PyArrayObject *)arr)[0] = (npy_intp)got; /* trim */
     return arr;
 }}
 """
@@ -1604,7 +1612,7 @@ def _emit_method(cfg: dict, module: str, m: dict) -> str:
     {out_elem} *out_data = ({out_elem} *)PyArray_DATA({on}_arr);
     size_t n_out;
 {gil_open}    n_out = {fn}(self->h, in_data, n_in{d_scal_call}, out_data, max_out);
-{gil_close}    Py_DECREF({xn}_arr);
+{gil_close(f"Py_DECREF({xn}_arr); Py_DECREF({on}_arr);")}    Py_DECREF({xn}_arr);
 {_n_out_guard}
     /* Return {on}_arr[:n_out] — zero-copy view into the caller's buffer. */
     PyObject *stop  = PyLong_FromSsize_t((Py_ssize_t)n_out);
@@ -1649,7 +1657,7 @@ def _emit_method(cfg: dict, module: str, m: dict) -> str:
             ret_decl = f"    {returns} r;\n" if returns else ""
             assign = "r = " if returns else ""
             b_ret = f"""{ret_decl}{gil_open}    {assign}{b_call};
-{gil_close}    Py_DECREF(x_arr);
+{gil_close("Py_DECREF(x_arr);")}    Py_DECREF(x_arr);
     return {ret_to_py};"""
         body_tail = f"""{closed_guard}
     PyArrayObject *x_arr =
@@ -1725,10 +1733,10 @@ def _emit_method(cfg: dict, module: str, m: dict) -> str:
     elif returns:
         ret = f"""    {returns} r;
 {gil_open}    r = {fn}({call});
-{gil_close}{fs_release}    return {_to_py(returns, "r", returns_where)};"""
+{gil_close(" ".join(fs_release.split()))}{fs_release}    return {_to_py(returns, "r", returns_where)};"""
     else:
         ret = f"""{gil_open}    {fn}({call});
-{gil_close}{fs_release}    Py_RETURN_NONE;"""
+{gil_close(" ".join(fs_release.split()))}{fs_release}    Py_RETURN_NONE;"""
 
     if margs:
         decls = ""
@@ -2413,10 +2421,7 @@ static PyObject *
     return {tname}_close(self, NULL);
 }}
 """
-        ctx_rows = (
-            f'    {{"__enter__", (PyCFunction){tname}_enter, METH_NOARGS, NULL}},\n'
-            f'    {{"__exit__", (PyCFunction){tname}_exit, METH_VARARGS, NULL}},\n'
-        )
+        ctx_rows = _gluedoc.context_rows(tname, tname)
 
     dealloc = f"""static void
 {tname}_dealloc({obj} *self)
@@ -2684,7 +2689,7 @@ PyInit_{leaf}(void)
         Py_DECREF(m);
         return NULL;
     }}
-{_procglobal.rendezvous_c(cfg, module)}    return m;
+{_procglobal.init_tail_c(cfg, module)}    return m;
 }}
 """)
     return "\n".join(parts)
@@ -3295,15 +3300,7 @@ def render_pyi(
     lines.append("    def close(self) -> None:")
     lines.append("        " + docstring_literal(close_doc(cfg, module)))
     if C.handle_context(cfg, module):
-        lines.append(f"    def __enter__(self) -> {tname}:")
-        lines.append(
-            "        " + docstring_literal("Enter context; return self.")
-        )
-        lines.append("    def __exit__(self, *exc: Any) -> None:")
-        lines.append(
-            "        "
-            + docstring_literal("Exit context and close the handle.")
-        )
+        lines += _gluedoc.context_pyi(tname)
     lines.append("")
 
     # Module-level factories (alternate constructors, gh-565): free functions

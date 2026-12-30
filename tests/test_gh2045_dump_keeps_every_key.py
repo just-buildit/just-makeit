@@ -335,6 +335,8 @@ EXAMPLES = {
     # gh-2470: a status table's row, which `C.load` validates.
     "status rows": [{"status": "E_X", "error": "ValueError"}],
     "table": {"k": "v", "on": True},
+    # gh-3172: `stream_flag`, whose two keys `C.load` requires.
+    "flag": {"name": "follow", "method": "read"},
 }
 
 #: A key TOML cannot read bare: a dot, a space and a quote (gh-2047).

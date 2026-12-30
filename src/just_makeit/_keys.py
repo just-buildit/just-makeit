@@ -89,6 +89,9 @@ OBJECT_KEYS = frozenset(
         "exclusive",
         "streamable",
         "stream_block_default",
+        # gh-3172: a second method behind a keyword; no `count` / `on_block`.
+        "stream_flag",
+        "stream_hooks",
         "async_stream",
         "step_delegates_to_steps",
         "array_args",
@@ -735,6 +738,8 @@ _SHARED_MODULE_KEYS = frozenset(
         "extra_link_libs",
         "extra_include_dirs",
         "extra_types",
+        # gh-3174: the C function `PyInit_` ends by calling.
+        "module_init_fn",
         "doc",
         "no_generate",
         "no_generate_reason",
@@ -1126,7 +1131,9 @@ COMPOSER_OO_KEYS = frozenset(
 #: `[module.X.composer]` -- composer-level ergonomics. Deliberately NOT the
 #: module's own key set; the table shares its name with the kind, which is
 #: exactly why it needs its own entry rather than falling through.
-COMPOSER_ERGONOMICS_KEYS = frozenset({"stream", "to_dict", "realtime"})
+COMPOSER_ERGONOMICS_KEYS = frozenset(
+    {"stream", "to_dict", "realtime", "stream_block_default"}
+)
 COMPOSER_JSON_KEYS = frozenset(
     {
         "enabled",
@@ -1881,6 +1888,7 @@ FLAG_KEYS = frozenset(
         "no_python_bench",
         "serializable",
         "exclusive",
+        "stream_hooks",
         "streamable",
         "async_stream",
         "step_delegates_to_steps",

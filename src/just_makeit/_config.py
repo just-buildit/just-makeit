@@ -24,6 +24,7 @@ from . import _textio
 from . import _links as LK
 from ._report import Refusal
 
+import keyword as _keyword
 import copy as _copy
 import datetime as _dt
 import fnmatch as _fnmatch
@@ -503,6 +504,14 @@ def load(root: Path) -> dict:
     consumed_errors = _consumed_fn_errors(cfg)
     if consumed_errors:
         _refuse(consumed_errors)
+    # gh-3172: a `stream()` key with a value nothing could generate.
+    stream_errs = _stream_key_errors(cfg)
+    if stream_errs:
+        _refuse(stream_errs)
+    # gh-3174: a `module_init_fn` C could not call.
+    init_errors = _module_init_fn_errors(cfg)
+    if init_errors:
+        _refuse(init_errors)
     # gh-2680: a `max_out_fn` no binding would call, or could not.
     max_out_errors = _max_out_fn_errors(cfg)
     if max_out_errors:
@@ -4851,17 +4860,173 @@ def is_async_stream(cfg: dict, component: str) -> bool:
     return _truthy(cfg.get(component, {}).get("async_stream"))
 
 
-def stream_block_default(cfg: dict, component: str) -> int:
+def stream_block(raw: object, fallback: int) -> "int | str":
+    """A ``stream_block_default`` as C spells it: a number, or a name.
+
+    gh-3172. A positive integer, bare or quoted as `save` writes it, or the
+    name of a C constant the component's header defines. ``None`` is
+    *fallback*. Anything else raises: it was read as the fallback, silently.
+
+    >>> stream_block(None, 1024), stream_block("256", 1024)
+    (1024, 256)
+    >>> stream_block("DP_BLOCK", 1024)
+    'DP_BLOCK'
+    >>> stream_block(0, 1024)
+    Traceback (most recent call last):
+    ...
+    ValueError: 0 is not a positive integer or the name of a C constant
+    """
+    from ._borrow import _is_c_identifier
+
+    if raw is None:
+        return fallback
+    if not isinstance(raw, bool):
+        text = str(raw).strip()
+        if text.isdecimal() and int(text) > 0:
+            return int(text)
+        if isinstance(raw, str) and _is_c_identifier(text):
+            return text
+    raise ValueError(
+        f"{raw!r} is not a positive integer or the name of a C constant"
+    )
+
+
+def stream_block_default(cfg: dict, component: str) -> "int | str":
     """Default block size for the generated ``stream()`` / ``__iter__``.
 
     This is the producer argument used when the caller passes no explicit
-    block (e.g. ``for blk in obj:``).  Falls back to 1024 when unset.
+    block (e.g. ``for blk in obj:``): 1024 when unset, else `stream_block`.
     """
-    raw = cfg.get(component, {}).get("stream_block_default")
-    try:
-        return int(raw)
-    except (TypeError, ValueError):
-        return 1024
+    return stream_block(
+        cfg.get(component, {}).get("stream_block_default"), 1024
+    )
+
+
+def stream_hooks(cfg: dict, component: str) -> bool:
+    """Whether ``stream()`` takes ``count`` and ``on_block`` (gh-3172).
+
+    It does, unless the object says ``stream_hooks = false``.
+
+    >>> stream_hooks({}, "o"), stream_hooks({"o": {"stream_hooks": False}}, "o")
+    (True, False)
+    """
+    raw = cfg.get(component, {}).get("stream_hooks")
+    return raw is None or _truthy(raw)
+
+
+def stream_flag(cfg: dict, component: str) -> "dict[str, str]":
+    """The flag of ``stream()`` that reads through another method, or ``{}``.
+
+    gh-3172. ``stream_flag = {name = "follow", method = "read_follow"}``
+    gives ``stream(block, follow=False)``, which drives the object's usual
+    producer, and with ``follow=True`` the method named.
+    """
+    return dict(cfg.get(component, {}).get("stream_flag") or {})
+
+
+def stream_options(cfg: dict, component: str) -> dict:
+    """What *component*'s manifest says about its ``stream()``.
+
+    The keywords of `_context._stream.make_stream_ctx`, for each of its
+    callers, so a new one reaches the binding and both stubs together.
+    """
+    return {
+        "streamable": is_streamable(cfg, component),
+        "async_stream": is_async_stream(cfg, component),
+        "default_block": stream_block_default(cfg, component),
+        "flag": stream_flag(cfg, component),
+        "hooks": stream_hooks(cfg, component),
+    }
+
+
+def _stream_key_errors(cfg: dict) -> "list[str]":
+    """Every ``stream()`` key with a value nothing could generate (gh-3172).
+
+    >>> _stream_key_errors({"o": {"stream_block_default": "BLOCK"}})
+    []
+    >>> print(_stream_key_errors({"o": {"stream_block_default": "4 k"}})[0])
+    [o] stream_block_default: '4 k' is not a positive integer or the name of \
+a C constant
+    >>> rt = {"realtime": {"block_seconds": -1}}
+    >>> print(_stream_key_errors({"module": {"m": {"composer": rt}}})[0])
+    [module.m.composer] realtime block_seconds: -1 is not a positive number \
+or the name of a C constant
+    """
+    from ._borrow import _is_c_identifier
+
+    out = []
+    tables = [(f"[{c}]", cfg[c]) for c in components(cfg)] + [
+        (f"[module.{m}.composer]", composer_stream(cfg, m))
+        for m in cfg.get("module") or {}
+    ]
+    for where, table in tables:
+        try:
+            stream_block(table.get("stream_block_default"), 1)
+        except ValueError as exc:
+            out.append(f"{where} stream_block_default: {exc}")
+        flag = table.get("stream_flag")
+        if flag is not None and not (
+            isinstance(flag, dict)
+            and set(flag) == {"name", "method"}
+            and all(isinstance(v, str) for v in flag.values())
+            and flag["name"].isidentifier()
+            and not _keyword.iskeyword(flag["name"])
+            and flag["name"] not in ("self", "block", "count", "on_block")
+        ):
+            out.append(
+                f"{where} stream_flag is {{name, method}}: the keyword "
+                "stream() gains, and the method it then reads through"
+            )
+        rt = table.get("realtime")
+        secs = rt.get("block_seconds") if isinstance(rt, dict) else None
+        if secs is not None and not (
+            _is_c_identifier(secs)
+            if isinstance(secs, str)
+            else isinstance(secs, (int, float))
+            and not isinstance(secs, bool)
+            and 0 < secs < float("inf")
+        ):
+            out.append(
+                f"{where} realtime block_seconds: {secs!r} is not a positive "
+                "number or the name of a C constant"
+            )
+    return out
+
+
+def stream_flag_errors(cfg: dict) -> "list[str]":
+    """Every ``stream_flag`` whose method ``stream()`` could not read through.
+
+    gh-3172. Asked by ``apply`` of the whole manifest, not at load: the
+    replay adds an object's methods one at a time.
+
+    >>> read = {"name": "read", "variable_output": True, "return_type": "float"}
+    >>> o = {"stream_flag": {"name": "f", "method": "tail"}, "methods": [read]}
+    >>> print(stream_flag_errors({"o": o})[0])
+    [o] stream_flag names method 'tail', which is not a variable_output \
+method returning what 'read' returns
+    >>> o["methods"].append({**read, "name": "tail"})
+    >>> stream_flag_errors({"o": o})
+    []
+    """
+    out = []
+    for comp in components(cfg):
+        flag = stream_flag(cfg, comp)
+        if not flag:
+            continue
+        outs = {
+            m["name"]: m.get("return_type")
+            for m in methods(cfg, comp)
+            if _truthy(m.get("variable_output"))
+        }
+        first = next(iter(outs), None)
+        name = flag["method"]
+        if name not in outs or outs[name] != outs[first]:
+            out.append(
+                f"[{comp}] stream_flag names method '{name}', which is not a "
+                "variable_output method returning what "
+                + (f"'{first}' returns" if first else "stream() reads")
+            )
+    return out
 
 
 def is_no_step(cfg: dict, component: str) -> bool:
@@ -5208,6 +5373,47 @@ def step_delegates(cfg: dict, component: str) -> bool:
     stay byte-identical under ``-ffast-math``.
     """
     return _truthy(cfg.get(component, {}).get("step_delegates_to_steps"))
+
+
+def module_init_fn(cfg: dict, module: str) -> str:
+    """The C function *module*'s ``PyInit_`` ends by calling, or ``""``.
+
+    gh-3174. ``[module.X] module_init_fn = "f"`` names ``int f(PyObject *m)``,
+    which gets the finished module: 0 goes on, and anything else fails the
+    import with the Python error *f* set. Not ``init_fn``, which on a handle
+    module fills the handle in place (gh-315).
+
+    >>> module_init_fn({"module": {"m": {"module_init_fn": "f"}}}, "m")
+    'f'
+    >>> module_init_fn({}, "m")
+    ''
+    """
+    return str(
+        cfg.get("module", {}).get(module, {}).get("module_init_fn", "") or ""
+    )
+
+
+def _module_init_fn_errors(cfg: dict) -> "list[str]":
+    """Every ``module_init_fn`` that is not a C function name (gh-3174).
+
+    >>> _module_init_fn_errors({"module": {"m": {"module_init_fn": "f"}}})
+    []
+    >>> _module_init_fn_errors({"module": {"m": {"module_init_fn": "1f"}}})
+    ["[module.m]: module_init_fn '1f' is not a C function name"]
+    """
+    from ._borrow import _is_c_identifier
+
+    return [
+        f"[module.{name}]: module_init_fn {m['module_init_fn']!r} is not a "
+        "C function name"
+        for name, m in (cfg.get("module") or {}).items()
+        if isinstance(m, dict)
+        and "module_init_fn" in m
+        and not (
+            isinstance(m["module_init_fn"], str)
+            and _is_c_identifier(m["module_init_fn"])
+        )
+    ]
 
 
 def extra_types(cfg: dict, module: str) -> list[str]:
@@ -5752,12 +5958,30 @@ def composer_stream(cfg: dict, module: str) -> dict:
     ``stream``    ``true`` to generate a ``<Composer>.stream(block=4096)``
                   method returning an iterator that drains ``execute`` (the
                   ``for blk in c.stream(n):`` convenience);
+    ``stream_block_default``  its block when none is given (4096);
+    ``realtime``  a clock to pace ``stream()`` by, and ``block_seconds``, how
+                  long a block is when it is paced and none is given;
     ``to_dict``   ``true`` to generate a ``<Composer>.to_dict()`` returning the
                   resolved composition (``repeat`` / ``continuous`` / nested
                   ``segments``) as a plain dict — the generic introspection
                   primitive any sidecar metadata (SigMF, BLUE, …) is built from
                   in Python, so jm generates none of those formats itself."""
     return dict(cfg.get("module", {}).get(module, {}).get("composer", {}))
+
+
+def composer_stream_block(cfg: dict, module: str) -> "int | str":
+    """The block a composer's ``stream()`` reads when none is given.
+
+    gh-3172. ``[module.X.composer] stream_block_default``, a number or a C
+    constant's name (`stream_block`), else 4096. ``compose()`` joins its
+    blocks, so its own default changes no result and stays 4096.
+
+    >>> composer_stream_block({}, "m")
+    4096
+    """
+    return stream_block(
+        composer_stream(cfg, module).get("stream_block_default"), 4096
+    )
 
 
 def composer_json(cfg: dict, module: str) -> bool:
@@ -11876,7 +12100,9 @@ def add_component(
     exclusive_: bool = False,
     streamable_: bool = False,
     async_stream_: bool = False,
-    stream_block_default_: "int | None" = None,
+    stream_block_default_: "int | str | None" = None,
+    stream_flag_: "dict | None" = None,
+    stream_hooks_: bool = True,
     init_params_: list[tuple[str, str, str]] = (),
     class_name_: str | None = None,
     depends_on_: list[str] = (),
@@ -11970,6 +12196,10 @@ def add_component(
         entry["async_stream"] = "true"
     if stream_block_default_ is not None:
         entry["stream_block_default"] = str(stream_block_default_)
+    if stream_flag_:
+        entry["stream_flag"] = dict(stream_flag_)
+    if not stream_hooks_:
+        entry["stream_hooks"] = "false"
     if array_args_:
         entry["array_args"] = [
             {"name": n, "type": dt} for n, dt in array_args_
@@ -12295,7 +12525,8 @@ _FUNCTION_ORDER = (
 #: A module's values after the ones its kind names, and its tables -- in the
 #: one order every kind has written them.
 _MODULE_TAIL = (
-    "doc", "extra_types", "extra_link_libs", "extra_include_dirs",
+    "doc", "extra_types", "module_init_fn", "extra_link_libs",
+    "extra_include_dirs",
     "reexports",
     "functions", "init_params", "create_args", "create_post", "methods",
     "properties", "getters", "source", "segment", "timeline", "oo",
@@ -12336,7 +12567,8 @@ _OBJECT_ORDER = (
     "header_only",
     "core_macro", "core_header", "step_delegates_to_steps", "serializable",
     "set_state_status_errors", "exclusive",
-    "streamable", "async_stream", "stream_block_default", "class_name",
+    "streamable", "async_stream", "stream_block_default", "stream_flag",
+    "stream_hooks", "class_name",
     "create_fn", "create_error", "create_error_message", "create_why",
     "doc", "depends_on", "extra_link_libs", "extra_include_dirs", "core_args",
     "impl", "create_impl", "reset_impl", "destroy_impl", "init_post_parse",

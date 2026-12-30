@@ -519,4 +519,5 @@ def test_only_shape_and_nogil_rows_are_advisory():
     other row is (the PR body justifies each)."""
     advisory = {k for k, v in _docsync.MARKERS.items() if not v.safety}
     shapes = set(_docsync._RETURN_SHAPE_MARKERS) - {"raises"}
-    assert advisory == shapes | {"nogil"}, advisory
+    # gh-3174: `nogil-error` matters only to a kernel written against it.
+    assert advisory == shapes | {"nogil", "nogil-error"}, advisory
