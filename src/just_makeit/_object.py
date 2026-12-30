@@ -2372,6 +2372,7 @@ def _make_view_ctx(
             releases=_inflight.releases(merged_methods),
         )
     )
+    _inflight.name_gone(ctx, C.destroy_name(cfg, obj))
     ctx.update(
         Ctx.make_stream_ctx(
             ctx["component"],
@@ -2657,6 +2658,7 @@ def build_component_ctxs(
                 releases=_inflight.releases(C.methods(cfg, obj)),
             )
         )
+        _inflight.name_gone(ctx, C.destroy_name(cfg, obj))
         # Stream generator (gh-203): a `--streamable` module object gets the
         # same stream()/__iter__ as a standalone, filled into its
         # COMPONENT_TYPE_SECTION slots; the per-object PyType_Ready for the
@@ -5377,6 +5379,7 @@ def run(
             properties=C.properties(cfg, ctx["component"]),
         )
     )
+    _inflight.name_gone(ctx, (destroy or {}).get("name") or "destroy")
 
     if create_impl_body is not None:
         ctx["create_assignments"] = _indent_body(create_impl_body)

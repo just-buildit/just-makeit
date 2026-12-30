@@ -6,6 +6,7 @@ Called by `just-makeit object` (no --module) and `just-makeit new --object`.
 
 from __future__ import annotations
 
+from . import _inflight
 from . import _textio
 from . import _keys as K
 
@@ -2619,6 +2620,7 @@ def run(
             properties=C.properties(cfg, component),
         )
     )
+    _inflight.name_gone(ctx, (destroy or {}).get("name") or "destroy")
     # Stream generator (gh-201). At creation there are no extra methods yet, so
     # a streamable object resolves its producer to the built-in source `steps`;
     # a later variable_output method re-points it (recomputed on every render).

@@ -156,7 +156,9 @@ def test_every_kernel_call_is_rechecked(every_shape, shape):
         )
         between = before[guard:]
         # The recheck refuses with the top guard's own error...
-        assert 'PyExc_RuntimeError, "destroyed"' in between.split("}")[0], body
+        assert (
+            'PyExc_RuntimeError, "O is destroyed"' in between.split("}")[0]
+        ), body
         # ...and nothing that can run Python sits between it and the call.
         after_guard = between[between.index("}") :]
         assert not _CONVERSION.search(after_guard), (
@@ -274,9 +276,9 @@ def test_a_teardown_in_conversion_is_an_error_not_a_crash(tmp_path):
         timeout=120,
     )
     assert run.returncode == 0, (run.returncode, run.stdout, run.stderr)
-    assert "eat RuntimeError destroyed" in run.stdout, run.stdout
-    assert "vo RuntimeError destroyed" in run.stdout, run.stdout
-    assert "vo_out RuntimeError destroyed" in run.stdout, run.stdout
+    assert "eat RuntimeError W is destroyed" in run.stdout, run.stdout
+    assert "vo RuntimeError W is destroyed" in run.stdout, run.stdout
+    assert "vo_out RuntimeError W is destroyed" in run.stdout, run.stdout
 
 
 def _as_rendered_before_the_recheck(ext: str) -> str:

@@ -132,8 +132,8 @@ def test_a_teardown_in_conversion_is_an_error_not_a_crash(tmp_path):
     )
     assert run.returncode == 0, (run.returncode, run.stdout, run.stderr)
     assert run.stdout.splitlines() == [
-        "gain: RuntimeError destroyed",
-        "set_k: RuntimeError destroyed",
-        "step: RuntimeError destroyed",
-        "set_taps: RuntimeError destroyed",
+        "gain: RuntimeError W is destroyed",
+        "set_k: RuntimeError W is destroyed",
+        "step: RuntimeError W is destroyed",
+        "set_taps: RuntimeError W is destroyed",
     ], run.stdout
