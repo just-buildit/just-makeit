@@ -3419,20 +3419,29 @@ def _is_rendered_fail(stmt: tuple) -> bool:
     renders that declaration; the block is jm's only when the two agree
     token for token. So a block jm wrote for the manifest it came from,
     old or current, passes, and one holding anything of the author's --
-    a call, a second raise -- does not.
+    a call, a second raise -- does not. A block from a jm that did not yet
+    ask for a pending Ctrl-C (`pending_error_c`) is jm's too.
 
     Examples
     --------
-    >>> from just_makeit._context._diagnostics import make_errors_ctx
+    >>> from just_makeit._context._diagnostics import (
+    ...     make_errors_ctx, pending_error_c)
     >>> jm = make_errors_ctx("a", "ValueError", "no", csym="a")
     >>> _is_rendered_fail(tuple(_c_tokens(jm["create_fail_block"])))
+    True
+    >>> old = jm["create_fail_block"].replace(pending_error_c("return -1;"), "")
+    >>> _is_rendered_fail(tuple(_c_tokens(old)))
     True
     >>> mine = jm["create_fail_block"].replace(
     ...     "PyErr_SetString", 'log("x");\\n PyErr_SetString', 1)
     >>> _is_rendered_fail(tuple(_c_tokens(mine)))
     False
     """
-    from ._context._diagnostics import WHY_LOCAL, make_errors_ctx
+    from ._context._diagnostics import (
+        WHY_LOCAL,
+        make_errors_ctx,
+        pending_error_c,
+    )
 
     cats = {t for t in stmt if t.startswith("PyExc_")}
     lits = [t for t in stmt if t[:1] == '"']
@@ -3442,7 +3451,10 @@ def _is_rendered_fail(stmt: tuple) -> bool:
     ref = make_errors_ctx(
         "x", cat[len("PyExc_") :], "m", csym="x", why=WHY_LOCAL in stmt
     )["create_fail_block"]
-    return _with_literal(_c_tokens(ref), lits[0]) == stmt
+    return any(
+        _with_literal(_c_tokens(r), lits[0]) == stmt
+        for r in (ref, ref.replace(pending_error_c("return -1;"), ""))
+    )
 
 
 def _warn_condition(stmt: tuple) -> tuple:
@@ -3585,9 +3597,12 @@ def init_diagnostics_drift(
     e, r = _init_parts(ex), _init_parts(ref)
     detail = []
     if e.fail != r.fail:
+        had, want = _raised(e.fail), _raised(r.fail)
         detail.append(
-            f"create() failure raises {_raised(e.fail)}, the manifest "
-            f"{_raised(r.fail)}"
+            f"create() failure raises {had}, the manifest {want}"
+            if had != want
+            else f"create() failure handling differs, both raise {had}; "
+            "jm's keeps a pending Ctrl-C"
         )
     if e.warns != r.warns:
         detail.append(
