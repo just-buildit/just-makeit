@@ -6227,7 +6227,16 @@ static PyObject *
         # `realtime` with a `block_seconds` the samples of that long, at most
         # the default. A sentinel tells "left out" from the default given.
         blk_dflt = C.composer_stream_block(cfg, module)
-        secs = rt.get("block_seconds")
+        # A constant's name means nothing in Python: elided, as in the stub.
+        blk_sig = blk_dflt if isinstance(blk_dflt, int) else "..."
+        secs = C.stream_value(rt.get("block_seconds"))
+        blk_checks = "".join(
+            C.stream_value_check(v)
+            for v in (
+                C.composer_stream(cfg, module).get("stream_block_default"),
+                rt.get("block_seconds"),
+            )
+        )
         blk_init = blk_dflt if secs is None else "PY_SSIZE_T_MIN"
         blk_left_out = (
             ""
@@ -6286,11 +6295,11 @@ static PyObject *
         # SAMPLE RATE in Hz, never a speed multiplier -- is the docstring's
         # `Parameters` entry, one text for both faces (`member_doc_lines`).
         rt_sig = (
-            f"stream(block={blk_dflt}, realtime=0.0) -> iterator"
+            f"stream(block={blk_sig}, realtime=0.0) -> iterator"
             if has_rt
-            else f"stream(block={blk_dflt}) -> iterator of complex64 blocks"
+            else f"stream(block={blk_sig}) -> iterator of complex64 blocks"
         )
-        stream_code = f"""/* Iterator returned by {cname}.stream(): drains execute() into blocks. */
+        stream_code = f"""{blk_checks}/* Iterator returned by {cname}.stream(): drains execute() into blocks. */
 typedef struct {{
     PyObject_HEAD
     PyObject  *composer; /* strong ref to the {cname} */
@@ -7871,8 +7880,11 @@ def member_doc_lines(cfg: dict, module: str) -> "dict[str, list[str]]":
         # of its entry: the natural misread (a 0.0-1.0 scale factor) is
         # silent -- 1.0 asks for one sample per second, so the first block
         # blocks for `block` seconds with no error and nothing to grep for.
+        said = str(stream.get("stream_doc") or "")
         out[f"{cname}.stream"] = authored_docstring(
-            [
+            authored_doc_lines(said)
+            if said.strip()
+            else [
                 "Iterate the sequence in blocks.",
                 "",
                 *para(
@@ -7888,10 +7900,19 @@ def member_doc_lines(cfg: dict, module: str) -> "dict[str, list[str]]":
                         "    Samples per yielded array.",
                         *(
                             [
-                                "    Left out under ``realtime``, a block is",
-                                f"    {secs} s long, and at most the default.",
+                                "    Left out under ``realtime``, a block "
+                                "lasts",
+                                (
+                                    "    a set time"
+                                    if isinstance(secs, str)
+                                    else f"    {secs} s"
+                                )
+                                + ", and at most the default.",
                             ]
-                            if (secs := rt.get("block_seconds")) is not None
+                            if (
+                                secs := C.stream_value(rt.get("block_seconds"))
+                            )
+                            is not None
                             else []
                         ),
                         "realtime : float",
@@ -8234,8 +8255,11 @@ def render_pyi(cfg: dict, module: str) -> str:
         rt_arg = (
             ", realtime: float = ..." if realtime_clock(cfg, module) else ""
         )
+        blk = C.composer_stream(cfg, module).get("stream_block_default")
+        blk = None if blk is None else C.stream_block(blk, 0)
+        blk_arg = blk if isinstance(blk, int) else "..."
         lines += [
-            f"    def stream(self, block: int = ...{rt_arg})"
+            f"    def stream(self, block: int = {blk_arg}{rt_arg})"
             " -> Iterator[NDArray[np.complex64]]:",
             *docs[f"{cname}.stream"],
         ]

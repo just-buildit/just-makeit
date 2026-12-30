@@ -1471,7 +1471,14 @@ def run(root: Path) -> None:
             err_lines.append(_create_why_note(f"[{comp}]"))
     # gh-3172: manifest-only.
     for comp in C.components(cfg):
-        for stream_key in ("stream_flag", "stream_hooks"):
+        held = cfg[comp].get("stream_block_default")
+        if isinstance(held, dict):
+            err_lines.append(
+                f"# NOTE: [{comp}] stream_block_default is held to the C "
+                f"constant {held['constant']},\n# which has no CLI flag — "
+                "re-add it to the manifest after replaying.\n"
+            )
+        for stream_key in ("stream_flag", "stream_hooks", "stream_doc"):
             if stream_key in cfg[comp]:
                 err_lines.append(
                     f"# NOTE: [{comp}] {stream_key} has no CLI flag — "
