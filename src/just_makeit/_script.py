@@ -442,6 +442,8 @@ def _record_flags(entry: dict) -> list[str]:
     # loses every record past the first full buffer -- exit 0.
     if entry.get("consumed_fn"):
         parts.append(_flag("--consumed-fn", str(entry["consumed_fn"])))
+    if not _truthy(entry.get("consumed_exact", True)):
+        parts.append(_bool_flag("--consumed-inexact"))
     # `_bool_flag`, not a bare append: the raw form emitted the flag with no
     # indent and no continuation, so it ran into whatever followed it on one
     # line. It happened to shell-split correctly and so was never wrong, only

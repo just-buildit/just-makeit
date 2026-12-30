@@ -1870,6 +1870,7 @@ _SIGNATURE_COERCIONS: dict = {
     # gh-2204: a second C symbol the binding calls after every kernel call,
     # and what decides whether the input is offered once or until it is used.
     "consumed_fn": (str, ""),
+    "consumed_exact": (truthy, True),
     # gh-2680: the capacity function the binding sizes the output by, a
     # second C symbol it calls, like `consumed_fn` above.
     "max_out_fn": (str, ""),
@@ -2069,6 +2070,7 @@ def run(
     record_doc: str = "",
     record_dtype: str = "",
     consumed_fn: str = "",
+    consumed_exact: bool = True,
     borrow: bool = False,
     borrow_count: str = "",
     borrow_writeable: bool = False,
@@ -2682,6 +2684,7 @@ def run(
                     record_module=record_module,
                     record_dtype=record_dtype,
                     consumed_fn=consumed_fn,
+                    consumed_exact=consumed_exact,
                     py_return_type=py_return_type,
                     max_out=max_out,
                     varargs=varargs,
@@ -2876,6 +2879,7 @@ def run(
             "borrow": borrow,
             "params": _params_as_dicts(params or []),
             "consumed_fn": consumed_fn,
+            "consumed_exact": consumed_exact,
         },
         f"method '{object_name}.{method_name}'",
     )
@@ -3515,6 +3519,8 @@ def run(
         # gh-2204: written whenever declared; a shape that cannot honour it
         # was refused above rather than dropped here.
         method_entry["consumed_fn"] = consumed_fn
+    if not consumed_exact:
+        method_entry["consumed_exact"] = False
     if borrow:
         # gh-1312: the kernel lends a pointer into the state's own memory.
         # `borrow_count` is persisted only when it was DECLARED -- it is
