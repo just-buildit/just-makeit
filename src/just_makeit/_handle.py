@@ -1881,7 +1881,7 @@ def _emit_factory(cfg: dict, module: str, f: dict) -> str:
 {decls}
 {parse}    {htype} *_h = {create_fn}({call_args});
 {fs_decref}    if (!_h) {{
-        PyErr_SetString(PyExc_ValueError, "{fname} failed");
+{_diagnostics.pending_error_c("return NULL;")}        PyErr_SetString(PyExc_ValueError, "{fname} failed");
         return NULL;
     }}
     {obj} *self = ({obj} *){tname}Type.tp_alloc(&{tname}Type, 0);

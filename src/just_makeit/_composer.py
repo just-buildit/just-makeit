@@ -60,6 +60,7 @@ from ._context._diagnostics import (
     WHY_LOCAL,
     property_declared_raise,
     property_raises_doc,
+    pending_error_c,
     reason_raise_c,
     setter_call_c,
 )
@@ -3107,10 +3108,13 @@ def _bridge_refusal_c(gen: dict) -> str:
         "PyErr_SetString(PyExc_RuntimeError,\n"
         f'                "{fn} returned NULL");\n'
     )
+    pending = pending_error_c("return -1;", 12)
     if not efn:
-        return reason_raise_c(fallback, indent=12)
-    return f"            const char *why = {efn}(&self->src, self->fs);\n" + (
-        reason_raise_c(fallback, "why", indent=12)
+        return pending + reason_raise_c(fallback, indent=12)
+    return (
+        pending
+        + f"            const char *why = {efn}(&self->src, self->fs);\n"
+        + (reason_raise_c(fallback, "why", indent=12))
     )
 
 
@@ -3219,6 +3223,7 @@ def _factory_refusal_c(
         + f"    {sym}_state_t *st = {fn}({arg}{tail});\n"
         + release
         + "    if (!st) {\n"
+        + pending_error_c("return NULL;")
         + reason_raise_c(
             f'PyErr_SetString(PyExc_{category}, "{fn} failed");\n',
             WHY_LOCAL if why else "",
@@ -6059,7 +6064,7 @@ def render_composer_type(cfg: dict, module: str) -> str:
     ctor_create = _create_call(
         cfg, module, "segs, n, repeat, continuous", WHY_C_ARG
     )
-    ctor_raise = reason_raise_c(
+    ctor_raise = pending_error_c("return -1;") + reason_raise_c(
         f'PyErr_SetString(PyExc_ValueError, "{create_fn} failed");\n',
         WHY_LOCAL if _cw else "",
     )
@@ -9416,10 +9421,8 @@ def render_json_funcs(cfg: dict, module: str) -> str:
         wide_c = "\n#include <errno.h>\n\n" + "\n".join(
             _json_wide_c(pt) for pt in sorted(wide, reverse=True)
         )
-    keep_raised = (
-        "        if (PyErr_Occurred()) /* a field the reader refused */\n"
-        "            return NULL;\n"
-    )
+    # A field the reader refused has raised already; Ctrl-C may be pending.
+    keep_raised = pending_error_c("return NULL;")
 
     text = f"""/* ── generic SSOT-driven JSON (de)serialization ── */
 {_JSON_NUM_C}{wide_c}

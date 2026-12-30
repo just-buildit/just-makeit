@@ -957,7 +957,13 @@ library that must not include `Python.h` keeps the check behind a function
 pointer and installs it from
 [`module_init_fn`](../configuration.md#modulename-keys).
 
-It is **opt-in** because releasing the GIL is sound only under that
+**A constructor that waits can end on Ctrl-C too** (gh-3185), with nothing to
+declare. Its `create()` returns NULL when the wait is interrupted (`EINTR`), and
+the binding raises `KeyboardInterrupt` instead of the constructor's own error.
+`create()` runs with the GIL held, so other Python threads stand still
+meanwhile.
+
+`--nogil` is **opt-in** because releasing the GIL is sound only under that
 one-object-per-stream contract — jm cannot verify it, so you assert it by
 setting the flag. Generated, not hand-patched: the release is declarative and
 regenerates with the binding.

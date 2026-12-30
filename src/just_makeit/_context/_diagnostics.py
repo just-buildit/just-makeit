@@ -2116,6 +2116,41 @@ def make_warnings_ctx(
     return {"init_warn_block": "".join(parts)}
 
 
+def pending_error_c(fail: str, indent: int = 8) -> str:
+    """Leave a constructor that failed with the error it already has.
+
+    A ``create()`` that waits -- for a server, for the other end of a pipe --
+    returns NULL when Ctrl-C interrupts the wait. CPython only notes the
+    signal; ``KeyboardInterrupt`` is raised when something asks. So every
+    face that turns a NULL into an exception asks first: an error the C code
+    left set, or one a pending signal raises, is the outcome, and the site's
+    own exception is for a refusal with neither. Otherwise a program that
+    catches that exception and tries again cannot be stopped.
+
+    With nothing pending the two calls change nothing, so no key turns this
+    on. The caller holds the GIL here.
+
+    Parameters
+    ----------
+    fail : str
+        The site's exit statement, ``return -1;`` in a ``tp_init`` and
+        ``return NULL;`` in a factory.
+    indent : int, optional
+        Column of the ``if``.
+
+    Examples
+    --------
+    >>> print(pending_error_c("return NULL;", indent=4), end="")
+        if (PyErr_Occurred() || PyErr_CheckSignals())
+            return NULL;
+    """
+    pad = " " * indent
+    return (
+        f"{pad}if (PyErr_Occurred() || PyErr_CheckSignals())\n"
+        f"{pad}    {fail}\n"
+    )
+
+
 def make_errors_ctx(
     component: str,
     category: str = "",
@@ -2164,15 +2199,17 @@ def make_errors_ctx(
 
     Notes
     -----
-    The undeclared form is byte-identical to the text this block replaced in
+    The undeclared raise is the text this block replaced in
     ``templates/c/src/component_ext.c``, so a component that declares no
-    create_error renders exactly as it did before gh-482. That equivalence is
-    what makes the slot safe to introduce, and it is pinned by a test.
+    create_error raises exactly what it did before gh-482. Every form opens
+    with `pending_error_c`, so Ctrl-C during the call comes out as itself.
 
     Examples
     --------
     >>> print(make_errors_ctx("acq", csym="acq")["create_fail_block"], end="")
         if (!self->handle) {
+            if (PyErr_Occurred() || PyErr_CheckSignals())
+                return -1;
             PyErr_SetString(PyExc_MemoryError,
                             "acq_create returned NULL");
             return -1;
@@ -2180,6 +2217,8 @@ def make_errors_ctx(
     >>> out = make_errors_ctx("acq", "ValueError", "bad params", csym="acq")
     >>> print(out["create_fail_block"], end="")
         if (!self->handle) {
+            if (PyErr_Occurred() || PyErr_CheckSignals())
+                return -1;
             PyErr_SetString(PyExc_ValueError,
                             "bad params");
             return -1;
@@ -2189,6 +2228,8 @@ def make_errors_ctx(
     ... )
     >>> print(out["create_fail_block"], end="")
         if (!self->handle) {
+            if (PyErr_Occurred() || PyErr_CheckSignals())
+                return -1;
             if (_why)
                 PyErr_SetString(PyExc_ValueError, _why);
             else
@@ -2224,6 +2265,8 @@ def make_errors_ctx(
         )
     return {
         "create_fail_block": (
-            f"    if (!{handle_expr}) {{\n{body}        return -1;\n    }}\n"
+            f"    if (!{handle_expr}) {{\n"
+            + pending_error_c("return -1;")
+            + f"{body}        return -1;\n    }}\n"
         )
     }
