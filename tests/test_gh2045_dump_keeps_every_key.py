@@ -267,7 +267,8 @@ PLACES = {
 #: More least rows, for keys `C.load` takes only beside their siblings:
 #: a macro family is `core_macro`, `core_args` and `core_header` together, on
 #: a header-only object (gh-1310); `set_state_status_errors` refines a
-#: `serializable` set_state, on an object or a handle (gh-2470).
+#: `serializable` set_state, on an object or a handle (gh-2470);
+#: `max_out_args` names params of a `variable_output` method (gh-3171).
 SIBLINGS = {
     "object": [
         {
@@ -280,6 +281,14 @@ SIBLINGS = {
         {**_OBJECT, "serializable": "true"},
     ],
     "handle module": [{**_HANDLE, "serializable": "true"}],
+    # gh-3171: `max_out_args` names the params of a method that has a bound.
+    "method": [
+        {
+            **_RUN,
+            "variable_output": True,
+            "params": [{"name": "linux", "type": "float"}],
+        }
+    ],
 }
 
 #: Vocabularies `_keys` registers and walks nowhere, so no manifest place
