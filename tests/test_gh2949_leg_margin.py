@@ -19,6 +19,7 @@ from __future__ import annotations
 import doctest
 import importlib.util
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -94,16 +95,35 @@ def _make(
     )
 
 
+def _check_used(stdout: str, prefix: str, least: float, began: float) -> None:
+    """The line reports *least* minutes, plus at most what the run took.
+
+    The script reads the clock after the test does, so on a slow runner the
+    leg is honestly a few seconds older by then (gh-3182). *began* is
+    ``time.monotonic()`` before the run: it bounds how much older. One second
+    more is `LEG_START`'s truncation, and 0.05 min the message's rounding.
+    """
+    m = re.match(
+        re.escape(prefix) + r"local 3\.12 1/2 used (\d+\.\d) of its 50 min ",
+        stdout,
+    )
+    assert m, stdout
+    most = least + (time.monotonic() - began + 1) / 60 + 0.05
+    assert least <= float(m[1]) <= most, (most, stdout)
+
+
 def test_the_target_passes_a_leg_inside_its_budget():
+    began = time.monotonic()
     r = _make(10)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert "local 3.12 1/2 used 10.0 of its 50 min budget" in r.stdout
+    _check_used(r.stdout, "", 10, began)
 
 
 def test_the_target_fails_a_leg_past_the_margin():
+    began = time.monotonic()
     r = _make(40)
     assert r.returncode != 0, r.stdout + r.stderr
-    assert r.stdout.startswith("::error::local 3.12 1/2 used 40.0"), r.stdout
+    _check_used(r.stdout, "::error::", 40, began)
 
 
 @pytest.mark.parametrize(
