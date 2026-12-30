@@ -1566,6 +1566,7 @@ def _replay(cfg: dict, temp_root: Path, project_root: Path) -> None:
             # prototype to the wrong shape.
             fn=m.get("fn", ""),
             max_out_fn=m.get("max_out_fn", ""),  # gh-2680
+            max_out_args=m.get("max_out_args") or None,  # gh-3171
             error_negative=truthy(m.get("error_negative")),
             # gh-2574: named here like every key, or the replay declares
             # the kernel without its trailing `const char **why`.

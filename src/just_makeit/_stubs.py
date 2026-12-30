@@ -43,7 +43,7 @@ from . import _context as Ctx
 from . import _types as T
 
 from . import _enumc
-from ._context._methods import enum_publication
+from ._context._methods import _mo_extra_doc, enum_publication, mo_extra_sig
 from ._context._diagnostics import create_raises_doc as _create_raises_doc
 from ._context._diagnostics import empty_is_none_doc as _empty_is_none_doc
 from ._context._diagnostics import fixed_result_ann as _fixed_result_ann
@@ -2493,6 +2493,7 @@ def _obj_stub(cfg: dict, obj: str, pkg: str = "", module: str = "") -> str:
             # pass to the kernel; the all-scalar-params shape has none to
             # mirror and stays the original zero-arg form.
             _stub_moc_name: str | None = None
+            _mo_extra = _outbuf.max_out_params(m.get("max_out_args"), m_params)
             if m_arg != "void":
                 _stub_moc_name = "n_in"
             elif m_params:
@@ -2547,6 +2548,7 @@ def _obj_stub(cfg: dict, obj: str, pkg: str = "", module: str = "") -> str:
                 # binding reads it.
                 _outbuf.interleave(m_arg != "void", m_params),
                 c_fn=_mo_sym,
+                extra=_mo_extra_doc(_py_params, _mo_extra),
             )
             if _mo_blk is not None:
                 # gh-2343: through the constructor, which also records that
@@ -2556,7 +2558,7 @@ def _obj_stub(cfg: dict, obj: str, pkg: str = "", module: str = "") -> str:
                 _mo_gm = _mo_gm.with_header_block(_mo_blk)
             _mo_sig = (
                 f"self, {_stub_moc_name}: int" if _stub_moc_name else "self"
-            )
+            ) + mo_extra_sig(param_parts, _mo_extra)
             lines += ["", f"    def {m_name}_max_out({_mo_sig}) -> int:"]
             lines += _mo_gm.pyi_doc()
 

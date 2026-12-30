@@ -221,6 +221,9 @@ Commands:
                                 --fn dp_x_run_why that shares dp_x_run_max_out.
                                 Called as written; the Python <name>_max_out
                                 keeps its name and reads this function's doc.
+    --max-out-arg NAME          Also pass the parameter NAME to <fn>_max_out(),
+                                for an output whose length depends on it, such
+                                as a rate converter's control (repeatable).
     --error-negative            The int return is a VALUE unless it is negative,
                                 in which case it is an error code and the method
                                 raises. Distinct from a status return, where the

@@ -282,6 +282,7 @@ def overridden_builtin_slots(
             borrow=truthy(m.get("borrow")),
             csym=ctx["csym"],
             max_out_fn=m.get("max_out_fn", ""),  # gh-2680
+            max_out_args=m.get("max_out_args") or None,  # gh-3171
             why=truthy(m.get("why")),  # gh-2574
             status_out=truthy(m.get("status_out")),  # gh-2584
         )

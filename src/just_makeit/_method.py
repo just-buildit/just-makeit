@@ -678,6 +678,22 @@ def _out_elem_disp(return_type: str, out_type: str | None = None) -> str:
     return src
 
 
+def _max_out_extra_decl(params: "list | None", max_out_args) -> str:
+    """The C parameters ``max_out_args`` adds to ``*_max_out()`` (gh-3171).
+
+    Spelled after the count exactly as the kernel's prototype spells them.
+
+    >>> _max_out_extra_decl([("x", "float[]"), ("c", "double")], ["c"])
+    ', double c'
+    >>> _max_out_extra_decl([("x", "float[]"), ("c", "double[]")], ["c"])
+    ', const double *c, size_t c_len'
+    >>> _max_out_extra_decl([("x", "float[]")], None)
+    ''
+    """
+    extra = _outbuf.max_out_params(max_out_args, params)
+    return "".join(f", {p}" for p in T.c_param_parts(extra))
+
+
 def _max_out_count_param(
     arg_type: str, params: list | None, no_count: bool = False
 ) -> "tuple[str, str | None]":
@@ -748,6 +764,7 @@ def _methods_c_stub_variable(
     error_sentinel: str = "",
     no_count: bool = False,
     max_out_fn: str = "",
+    max_out_args: "list | None" = None,
 ) -> str:
     """Generate _core-level C stubs for a variable-output method.
 
@@ -775,6 +792,8 @@ def _methods_c_stub_variable(
 
     gh-2680: *max_out_fn* names the capacity function when it is not the
     derived ``<c_fn>_max_out`` (`_config.method_max_out_symbol`).
+
+    gh-3171: *max_out_args* names the params it takes after the count.
     """
     _entry = {"name": name, "fn": c_fn, "max_out_fn": max_out_fn}
     c_fn = C.method_c_symbol(csym, _entry)
@@ -815,6 +834,14 @@ def _methods_c_stub_variable(
 
     moc_decl, moc_name = _max_out_count_param(arg_type, params, no_count)
     moc_suppress = f" (void){moc_name};" if moc_name else ""
+    # gh-3171: and the params its answer depends on.
+    _extra = _outbuf.max_out_params(max_out_args, params)
+    moc_decl += _max_out_extra_decl(params, max_out_args)
+    moc_suppress += "".join(f" {s}" for s in T.c_param_suppress(_extra))
+    moc_given = [
+        *([moc_name] if moc_name else []),
+        *(p["name"] if isinstance(p, dict) else p[0] for p in _extra),
+    ]
 
     if max_out > 0:
         _max_out_head = f"/* Worst-case output count for {name}() — set via --max-out {max_out}. */"
@@ -823,7 +850,7 @@ def _methods_c_stub_variable(
         _max_out_head = (
             "/* <<IMPLEMENT: return maximum possible output samples for"
             f" {name} given current state"
-            + (f" and {moc_name}" if moc_name else "")
+            + "".join(f" and {g}" for g in moc_given)
             + " >> */"
         )
         _max_out_body = "    return 0; /* placeholder */"
@@ -1015,6 +1042,7 @@ def impl_default_return(
     batch: bool = False,
     borrow: bool = False,
     max_out_fn: str,
+    max_out_args: "list | None" = None,
 ) -> str:
     """The ``return`` that completes an ``impl`` body which has none.
 
@@ -1056,6 +1084,13 @@ def impl_default_return(
     ...                     no_count=True, count_type="int",
     ...                     max_out_fn="f_cap")
     'return (int)f_cap(state);'
+
+    gh-3171: that bound is asked with its ``max_out_args``.
+
+    >>> impl_default_return(return_type="float", variable_output=True,
+    ...                     params=[("k", "int")], max_out_args=["k"],
+    ...                     max_out_fn="f_cap")
+    'return f_cap(state, k);'
     """
     if record_list:
         return "return 0;"
@@ -1063,7 +1098,13 @@ def impl_default_return(
         count = _max_out_count_param(arg_type, params, no_count)[1]
         ctype = count_type or DEFAULT_COUNT_TYPE
         cast = "" if ctype == "size_t" else f"({ctype})"
-        return f"return {cast}{count or f'{max_out_fn}(state)'};"
+        given = ", ".join(
+            [
+                "state",
+                *T.c_param_names(_outbuf.max_out_params(max_out_args, params)),
+            ]
+        )
+        return f"return {cast}{count or f'{max_out_fn}({given})'};"
     if borrow:
         return "return NULL;"
     if batch:
@@ -1635,6 +1676,7 @@ def _shape_prototype(
     count_type: str = DEFAULT_COUNT_TYPE,
     no_count: bool = False,
     max_out_fn: str = "",
+    max_out_args: "list | None" = None,
 ) -> str:
     """Return C prototype declaration(s) for a method (no trailing newline).
 
@@ -1757,6 +1799,7 @@ def _shape_prototype(
             step_param = "" if no_count else ", size_t n"
         out_disp = _out_elem_disp(return_type, record_dtype or out_type)
         moc_decl, _ = _max_out_count_param(arg_type, params, no_count)
+        moc_decl += _max_out_extra_decl(params, max_out_args)  # gh-3171
         return "\n".join(
             [
                 f"size_t {mo_fn}({csym}_state_t *state{moc_decl});",
@@ -1830,6 +1873,8 @@ _SIGNATURE_COERCIONS: dict = {
     # gh-2680: the capacity function the binding sizes the output by, a
     # second C symbol it calls, like `consumed_fn` above.
     "max_out_fn": (str, ""),
+    # gh-3171: what that function is given, part of its C signature.
+    "max_out_args": (list, []),
     # gh-1312: all three are part of the CALL -- `borrow` decides whether
     # the kernel lends or fills, `borrow_count` which argument sizes the
     # view, `borrow_writeable` what the caller may do with it. Two objects
@@ -2046,6 +2091,7 @@ def run(
     status_return: bool = False,
     fn: str = "",
     max_out_fn: str = "",
+    max_out_args: "list | None" = None,
     error_negative: bool = False,
     why: bool = False,
     status_out: bool = False,
@@ -3130,6 +3176,7 @@ def run(
                 error_sentinel=error_sentinel,
                 no_count=no_count,
                 max_out_fn=max_out_fn,
+                max_out_args=max_out_args,
             )
             # gh-2680: an authored capacity function the tree already
             # defines is the author's, like an authored `fn`: jm calls it
@@ -3189,6 +3236,7 @@ def run(
                     batch=bool(batch),
                     borrow=bool(borrow),
                     max_out_fn=_mo_fn,
+                    max_out_args=max_out_args,
                 )
                 if _ret:
                     body = body.rstrip("\n") + "\n" + _ret
@@ -3249,6 +3297,7 @@ def run(
             count_type=count_type or DEFAULT_COUNT_TYPE,
             no_count=no_count,
             max_out_fn=max_out_fn,
+            max_out_args=max_out_args,
             why=why,
             status_out=status_out,
         ).split("\n")
@@ -3403,6 +3452,8 @@ def run(
     # gh-2680: likewise written only when set.
     if max_out_fn:
         method_entry["max_out_fn"] = max_out_fn
+    if max_out_args:  # gh-3171
+        method_entry["max_out_args"] = list(max_out_args)
     if error_negative:
         method_entry["error_negative"] = True
     # gh-2574: written only when set, like `error_negative` above.

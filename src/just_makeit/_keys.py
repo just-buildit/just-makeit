@@ -356,6 +356,9 @@ METHOD_KEYS = frozenset(
         # gh-2680: the C capacity function, when it is not the derived
         # `<fn>_max_out` (`_config.method_max_out_symbol`).
         "max_out_fn",
+        # gh-3171: the params `<fn>_max_out` is given besides the count, for
+        # an output whose length depends on them (`_outbuf.max_out_params`).
+        "max_out_args",
         "max_results",
         "result_fields",
         "single",
