@@ -471,14 +471,20 @@ def _object_kwargs(cfg: dict, comp: str) -> dict:
         "set_state_status_errors": C.set_state_status_errors(cfg, comp),
         "streamable": C.is_streamable(cfg, comp),
         "async_stream": C.is_async_stream(cfg, comp),
+        # gh-3172: a constant with its value is kept as written.
         "stream_block_default": (
-            C.stream_block_default(cfg, comp)
+            blk
+            if isinstance(
+                blk := cfg.get(comp, {}).get("stream_block_default"), dict
+            )
+            else C.stream_block_default(cfg, comp)
             if C.is_streamable(cfg, comp)
             else None
         ),
         # gh-3172: manifest-only.
         "stream_flag": C.stream_flag(cfg, comp),
         "stream_hooks": C.stream_hooks(cfg, comp),
+        "stream_doc": C.stream_options(cfg, comp)["doc"],
         "init_params": C.init_params(cfg, comp),
         "init_post_parse_impl": C.init_post_parse(cfg, comp),
         "class_name": C.class_name(cfg, comp),

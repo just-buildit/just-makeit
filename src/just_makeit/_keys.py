@@ -92,6 +92,8 @@ OBJECT_KEYS = frozenset(
         # gh-3172: a second method behind a keyword; no `count` / `on_block`.
         "stream_flag",
         "stream_hooks",
+        # ...and the docstring `stream()` shows.
+        "stream_doc",
         "async_stream",
         "step_delegates_to_steps",
         "array_args",
@@ -1132,7 +1134,7 @@ COMPOSER_OO_KEYS = frozenset(
 #: module's own key set; the table shares its name with the kind, which is
 #: exactly why it needs its own entry rather than falling through.
 COMPOSER_ERGONOMICS_KEYS = frozenset(
-    {"stream", "to_dict", "realtime", "stream_block_default"}
+    {"stream", "to_dict", "realtime", "stream_block_default", "stream_doc"}
 )
 COMPOSER_JSON_KEYS = frozenset(
     {

@@ -4860,11 +4860,61 @@ def is_async_stream(cfg: dict, component: str) -> bool:
     return _truthy(cfg.get(component, {}).get("async_stream"))
 
 
+def stream_value(raw: object) -> object:
+    """A ``stream()`` default without the constant it is held to.
+
+    gh-3172. ``{constant = "DP_BLOCK", value = 65536}`` is the number, which
+    Python shows, tied to C's constant by `stream_value_check`.
+
+    >>> stream_value({"constant": "DP_BLOCK", "value": 65536})
+    65536
+    >>> stream_value("DP_BLOCK")
+    'DP_BLOCK'
+    """
+    from ._borrow import _is_c_identifier
+
+    if not isinstance(raw, dict):
+        return raw
+    value = raw.get("value")
+    if (
+        set(raw) != {"constant", "value"}
+        or not _is_c_identifier(str(raw["constant"]))
+        or isinstance(value, bool)
+        or not isinstance(value, (int, float))
+    ):
+        raise Refusal(
+            f"{raw!r} is not {{constant, value}}: a C constant's name and "
+            "the number it has"
+        )
+    return value
+
+
+def stream_value_check(raw: object) -> str:
+    """The C that fails the build when *raw*'s number is not its constant's.
+
+    >>> print(stream_value_check({"constant": "DP_BLOCK", "value": 64}))
+    _Static_assert ((DP_BLOCK) == 64,
+                    "DP_BLOCK is not 64, the value the manifest gives");
+    <BLANKLINE>
+    >>> stream_value_check("DP_BLOCK")
+    ''
+    """
+    if not isinstance(raw, dict):
+        return ""
+    name, value = raw["constant"], raw["value"]
+    return (
+        f"_Static_assert (({name}) == {value!r},\n"
+        f'                "{name} is not {value!r}, the value the manifest '
+        'gives");\n'
+    )
+
+
 def stream_block(raw: object, fallback: int) -> "int | str":
     """A ``stream_block_default`` as C spells it: a number, or a name.
 
     gh-3172. A positive integer, bare or quoted as `save` writes it, or the
-    name of a C constant the component's header defines. ``None`` is
+    name of a C constant the component's header defines, or both
+    (`stream_value`). ``None`` is
     *fallback*. Anything else raises: it was read as the fallback, silently.
 
     >>> stream_block(None, 1024), stream_block("256", 1024)
@@ -4878,6 +4928,7 @@ def stream_block(raw: object, fallback: int) -> "int | str":
     """
     from ._borrow import _is_c_identifier
 
+    raw = stream_value(raw)
     if raw is None:
         return fallback
     if not isinstance(raw, bool):
@@ -4932,9 +4983,10 @@ def stream_options(cfg: dict, component: str) -> dict:
     return {
         "streamable": is_streamable(cfg, component),
         "async_stream": is_async_stream(cfg, component),
-        "default_block": stream_block_default(cfg, component),
+        "default_block": cfg.get(component, {}).get("stream_block_default"),
         "flag": stream_flag(cfg, component),
         "hooks": stream_hooks(cfg, component),
+        "doc": str(cfg.get(component, {}).get("stream_doc") or ""),
     }
 
 
@@ -4963,6 +5015,9 @@ or the name of a C constant
             stream_block(table.get("stream_block_default"), 1)
         except ValueError as exc:
             out.append(f"{where} stream_block_default: {exc}")
+        doc = table.get("stream_doc", "")
+        if not isinstance(doc, str):
+            out.append(f"{where} stream_doc: {doc!r} is not a text")
         flag = table.get("stream_flag")
         if flag is not None and not (
             isinstance(flag, dict)
@@ -4978,6 +5033,11 @@ or the name of a C constant
             )
         rt = table.get("realtime")
         secs = rt.get("block_seconds") if isinstance(rt, dict) else None
+        try:
+            secs = stream_value(secs)
+        except ValueError as exc:
+            out.append(f"{where} realtime block_seconds: {exc}")
+            secs = None
         if secs is not None and not (
             _is_c_identifier(secs)
             if isinstance(secs, str)
@@ -5958,6 +6018,7 @@ def composer_stream(cfg: dict, module: str) -> dict:
                   method returning an iterator that drains ``execute`` (the
                   ``for blk in c.stream(n):`` convenience);
     ``stream_block_default``  its block when none is given (4096);
+    ``stream_doc``  the docstring it shows;
     ``realtime``  a clock to pace ``stream()`` by, and ``block_seconds``, how
                   long a block is when it is paced and none is given;
     ``to_dict``   ``true`` to generate a ``<Composer>.to_dict()`` returning the
@@ -12099,9 +12160,10 @@ def add_component(
     exclusive_: bool = False,
     streamable_: bool = False,
     async_stream_: bool = False,
-    stream_block_default_: "int | str | None" = None,
+    stream_block_default_: "int | str | dict | None" = None,
     stream_flag_: "dict | None" = None,
     stream_hooks_: bool = True,
+    stream_doc_: str = "",
     init_params_: list[tuple[str, str, str]] = (),
     class_name_: str | None = None,
     depends_on_: list[str] = (),
@@ -12194,11 +12256,17 @@ def add_component(
     if async_stream_:
         entry["async_stream"] = "true"
     if stream_block_default_ is not None:
-        entry["stream_block_default"] = str(stream_block_default_)
+        entry["stream_block_default"] = (
+            dict(stream_block_default_)
+            if isinstance(stream_block_default_, dict)
+            else str(stream_block_default_)
+        )
     if stream_flag_:
         entry["stream_flag"] = dict(stream_flag_)
     if not stream_hooks_:
         entry["stream_hooks"] = "false"
+    if stream_doc_:
+        entry["stream_doc"] = stream_doc_
     if array_args_:
         entry["array_args"] = [
             {"name": n, "type": dt} for n, dt in array_args_
@@ -12567,7 +12635,7 @@ _OBJECT_ORDER = (
     "core_macro", "core_header", "step_delegates_to_steps", "serializable",
     "set_state_status_errors", "exclusive",
     "streamable", "async_stream", "stream_block_default", "stream_flag",
-    "stream_hooks", "class_name",
+    "stream_hooks", "stream_doc", "class_name",
     "create_fn", "create_error", "create_error_message", "create_why",
     "doc", "depends_on", "extra_link_libs", "extra_include_dirs", "core_args",
     "impl", "create_impl", "reset_impl", "destroy_impl", "init_post_parse",

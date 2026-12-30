@@ -83,9 +83,17 @@ OBJ = """[{o}]
 arg_type = "float"
 return_type = "float"
 streamable = "true"
-stream_block_default = "TAP_BLOCK"
+stream_block_default = {block}
 stream_flag = {{name = "follow", method = "read_follow"}}
 stream_hooks = false
+stream_doc = \"\"\"
+Read chunks until the source ends.
+
+Each has ``block`` samples, 4 by default; the last may be shorter.
+
+>>> [len(b) for b in {cls}(left=10).stream()]
+[4, 4, 2]
+\"\"\"
 state = [{{name = "left", type = "size_t", default = "10"}}]
 
 [[{o}.methods]]
@@ -104,6 +112,12 @@ variable_output = true
 pass_capacity = true
 nogil = true
 """
+
+#: A constant by name, and one with the value Python shows.
+BLOCK = {
+    "tap": '"TAP_BLOCK"',
+    "tape": '{constant = "TAP_BLOCK", value = 4}',
+}
 
 #: ``read`` gives 1.0 and ``read_follow`` 2.0, until ``left`` runs out; a
 #: read of 5 is the one that Ctrl-C meets.
@@ -145,7 +159,7 @@ for cls in (Tap, Tape):
         "count": err(lambda: new().stream(4, count=1))[0],
         "ctrl_c": err(lambda: lens(new().stream(5)))[0],
         "ctrl_c_follow": err(lambda: lens(new().stream(5, follow=True)))[0],
-        "doc": cls.stream.__doc__.splitlines()[0],
+        "doc": cls.stream.__doc__.splitlines(),
     }
 print(json.dumps(out))
 """
@@ -158,7 +172,9 @@ def tree(tmp_path_factory) -> Path:
     proj = root / "p"
     _ok("module", "io", cwd=proj)
     for o in ("tap", "tape"):
-        (proj / f"objects/{o}.toml").write_text(OBJ.format(o=o), "utf-8")
+        (proj / f"objects/{o}.toml").write_text(
+            OBJ.format(o=o, cls=o.title(), block=BLOCK[o]), "utf-8"
+        )
     mod = proj / "modules/io.toml"
     text = mod.read_text("utf-8")
     assert text.count("objects = []") == 1, text
@@ -205,6 +221,16 @@ def test_an_object_built_and_run(tree: Path, tmp_path: Path) -> None:
     )
     assert r.returncode == 0, (r.stdout + r.stderr)[-4000:]
     refused = ["ValueError", "block must be > 0"]
+    doc = [
+        "stream(block=..., follow=False) -> iterator.",
+        "",
+        "Read chunks until the source ends.",
+        "",
+        "Each has ``block`` samples, 4 by default; the last may be shorter.",
+        "",
+        ">>> [len(b) for b in Tap(left=10).stream()]",
+        "[4, 4, 2]",
+    ]
     want = {
         "default": [[4, 1.0], [4, 1.0], [2, 1.0]],
         "iter": [[4, 1.0], [4, 1.0], [2, 1.0]],
@@ -216,9 +242,17 @@ def test_an_object_built_and_run(tree: Path, tmp_path: Path) -> None:
         "count": "TypeError",
         "ctrl_c": "KeyboardInterrupt",
         "ctrl_c_follow": "KeyboardInterrupt",
-        "doc": "stream(block=TAP_BLOCK, follow=False) -> iterator.",
+        "doc": doc,
     }
-    assert _run(proj, _PROBE) == {"Tap": want, "Tape": want}
+    assert _run(proj, _PROBE) == {
+        "Tap": want,
+        "Tape": want
+        | {
+            "doc": [
+                ln.replace("Tap(", "Tape(").replace("=...", "=4") for ln in doc
+            ]
+        },
+    }
 
 
 def test_both_stubs(tree: Path) -> None:
@@ -226,10 +260,12 @@ def test_both_stubs(tree: Path) -> None:
         p.read_text("utf-8") for p in (tree / "src/p").rglob("*.pyi")
     )
     sigs = re.findall(r"def stream\((.*?)\) -> Iterator", pyi, re.S)
-    assert [" ".join(s.split()) for s in sigs] == [
-        "self, block: int = ..., follow: bool = False,"
-    ] * 2
-    assert pyi.count("Read through ``read_follow`` instead of ``read``.") == 2
+    assert sorted(" ".join(s.split()) for s in sigs) == [
+        "self, block: int = ..., follow: bool = False,",
+        "self, block: int = 4, follow: bool = False,",
+    ]
+    assert pyi.count("Read chunks until the source ends.\n") == 2
+    assert "TAP_BLOCK" not in pyi
     assert "on_block" not in pyi and "Callable" not in pyi
 
 
@@ -241,8 +277,10 @@ def test_the_tree_is_settled(tree: Path) -> None:
 def test_script_says_what_no_flag_carries(tree: Path) -> None:
     said = _ok("script", cwd=tree)
     assert "--stream-block TAP_BLOCK" in said, said
+    assert "--stream-block 4" in said, said
+    assert "held to the C constant TAP_BLOCK" in said, said
     for o in ("tap", "tape"):
-        for key in ("stream_flag", "stream_hooks"):
+        for key in ("stream_flag", "stream_hooks", "stream_doc"):
             assert f"NOTE: [{o}] {key} has no CLI flag" in said, said
 
 
@@ -280,6 +318,22 @@ def test_apply_refuses_a_flag_it_cannot_follow(
         ({"stream_block_default": "-4"}, "'-4' is not a positive integer"),
         ({"stream_block_default": "4 k"}, "'4 k' is not a positive integer"),
         ({"stream_block_default": True}, "True is not a positive integer"),
+        ({"stream_block_default": {"constant": "B", "value": 4}}, ""),
+        ({"stream_block_default": {"constant": "B", "value": 0}}, "0 is not"),
+        ({"stream_block_default": {"constant": "B"}}, "is not {constant, "),
+        (
+            {"stream_block_default": {"constant": "a b", "value": 4}},
+            "is not {",
+        ),
+        (
+            {"realtime": {"block_seconds": {"constant": "S", "value": 0.1}}},
+            "",
+        ),
+        (
+            {"realtime": {"block_seconds": {"value": 0.1}}},
+            "is not {constant, ",
+        ),
+        ({"stream_doc": ["a"]}, "is not a text"),
         ({"stream_flag": {"name": "follow"}}, "stream_flag is {name, method}"),
         (
             {"stream_flag": {"name": "block", "method": "m"}},
@@ -370,7 +424,7 @@ print(json.dumps({
     "negative": err(lambda: first(realtime=-1.0)),
     "ctrl_c": err(lambda: first(realtime=77.0)),
     "compose": len(Mix([Track(dur=5000)]).compose()),
-    "doc": Mix.stream.__doc__.splitlines()[0],
+    "doc": Mix.stream.__doc__.splitlines(),
 }))
 """
 
@@ -394,12 +448,13 @@ def test_a_composer_built_and_run(tmp_path: Path) -> None:
     cfg = C.load(proj)
     cfg["module"]["playlist"]["composer"] = {
         "stream": True,
-        "stream_block_default": "PL_BLOCK",
+        "stream_block_default": {"constant": "PL_BLOCK", "value": 2048},
+        "stream_doc": "Play it in chunks.",
         "realtime": {
             "clock_create": "pl_clock",
             "pace": "pl_pace",
             "destroy": "pl_clock_free",
-            "block_seconds": "PL_SECS",
+            "block_seconds": {"constant": "PL_SECS", "value": 0.1},
         },
     }
     C.save(proj, cfg)
@@ -418,5 +473,27 @@ def test_a_composer_built_and_run(tmp_path: Path) -> None:
         "negative": "ValueError",
         "ctrl_c": "KeyboardInterrupt",
         "compose": 5000,
-        "doc": "stream(block=PL_BLOCK, realtime=0.0) -> iterator",
+        "doc": [
+            "stream(block=2048, realtime=0.0) -> iterator",
+            "",
+            "Play it in chunks.",
+        ],
     }
+
+    # A value that is no longer the constant's fails the build.
+    text = hdr.read_text("utf-8")
+    for old, new, said in (
+        ("PL_SECS 0.1", "PL_SECS 0.2", "PL_SECS is not 0.1"),
+        ("PL_BLOCK 2048", "PL_BLOCK 4096", "PL_BLOCK is not 2048"),
+    ):
+        assert text.count(old) == 1
+        hdr.write_text(text.replace(old, new), "utf-8")
+        _same_second_as_the_build(proj)
+        r = subprocess.run(
+            ["cmake", "--build", "build", "--clean-first"],
+            cwd=proj,
+            capture_output=True,
+            text=True,
+            timeout=600,
+        )
+        assert r.returncode != 0 and said in r.stdout + r.stderr, r.stdout
