@@ -4101,6 +4101,26 @@ def make_methods_ctx(
                     f"    }}\n"
                 )
 
+            # gh-3175: what the kernel took, asked while the state is as the
+            # call left it, and compared once a declared refusal has had its
+            # say. The length is read before the arrays are released.
+            _left_fn = _record.consumed_fn(m)
+            _took = (
+                f"    size_t _given = {_lazy_fallback};\n"
+                f"    size_t _took = {_left_fn}({_st});\n"
+                if _left_fn
+                else ""
+            )
+
+            def _input_left(release: str, indent: str) -> str:
+                return (
+                    _coerce.input_left_c(
+                        "_given", f"{_who}.{name}", release, indent=indent
+                    )
+                    if _left_fn
+                    else ""
+                )
+
             # ── optional out= buffer (single output only) ────────────────
             if _enable_out:
                 _out_call_data = call_data.replace(
@@ -4303,6 +4323,7 @@ def make_methods_ctx(
                     f" {_coerce.array_count_c('out_arr', _vo_e)};\n"
                     f"{_out_bound}"
                     f"{_out_kernel}"
+                    f"{_reindent(_took)}"
                     f"{_out_decref}"
                     # gh-2012: a declared refusal value, read before the
                     # guard below -- which would otherwise report it as an
@@ -4316,6 +4337,7 @@ def make_methods_ctx(
                     )
                     # gh-2327: kept once the kernel has not refused -- here,
                     # or after the empty refusal below when it declares one.
+                    + _input_left("Py_DECREF(out_arr);", " " * 8)
                     + ("" if error_on_empty else _reindent(_keep))
                     # gh-1716: `n_out` becomes the length of a view over the
                     # caller's `_cap`-element buffer; past it, the view reads
@@ -4622,12 +4644,14 @@ def make_methods_ctx(
                     f"{_out_branch}"
                     f"{_vo_alloc}"
                     f"{_kernel_vo}"
+                    f"{_took}"
                     f"{decref_in}"
                     # gh-2012: the same refusal, before the same guard. This
                     # path holds the arrays it allocated, not `out_arr`.
                     + _count_refusal_c(
                         m, name, _decref_arrs, " " * 4, status=_mstatus_sw
                     )
+                    + _input_left(_decref_arrs, " " * 4)
                     + ("" if error_on_empty else _keep)
                     # gh-1716: past `_cap`, PyArray_Resize below GREW the
                     # result into memory the kernel never wrote.

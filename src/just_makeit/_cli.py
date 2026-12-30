@@ -301,7 +301,8 @@ Commands:
                                 function saying how much input the last call took
                                 (size_t NAME(const state *)). The binding re-offers
                                 the rest until none is left, so a kernel that stops
-                                at a full buffer loses no records.
+                                at a full buffer loses no records. With
+                                --variable-output it raises RuntimeError instead.
     --record-dtype STRUCT       With --variable-output: return ONE numpy structured
                                 array whose dtype is that C struct's own layout
                                 (offsetof/sizeof), one row per record. The

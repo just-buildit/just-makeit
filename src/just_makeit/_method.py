@@ -2874,6 +2874,7 @@ def run(
             "variable_output": variable_output,
             "record_dtype": record_dtype,
             "borrow": borrow,
+            "params": _params_as_dicts(params or []),
             "consumed_fn": consumed_fn,
         },
         f"method '{object_name}.{method_name}'",
@@ -3755,8 +3756,12 @@ def run(
             print(
                 f"       and declare size_t {consumed_fn}"
                 f"(const {csym}_state_t *state) in {object_name}_core.h:\n"
-                "       the input the last call took. The binding offers "
-                "the rest until none is left."
+                "       the input the last call took. The binding "
+                + (
+                    "raises RuntimeError when any is left."
+                    if variable_output
+                    else "offers the rest until none is left."
+                )
             )
         # gh-1319: printed AFTER the Done! line so it is the last thing on
         # screen -- the failure it prevents is a compile error three files
