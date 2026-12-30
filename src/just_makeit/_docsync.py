@@ -1677,6 +1677,18 @@ _FEATURE_MARKERS = {
         form="size_t _cap_need = (size_t)(<capacity fn>(...)) sizing the "
         "PyList_New",
     ),
+    # gh-3171: a manifest declaration -- `max_out_args`, added after the
+    # fragment was rendered. Read per PARAM by `_bound_args` (labels
+    # ``bound-arg:<p>``), so it has no spelling here. Against the header the
+    # key asks for, the old call does not compile; this says why first.
+    "bound-arg": _Feature(
+        (),
+        "the manifest declares max_out_args and this fragment does not pass "
+        "them to the capacity function, whose declaration takes them, so it "
+        "does not compile; delete the fragment and re-run apply",
+        safety=True,
+        form="size_t _cap = <capacity fn>(self->handle, <count>, <param>)",
+    ),
     # gh-2204: a manifest declaration -- `consumed_fn`, added to a
     # list-of-records method after its sacred fragment was rendered. Named
     # for its consequence, which is the silent loss the key exists to end.
@@ -1766,6 +1778,30 @@ def marker(label: str) -> _Feature:
 _CASE_LABEL_RE = re.compile(r"\bcase\s+([A-Za-z_]\w*)\s*:")
 
 
+#: The call a variable-output wrapper sizes its buffer by.
+_BOUND_CALL_RE = re.compile(
+    r"\bsize_t\s+_(?:cap|omax)\s*=\s*\w+\s*\(\s*self\b([^;]*)\)\s*;"
+)
+
+
+def _bound_args(code: str) -> "set[str]":
+    """The params a wrapper's capacity call passes besides its count.
+
+    gh-3171. A bare name; jm's own counts are a cast or end in ``_len``.
+
+    >>> _bound_args("size_t _cap = f_max_out(self->handle, x_len, ctrl);")
+    {'ctrl'}
+    >>> _bound_args("size_t _cap = f_max_out(self->handle, (size_t)n);")
+    set()
+    """
+    return {
+        a
+        for call in _BOUND_CALL_RE.findall(code)
+        for a in (s.strip() for s in call.split(",")[1:])
+        if a.isidentifier() and not a.endswith("_len")
+    }
+
+
 def _method_feature_symbols(text: str) -> dict:
     """Map each ``PyMethodDef`` name to the declared-feature markers it has.
 
@@ -1802,6 +1838,7 @@ def _method_feature_symbols(text: str) -> dict:
         }
         found |= {f"case:{m}" for m in _CASE_LABEL_RE.findall(code)}
         found |= {f"refusal-value:{v}" for v in _refusal_values(code)}
+        found |= {f"bound-arg:{a}" for a in _bound_args(code)}
         # gh-2184: a capacity-sized records buffer is bounded by jm's
         # output-size guard, which comes WITH the capacity and has no
         # existence without it. Read as its own marker, every fragment

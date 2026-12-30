@@ -10014,6 +10014,80 @@ def max_out_fn_why_not(m: dict, what: str) -> str:
     return ""
 
 
+def max_out_args_why_not(m: dict, what: str) -> str:
+    """Why *m*'s ``max_out_args`` cannot be honored, or ``""`` (gh-3171).
+
+    Beside `max_out_fn_why_not`, and asked where it is. Refused:
+
+    - a method that has no ``<fn>_max_out()`` jm declares: only a
+      ``variable_output`` one that is neither a ``borrow`` nor a ``batch``;
+    - anything but a list of the method's own param names, each once, in
+      the order the method takes them -- the one order in which a param
+      with a default can follow the ones without;
+    - the array whose length already is the count, and an ``out`` param,
+      which the call writes.
+
+    Examples
+    --------
+    >>> m = {"variable_output": True, "max_out_args": ["ctrl"], "params": [
+    ...     {"name": "x", "type": "float[]"},
+    ...     {"name": "ctrl", "type": "double"}]}
+    >>> max_out_args_why_not(m, "m")
+    ''
+    >>> max_out_args_why_not({**m, "max_out_args": ["rate"]}, "m")
+    "m: max_out_args names 'rate', which is not a parameter of this method (x, ctrl)."
+    >>> "already" in max_out_args_why_not({**m, "max_out_args": ["x"]}, "m")
+    True
+    """
+    if "max_out_args" not in m:
+        return ""
+    from . import _outbuf
+    from ._types import param_writable
+
+    names = m["max_out_args"]
+    if not isinstance(names, list) or not all(
+        isinstance(n, str) for n in names
+    ):
+        return (
+            f"{what}: max_out_args is a list of parameter names, "
+            'for example ["ctrl"].'
+        )
+    if max_out_arity({**m, "max_out_args": []}) is None:
+        return (
+            f"{what}: max_out_args names what the capacity function is "
+            "given, and only a variable_output method has one. Drop "
+            "max_out_args."
+        )
+    params = [p for p in m.get("params") or [] if isinstance(p, dict)]
+    known = [str(p.get("name")) for p in params]
+    has_arg = str(m.get("arg_type", "void") or "void") != "void"
+    count = _outbuf.sizing_param(has_arg, params)
+    for n in names:
+        if n not in known:
+            have = f" ({', '.join(known)})" if known else ", which takes none"
+            return (
+                f"{what}: max_out_args names '{n}', which is not a "
+                f"parameter of this method{have}."
+            )
+        if count is not None and n == count["name"]:
+            return (
+                f"{what}: max_out_args names '{n}', whose length the "
+                "capacity function already gets as its count. Leave it out."
+            )
+        if param_writable(params[known.index(n)]):
+            return (
+                f"{what}: max_out_args names '{n}', an out parameter: the "
+                "call writes it, so it cannot size the call."
+            )
+    if names != [n for n in known if n in names]:
+        return (
+            f"{what}: max_out_args lists each parameter once, in the order "
+            "the method takes them: "
+            f"{[n for n in known if n in names]}."
+        )
+    return ""
+
+
 def first_array_guess_errors(cfg: dict) -> "list[str]":
     """Every output whose length would be the first of several arrays'.
 
@@ -10078,9 +10152,9 @@ def first_array_guess_errors(cfg: dict) -> "list[str]":
 
 
 def _max_out_fn_errors(cfg: dict) -> "list[str]":
-    """Every method ``max_out_fn`` no binding would call (gh-2680).
+    """Every ``max_out_fn`` / ``max_out_args`` no binding would call.
 
-    `max_out_fn_why_not` over an object's methods and its views', the two
+    gh-2680, gh-3171: `max_out_fn_why_not` and `max_out_args_why_not` over an object's methods and its views', the two
     tables whose methods `make_methods_ctx` renders -- the
     `_consumed_fn_errors` shape.
 
@@ -10100,9 +10174,13 @@ def _max_out_fn_errors(cfg: dict) -> "list[str]":
         ]
         for where, m in rows:
             if isinstance(m, dict):
-                why = max_out_fn_why_not(m, f"{where} {m.get('name', '?')!r}")
-                if why:
-                    errors.append(why)
+                what = f"{where} {m.get('name', '?')!r}"
+                for why in (
+                    max_out_fn_why_not(m, what),
+                    max_out_args_why_not(m, what),
+                ):
+                    if why:
+                        errors.append(why)
         if not errors:
             errors += max_out_arity_clashes(cfg, comp)
     return errors
@@ -10177,14 +10255,16 @@ def max_out_arity(m: dict) -> "str | None":
         or _truthy(m.get("batch"))
     ):
         return None
-    from ._method import _max_out_count_param
+    from ._method import _max_out_count_param, _max_out_extra_decl
 
+    params = list(m.get("params") or [])
     decl, _name = _max_out_count_param(
         str(m.get("arg_type", "void") or "void"),
-        list(m.get("params") or []),
+        params,
         _truthy(m.get("no_count")),
     )
-    return f"(state{decl})"
+    extra = _max_out_extra_decl(params, m.get("max_out_args"))  # gh-3171
+    return f"(state{decl}{extra})"
 
 
 def _param_types(arity: str) -> "tuple[str, ...]":
@@ -12278,7 +12358,7 @@ _METHOD_ORDER = (
     "count_name", "out_cols", "nogil", "none_on_empty", "error_on_empty",
     "batch", "multi_output", "extra_args", "params", "out_type",
     "out_divisor", "bench", "max_results", "result_fields", "single",
-    "py_return_type", "max_out", "max_out_fn", "short_out",
+    "py_return_type", "max_out", "max_out_fn", "max_out_args", "short_out",
 )  # fmt: skip
 _PROPERTY_ORDER = (
     "name", "doc", "type", "enum", "writable", "field", "buf_field",

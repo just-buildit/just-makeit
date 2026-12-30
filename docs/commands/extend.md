@@ -79,6 +79,7 @@ timing every declared method it can.
 | `--view ClassName`            | Attach the method to a [view](#just-makeit-view) of the object instead of the object itself — adds a view-only method, or **overrides** a parent method by reusing its name. What `--fn` does or does not say decides which override it is; see [Overriding a parent method](#overriding-a-parent-method). Views are a module-object feature, so the object must live in a module.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `--fn SYMBOL`                 | C function this method binds, when it is not the derived `<pkg>_<comp>_<name>`. For adopting existing C under its own prefix, or binding a validating variant (`--fn dp_tlm_emit_checked`) under the plain Python name. The Python face is unchanged. On a view it also selects a **signature** override (below). Persists as `fn = "…"` on the method.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `--max-out-fn SYMBOL`         | The C capacity function the binding sizes the output by, when it is not the derived `<fn>_max_out` -- a status twin (`--fn dp_ofdm_modulate_why`) sharing its plain form's `dp_ofdm_modulate_max_out`. Called as written, never prefixed; jm writes no second definition of one the tree already has. The Python `<name>_max_out` keeps its name and reads this function's header block. Persists as `max_out_fn = "…"` (gh-2680).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `--max-out-arg NAME`          | Also pass the parameter NAME to the capacity function, for an output whose length depends on it (repeatable, gh-3171). See [below](#an-output-sized-by-more-than-its-input).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `--error-negative`            | The `int` return is a **value** unless it is negative, in which case it is an error code and the method raises. Distinct from `--status-return`, where the int carries nothing but status. Signed integer return types only; on a `--variable-output` method the value is the count, so the signed type is `--count-type` (gh-2012). Persists as `error_negative = "true"`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `--status-return`             | The integer return carries **only** status (0 = ok): the binding raises on non-zero, so no status code reaches Python, and the method returns its outputs — an `--out-type` array, `--multi-output` values (a tuple when several) — or `None` when it has none. Mutually exclusive with `--error-negative`, which is for an int that is both a value and an error channel. Needs an integer `--return-type`, and a fixed-output method: a `--variable-output` or list-of-records kernel returns its count, a `--single` one its record and a `--borrow` its pointer, so those are refused (gh-2250). Persists as `status_return = "true"`.                                                                                                                                                                                                                                                                                          |
 | `--manual-stub`               | This method's C binding is already **hand-written** in a sacred `_ext_<obj>_extra.c` fragment. jm declares nothing for it and only preserves its `.pyi` placeholder verbatim across regeneration (gh-428). Persists as `manual_stub = "true"`. Its method-table row comes from an [`[[<obj>.extra_methods]]`](../configuration.md#componentextra_methods-entries) row of the same name, whose stub replaces the placeholder (gh-1997).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
@@ -706,6 +707,40 @@ input (`--arg-type` other than `void`), with any `--param`, and beside
 `--count-default` or `--count-name`, which describe the count it removes. A
 header whose `_max_out` still takes a count — a method scaffolded before it
 gained the key — is refused by `jm apply` with the declaration to write.
+
+#### An output sized by more than its input
+
+`_max_out()` gets the state and the input's length. A rate converter steered
+by a control makes `x_len * (rate + ctrl)` samples, so its bound needs the
+control too. Name it in `max_out_args`:
+
+```toml
+[[rate.methods]]
+name = "steer"
+arg_type = "void"
+return_type = "float"
+variable_output = true
+pass_capacity = true
+max_out_args = ["ctrl"]
+params = [{name = "x", type = "float[]"}, {name = "ctrl", type = "double"}]
+```
+
+The C function then takes it after the count, and so does the Python one:
+
+```c
+size_t <pkg>_rate_steer_max_out(<pkg>_rate_state_t *state, size_t x_len,
+                                double ctrl);
+```
+
+```python
+buf = np.zeros(r.steer_max_out(len(x), 0.7), np.float32)
+y = r.steer(x, 0.7, out=buf)
+```
+
+An array parameter is passed as pointer and length, as the kernel gets it.
+Names are listed in the order the method takes them. A method that exists
+already needs the parameter in its header and `_core.c` first; `jm apply` gives
+the declaration to write.
 
 ______________________________________________________________________
 

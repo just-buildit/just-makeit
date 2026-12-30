@@ -503,6 +503,7 @@ def max_out_method(
     elements_per_sample: int = 1,
     *,
     c_fn: str = "",
+    extra: "list[tuple[str, str]] | None" = None,
 ) -> GlueMethod:
     """jm's fallback documentation for a ``<name>_max_out`` accessor (gh-684).
 
@@ -530,9 +531,14 @@ def max_out_method(
         The method's interleave (gh-1996). The binding converts both ways,
         so this face counts array ELEMENTS where the C function counts
         samples, and the prose has to say which.
+    extra : list of (name, annotation), optional
+        The params ``max_out_args`` passes on (gh-3171), as the method's own
+        signature annotates them.
 
     Examples
     --------
+    >>> max_out_method("run", "x_len", extra=[("ctrl", "float")]).py_params
+    [('x_len', 'int'), ('ctrl', 'float')]
     >>> max_out_method("execute", "n_in").block.brief
     'Largest number of samples execute() can return for n_in inputs.'
     >>> max_out_method("execute", "n_in", 4).block.returns
@@ -556,6 +562,9 @@ def max_out_method(
             f"current state."
         )
         params = []
+    params += [
+        (n, f"The {n} {name}() will be given.") for n, _ann in extra or []
+    ]
     if max_out_const:
         returns = (
             f"Always {max_out_const} -- the declared worst case."
@@ -586,7 +595,10 @@ def max_out_method(
         )
     return GlueMethod(
         name=f"{name}_max_out",
-        py_params=[(count_param, "int")] if count_param else [],
+        py_params=[
+            *([(count_param, "int")] if count_param else []),
+            *(extra or []),
+        ],
         ret_ann="int",
         block=DoxyBlock(
             brief=brief,

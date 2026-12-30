@@ -753,6 +753,8 @@ def _method_flags(m: dict, module: str | None) -> list[str]:
         parts.append(_flag("--fn", str(m["fn"])))
     if m.get("max_out_fn"):  # gh-2680
         parts.append(_flag("--max-out-fn", str(m["max_out_fn"])))
+    for _a in m.get("max_out_args") or []:  # gh-3171
+        parts.append(_flag("--max-out-arg", str(_a)))
     if _truthy(m.get("error_negative")):
         parts.append(_bool_flag("--error-negative"))
     # gh-823 Ask D. `status_return` was forwarded by `_apply` and emitted by

@@ -123,6 +123,35 @@ def sizing_param(has_arg: bool, params: list[dict]) -> "dict | None":
     )
 
 
+def max_out_params(names: "list | None", params: "list | None") -> list:
+    """The params a method's ``max_out_args`` passes on to its bound (gh-3171).
+
+    ``<m>_max_out()`` sees the state and the input's length. A kernel whose
+    output length depends on more than those -- a rate converter's control
+    input -- names the further params here, and every writer of that C
+    function's signature or call asks this one function which they are, in
+    the order the method takes them.
+
+    *params* rows are the manifest's dicts or the command line's tuples; the
+    row itself is returned, so a caller expands it as it does the kernel's.
+
+    Examples
+    --------
+    >>> ps = [{"name": "x", "type": "float[]"},
+    ...       {"name": "ctrl", "type": "double"}]
+    >>> [p["name"] for p in max_out_params(["ctrl"], ps)]
+    ['ctrl']
+    >>> max_out_params(None, ps)
+    []
+    """
+    want = set(names or ())
+    return [
+        p
+        for p in params or []
+        if (p["name"] if isinstance(p, dict) else p[0]) in want
+    ]
+
+
 def has_max_out(m: dict) -> bool:
     """Whether a declared method *m* brings a ``<name>_max_out`` member.
 
