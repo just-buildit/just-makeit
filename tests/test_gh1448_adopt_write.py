@@ -28,7 +28,7 @@ from _jmrun import run_cli
 FRAG = Path("native/src/dsp/dsp_ext_fir.c")
 OBJ_TOML = Path("objects/fir.toml")
 GUARD = """    if (!self->handle) {
-        PyErr_SetString(PyExc_RuntimeError, "destroyed");
+        PyErr_SetString(PyExc_RuntimeError, "Fir is destroyed");
         return NULL;
     }
     fir_reset(self->handle);"""

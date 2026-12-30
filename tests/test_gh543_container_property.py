@@ -720,7 +720,7 @@ class TestBuildAndRun:
                 print(e)
             """,
         )
-        assert out == "destroyed"
+        assert out == "Rdr is destroyed"
 
 
 class TestCli:

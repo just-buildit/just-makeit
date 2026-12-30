@@ -34,6 +34,7 @@ one, and from the tree when there is not (gh-1895): see :func:`run`.
 
 from __future__ import annotations
 
+from . import _inflight
 from . import _textio
 
 import re
@@ -589,6 +590,7 @@ def _build_ctx(
             lends=False,
         )
     )
+    _inflight.name_gone(ctx)
 
     # gh-1208 left these two `from {pkg} import` lines BARE on purpose.
     # `bind` writes the standalone layout unconditionally --

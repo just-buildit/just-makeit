@@ -75,7 +75,7 @@ _LIFECYCLE = ("close", "destroy", "__exit__")
 _KNOWN_STALE: set[tuple[str, str, str]] = set()
 
 # Every wrapper opens with this; it is jm's plumbing, not a declared error.
-_GUARD = re.compile(r'PyExc_RuntimeError,\s*"destroyed"')
+_GUARD = re.compile(r'PyExc_RuntimeError,\s*"(?:\w+ is )?destroyed"')
 _RAISE = re.compile(r"PyErr_(?:SetString|Format)\s*\(\s*PyExc_(\w+)")
 
 
