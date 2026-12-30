@@ -2143,14 +2143,22 @@ def consumed_guard_c(
 
 
 def input_left_c(
-    count: str, who: str, release: str = "", *, indent: str = "    "
+    count: str,
+    who: str,
+    release: str = "",
+    *,
+    indent: str = "    ",
+    exact: bool = True,
 ) -> str:
     """Refuse a ``variable_output`` call that left input behind (gh-3175).
 
     The method returns one array, so what its kernel did not take has no way
     back to the caller: the samples would be lost in silence. ``_took``, the
     ``size_t`` local holding the declared ``consumed_fn``'s answer, is read
-    straight after the kernel; *count* is the length it was given.
+    straight after the kernel; *count* is the length it was given. A chain's
+    stages take their input before the last one runs out of room, so what it
+    reports is no count of input samples: *exact* off names no number, which
+    a caller would take for the place to go on from.
 
     Examples
     --------
@@ -2164,9 +2172,21 @@ def input_left_c(
             return NULL;
         }
     <BLANKLINE>
+    >>> "%zu" in input_left_c("_given", "R.execute", exact=False)
+    False
     """
     i = indent
     rel = f"{i}    {release.strip()}\n" if release.strip() else ""
+    if not exact:
+        return (
+            f"{i}if (_took < {count}) {{\n"
+            f"{rel}"
+            f"{i}    PyErr_SetString(PyExc_RuntimeError,\n"
+            f'{i}        "{who}: the output was full and part of the input "\n'
+            f'{i}        "was lost. Please report this.");\n'
+            f"{i}    return NULL;\n"
+            f"{i}}}\n"
+        )
     return (
         f"{i}if (_took < {count}) {{\n"
         f"{rel}"

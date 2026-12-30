@@ -60,6 +60,8 @@ _SAMPLES = {
     "error": '"OSError"',
     "py_return_type": '"float"',
     "record_doc": '"A record."',
+    # gh-3175: true is the default, which says nothing.
+    "consumed_exact": "false",
 }
 
 
@@ -72,6 +74,7 @@ _SAMPLES = {
 #: count refusal for the cause to be read on. gh-2680: `max_out_fn`, with
 #: no capacity function for it to name. gh-3171: `max_out_args`, likewise.
 _LOAD_RULES = {
+    "consumed_exact",
     "consumed_fn",
     "max_out_args",
     "max_out_fn",
