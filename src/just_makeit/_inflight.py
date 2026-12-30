@@ -193,22 +193,30 @@ def struct_field(indent: str = "    ") -> str:
     return f"{indent}jm_inflight_t {FIELD};  /* gh-2272: GIL-free calls running */\n"
 
 
-def region(owner: str, body: str, indent: str = "    ") -> str:
+def region(
+    owner: str, body: str, indent: str = "    ", *, release: str
+) -> str:
     """*body* run with the GIL released, counted on *owner*'s struct.
 
     *owner* is the C pointer to the binding struct (``self``, ``w``);
-    *body* is the already-indented statement(s) the region runs.
+    *body* is the already-indented statement(s) the region runs. *release*
+    is `closing`'s.
 
     Examples
     --------
-    >>> print(region("self", "    k(_jm_h);\\n"), end="")
+    >>> print(region("self", "    k(_jm_h);\\n", release=""), end="")
         jm_inflight_enter(&self->_jm_inflight);
         Py_BEGIN_ALLOW_THREADS
         k(_jm_h);
         Py_END_ALLOW_THREADS
         jm_inflight_leave(&self->_jm_inflight);
+        if (PyErr_Occurred()) {
+            return NULL;
+        }
     """
-    return opening(owner, indent) + body + closing(owner, indent)
+    return (
+        opening(owner, indent) + body + closing(owner, indent, release=release)
+    )
 
 
 def opening(owner: str, indent: str = "    ") -> str:
@@ -220,12 +228,17 @@ def opening(owner: str, indent: str = "    ") -> str:
 
     Examples
     --------
-    >>> print(opening("self") + "    k();\\n" + closing("self"), end="")
+    >>> print(opening("self") + "    k();\\n"
+    ...       + closing("self", release="Py_DECREF(x);"), end="")
         jm_inflight_enter(&self->_jm_inflight);
         Py_BEGIN_ALLOW_THREADS
         k();
         Py_END_ALLOW_THREADS
         jm_inflight_leave(&self->_jm_inflight);
+        if (PyErr_Occurred()) {
+            Py_DECREF(x);
+            return NULL;
+        }
     """
     return (
         f"{indent}jm_inflight_enter(&{owner}->{FIELD});\n"
@@ -281,11 +294,30 @@ def busy(owner: str, cls: str, release: str, indent: str = "    ") -> str:
     )
 
 
-def closing(owner: str, indent: str = "    ") -> str:
-    """The second half of a `region` (see `opening`)."""
+#: The check `closing` ends a region with, as an author may have laid it out.
+PENDING_ERROR_RE = re.compile(
+    r"\bjm_inflight_leave\s*\([^;]*;\s*if\s*\(\s*PyErr_Occurred\b"
+)
+
+
+def closing(owner: str, indent: str = "    ", *, release: str) -> str:
+    """The second half of a `region` (see `opening`).
+
+    gh-3174: a kernel that waits may take the GIL at each slice and run
+    ``PyErr_CheckSignals()``, so that Ctrl-C ends the wait. The error it
+    leaves set is this call's outcome, whatever the kernel returned, so it is
+    read here, ahead of every status, count and result. *release* undoes what
+    the call acquired, as in `recheck`, and is required for the same reason.
+    """
+    release = release.strip()
+    rel = f"{indent}    {release}\n" if release else ""
     return (
         f"{indent}Py_END_ALLOW_THREADS\n"
         f"{indent}jm_inflight_leave(&{owner}->{FIELD});\n"
+        f"{indent}if (PyErr_Occurred()) {{\n"
+        f"{rel}"
+        f"{indent}    return NULL;\n"
+        f"{indent}}}\n"
     )
 
 

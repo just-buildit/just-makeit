@@ -854,6 +854,19 @@ nested dict, the generic primitive any sidecar format is built from). With a
 **paces to an `fs`-Hz clock in C** (`for blk in c.stream(4096, realtime=1e6):`),
 so a project drops its hand-written `paced()` helper (gh-317).
 
+`stream_block_default` sets the block `stream()` reads when none is given, as
+a number or the name of a C constant; `compose()` is unaffected. With
+`block_seconds` in the `realtime` table, a block left out under `realtime=`
+lasts that long, at most the default block and at least one sample. A block
+that is given always wins (gh-3172):
+
+```toml
+[module.playlist.composer]
+stream = true
+stream_block_default = "PL_BLOCK"
+realtime = {clock_create = "clk_new", pace = "clk_pace", destroy = "clk_free", block_seconds = 0.1}
+```
+
 The transient `<segment_struct>[]` **aliases** each source's `bits` pointer;
 `<backing>_create` deep-copies (see [§6](#6-lifecycle-memory-invariants)), so
 the transient arrays are freed straight after and ownership stays with the
@@ -1334,7 +1347,7 @@ return raises it from the generated setter, gh-2214).
 | `[X.oo]`            | `factories[]`, `discriminant`, `composer_type_name`                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `[[X.serializers]]` | an extra delegated serializer `{name, fn, returns?, params?[], header?}`: a `<Composer>.<name>(<params>)` method calling the project's C `fn(<params>, segs, n)` over the resolved segments, for a domain wire format jm does not generate (gh-317)                                                                                                                                                                                                                                                 |
 | `[X.json]`          | `enabled`; optional `to_json_fn`/`from_json_fn`/`from_file_fn`/`to_json_trailing`/`from_json_why`/`from_file_why` (delegation), `header`/`include_dir` (generated path)                                                                                                                                                                                                                                                                                                                             |
-| `[X.composer]`      | `stream`, `to_dict`; optional `realtime = {clock_create, pace, destroy, header}` to pace `stream()` in C (gh-317)                                                                                                                                                                                                                                                                                                                                                                                   |
+| `[X.composer]`      | `stream`, `to_dict`, `stream_block_default`; optional `realtime = {clock_create, pace, destroy, header, block_seconds}` to pace `stream()` in C (gh-317)                                                                                                                                                                                                                                                                                                                                            |
 | `[[X.settings]]`    | a post-construction setting `{name, setter_fn, getter_fn, type, enum?, error?, error_message?}` — a scalar the backing exposes through a setter/getter pair and that is set once, after `create_fn` returns and before the first `execute()`. Becomes a constructor kwarg AND a read/write attribute; a string-valued one resolves through its `[[enum]]` SSOT (gh-1126). With `error`, `setter_fn` returns `int` and a non-zero return raises it, from the attribute and the kwarg alike (gh-2214) |
 | `[X.cli]`           | `enabled`, `name` (the program and its CMake target; default `<cname>_cli`, and a name jm already emits as a target is refused, gh-2863)                                                                                                                                                                                                                                                                                                                                                            |
 

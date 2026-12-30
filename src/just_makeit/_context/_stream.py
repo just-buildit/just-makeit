@@ -82,7 +82,9 @@ def make_stream_ctx(
     methods: list[dict] | None = None,
     arg_type: str = "void",
     return_type: str = "void",
-    default_block: int = 1024,
+    default_block: "int | str" = 1024,
+    flag: "dict[str, str] | None" = None,
+    hooks: bool = True,
 ) -> dict[str, str]:
     """Template keys for the ``stream()`` generator + ``__iter__``.
 
@@ -91,6 +93,11 @@ def make_stream_ctx(
     (``<Component>Obj`` for ``--no-state`` objects, ``<Component>`` otherwise);
     ``Component`` names the C iterator type so it stays stable across
     no-state/stateful objects.
+
+    *default_block* is a number or a C constant's name. *flag*
+    (``{name, method}``, gh-3172) adds the keyword *name*, under which the
+    iterator drives *method* instead of the producer. *hooks* off leaves
+    ``count`` and ``on_block`` out of ``stream()``.
     """
     if not streamable:
         return dict(_EMPTY)
@@ -99,7 +106,15 @@ def make_stream_ctx(
         return dict(_EMPTY)
     name, elem = producer
     nd = _ndarray_hint(elem)
-    block = int(default_block)
+    block = default_block
+    # gh-3172: the constant's value is C's to know, so a stub elides it.
+    pyi_block = block if isinstance(block, int) else "..."
+    # While an object is replayed its methods arrive one by one, so a flag
+    # waits for the method it names; `stream_flag_errors` holds the manifest.
+    alt = ""
+    if flag and any(m["name"] == flag["method"] for m in methods or []):
+        alt = flag["method"]
+    fname = flag["name"] if flag and alt else ""
 
     iter_t = f"{Component}StreamIter"
     iter_ty = f"{Component}StreamIterType"
@@ -191,6 +206,70 @@ static PyAsyncMethods {ComponentW}_as_async = {{
 """
         stream_tp_async = f"\n    .tp_as_async  = &{ComponentW}_as_async,"
 
+    # gh-3172: which method the iterator drives, when a flag chooses.
+    alt_field = (
+        "    const char *read;    /* the method this iterator drives */\n"
+        if alt
+        else ""
+    )
+    alt_read = "it->read" if alt else f'"{name}"'
+    alt_param = ",\n                       const char *read" if alt else ""
+    alt_init = "    it->read = read;\n" if alt else ""
+    alt_default = f', "{name}"' if alt else ""
+
+    kws = ["block", *(["count", "on_block"] if hooks else [])]
+    kwlist = ", ".join(f'"{k}"' for k in [*kws, *([fname] if alt else [])])
+    fmt = "|n" + ("OO" if hooks else "") + ("p" if alt else "")
+    addrs = (
+        "&block"
+        + (", &count_obj, &on_block" if hooks else "")
+        + (", &_flag" if alt else "")
+    )
+    parse = (
+        f"    static char *kwlist[] = {{{kwlist}, NULL}};\n"
+        f"    Py_ssize_t block = {block};\n"
+        + (
+            "    PyObject *count_obj = Py_None;\n"
+            "    PyObject *on_block = Py_None;\n"
+            if hooks
+            else ""
+        )
+        + ("    int _flag = 0;\n" if alt else "")
+        + f'    if (!PyArg_ParseTupleAndKeywords(args, kwds, "{fmt}", kwlist,\n'
+        f"                                     {addrs}))\n"
+        "        return NULL;\n"
+        # gh-3172: 0 read an empty block, which is how a drained producer
+        # ends, so a full source looked empty.
+        "    if (block <= 0) {\n"
+        '        PyErr_SetString(PyExc_ValueError, "block must be > 0");\n'
+        "        return NULL;\n"
+        "    }\n"
+        + (
+            "    Py_ssize_t count = -1;\n"
+            "    if (count_obj != Py_None) {\n"
+            "        count = PyNumber_AsSsize_t(count_obj,"
+            " PyExc_OverflowError);\n"
+            "        if (count == -1 && PyErr_Occurred())\n"
+            "            return NULL;\n"
+            "    }\n"
+            "    if (on_block != Py_None && !PyCallable_Check(on_block)) {\n"
+            "        PyErr_SetString(PyExc_TypeError,"
+            ' "on_block must be callable");\n'
+            "        return NULL;\n"
+            "    }\n"
+            if hooks
+            else ""
+        )
+        + f"    return {ComponentW}_make_iter(\n"
+        + (
+            "        self, block, count, on_block == Py_None ? NULL : on_block"
+            if hooks
+            else "        self, block, -1, NULL"
+        )
+        + (f',\n        _flag ? "{alt}" : "{name}"' if alt else "")
+        + ");\n"
+    )
+
     stream_iter_block = f"""\
 /* ---- Block iterator: stream() / __iter__ --------------- */
 
@@ -202,7 +281,7 @@ typedef struct {{
     Py_ssize_t block;    /* producer argument (block / sample count) */
     Py_ssize_t count;    /* block cap, or -1 when unbounded */
     Py_ssize_t emitted;  /* blocks yielded so far */
-}} {iter_t};
+{alt_field}}} {iter_t};
 
 static PyTypeObject {iter_ty};
 
@@ -230,7 +309,7 @@ static PyObject *
     }}
     if (it->count >= 0 && it->emitted >= it->count)
         return NULL;
-    PyObject *blk = PyObject_CallMethod(it->src, "{name}", "n", it->block);
+    PyObject *blk = PyObject_CallMethod(it->src, {alt_read}, "n", it->block);
     if (!blk)
         return NULL;
     Py_ssize_t n = PySequence_Size(blk);
@@ -263,7 +342,7 @@ static PyObject *
 
 static PyObject *
 {ComponentW}_make_iter({obj_t} *self, Py_ssize_t block,
-                       Py_ssize_t count, PyObject *on_block)
+                       Py_ssize_t count, PyObject *on_block{alt_param})
 {{
     /* tp_alloc zeroes the object: a field added to the iterator and not
        named below starts empty, not as garbage (gh-2292). */
@@ -278,37 +357,18 @@ static PyObject *
     it->block = block;
     it->count = count;
     it->emitted = 0;
-    return (PyObject *)it;
+{alt_init}    return (PyObject *)it;
 }}
 
 static PyObject *
 {ComponentW}_stream({obj_t} *self, PyObject *args, PyObject *kwds)
 {{
-    static char *kwlist[] = {{"block", "count", "on_block", NULL}};
-    Py_ssize_t block = {block};
-    PyObject *count_obj = Py_None;
-    PyObject *on_block = Py_None;
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|nOO", kwlist,
-                                     &block, &count_obj, &on_block))
-        return NULL;
-    Py_ssize_t count = -1;
-    if (count_obj != Py_None) {{
-        count = PyNumber_AsSsize_t(count_obj, PyExc_OverflowError);
-        if (count == -1 && PyErr_Occurred())
-            return NULL;
-    }}
-    if (on_block != Py_None && !PyCallable_Check(on_block)) {{
-        PyErr_SetString(PyExc_TypeError, "on_block must be callable");
-        return NULL;
-    }}
-    return {ComponentW}_make_iter(
-        self, block, count, on_block == Py_None ? NULL : on_block);
-}}
+{parse}}}
 
 static PyObject *
 {ComponentW}_getiter({obj_t} *self)
 {{
-    return {ComponentW}_make_iter(self, {block}, -1, NULL);
+    return {ComponentW}_make_iter(self, {block}, -1, NULL{alt_default});
 }}
 
 {async_obj_funcs}"""
@@ -316,10 +376,16 @@ static PyObject *
     stream_def_entry = (
         f'    {{"stream", (PyCFunction)(void *){ComponentW}_stream,\n'
         f"     METH_VARARGS | METH_KEYWORDS,\n"
-        f'     "stream(block={block}, *, count=None, on_block=None)'
-        f' -> iterator.\\n"\n'
-        f'     "Yield output blocks; on_block(b) fires after each block'
-        f' is consumed."}},\n'
+        f'     "stream(block={block}'
+        + (", *, count=None, on_block=None" if hooks else "")
+        + (f", {fname}=False" if alt else "")
+        + ') -> iterator.\\n"\n'
+        + (
+            '     "Yield output blocks; on_block(b) fires after each block'
+            ' is consumed."},\n'
+            if hooks
+            else '     "Yield output blocks."},\n'
+        )
     )
 
     stream_tp_iter = (
@@ -336,10 +402,10 @@ static PyObject *
     # standalone two-line `stream_type_ready`.
     stream_module_ready = f"    if (PyType_Ready(&{iter_ty}) < 0) return NULL;"
 
-    pyi_stream_typing = ", Callable, Iterator"
+    pyi_stream_typing = ", Callable, Iterator" if hooks else ", Iterator"
     pyi_async_methods = ""
     if async_stream:
-        pyi_stream_typing = ", AsyncIterator, Callable, Iterator"
+        pyi_stream_typing = ", AsyncIterator" + pyi_stream_typing
         pyi_async_methods = (
             f"\n    def __aiter__(self) -> AsyncIterator[{nd}]:\n"
             + "        "
@@ -358,11 +424,16 @@ static PyObject *
     pyi_stream_methods = (
         f"\n    def stream(\n"
         f"        self,\n"
-        f"        block: int = {block},\n"
-        f"        *,\n"
-        f"        count: int | None = None,\n"
-        f"        on_block: Callable[[{nd}], None] | None = None,\n"
-        f"    ) -> Iterator[{nd}]:\n"
+        f"        block: int = {pyi_block},\n"
+        + (
+            f"        *,\n"
+            f"        count: int | None = None,\n"
+            f"        on_block: Callable[[{nd}], None] | None = None,\n"
+            if hooks
+            else ""
+        )
+        + (f"        {fname}: bool = False,\n" if alt else "")
+        + f"    ) -> Iterator[{nd}]:\n"
         + "        "
         + docstring_literal(
             f"Yield output blocks, driving ``{name}`` block by block.\n"
@@ -371,16 +442,26 @@ static PyObject *
             f"        ----------\n"
             f"        block : int\n"
             f"            Producer argument for each step (block / sample count).\n"
-            f"        count : int or None\n"
-            f"            Stop after this many blocks; ``None`` streams until the\n"
-            f"            producer drains (or forever, for an inexhaustible"
-            f" source).\n"
-            f"        on_block : callable or None\n"
-            f"            Invoked as ``on_block(block)`` after each block is\n"
-            f"            yielded and consumed — the seam for pacing,"
-            f" back-pressure,\n"
-            f"            progress, or tee-to-sink.\n"
-            f"\n"
+            + (
+                "        count : int or None\n"
+                "            Stop after this many blocks; ``None`` streams until the\n"
+                "            producer drains (or forever, for an inexhaustible"
+                " source).\n"
+                "        on_block : callable or None\n"
+                "            Invoked as ``on_block(block)`` after each block is\n"
+                "            yielded and consumed — the seam for pacing,"
+                " back-pressure,\n"
+                "            progress, or tee-to-sink.\n"
+                if hooks
+                else ""
+            )
+            + (
+                f"        {fname} : bool\n"
+                f"            Read through ``{alt}`` instead of ``{name}``.\n"
+                if alt
+                else ""
+            )
+            + f"\n"
             f"        Yields\n"
             f"        ------\n"
             f"        {nd}\n"

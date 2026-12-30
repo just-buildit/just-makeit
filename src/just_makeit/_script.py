@@ -1469,6 +1469,14 @@ def run(root: Path) -> None:
         # signature, which `apply` reconciles and a verb does not.
         if C.object_create_why(cfg, comp):
             err_lines.append(_create_why_note(f"[{comp}]"))
+    # gh-3172: manifest-only.
+    for comp in C.components(cfg):
+        for key in ("stream_flag", "stream_hooks"):
+            if key in cfg[comp]:
+                err_lines.append(
+                    f"# NOTE: [{comp}] {key} has no CLI flag — re-add it to\n"
+                    "# the manifest after replaying.\n"
+                )
     if err_lines:
         lines += err_lines
         lines.append("\n")

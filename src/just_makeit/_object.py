@@ -2382,7 +2382,6 @@ def _make_view_ctx(
             methods=C.methods(cfg, obj),
             arg_type=arg_type_,
             return_type=return_type_,
-            default_block=C.stream_block_default(cfg, obj),
         )
     )
     # gh-1160: a view's runtime docstring, derived from its OWN `create_fn`'s
@@ -2667,12 +2666,10 @@ def build_component_ctxs(
                 ctx["component"],
                 ctx["Component"],
                 ctx["ComponentW"],
-                streamable=C.is_streamable(cfg, obj),
-                async_stream=C.is_async_stream(cfg, obj),
                 methods=C.methods(cfg, obj),
                 arg_type=arg_type_,
                 return_type=return_type_,
-                default_block=C.stream_block_default(cfg, obj),
+                **C.stream_options(cfg, obj),
             )
         )
         # Class C __doc__ (tp_doc): the whole class block the .pyi carries
@@ -3111,7 +3108,7 @@ def render_module_ext_c(
         # same blocks the .pyi derives from (gh-384), so `help(fn)` and the
         # stub carry the same text.
         fn_doc_blocks=_load_module_doc_blocks(root, module),
-        procglobal=_procglobal.rendezvous_c(cfg, module),
+        procglobal=_procglobal.init_tail_c(cfg, module),
         layout=INC.ctx_slots(cfg),
         owner=cfg,
     )
@@ -4949,7 +4946,9 @@ def run(
     exclusive: bool = False,
     streamable: bool = False,
     async_stream: bool = False,
-    stream_block_default: int | None = None,
+    stream_block_default: "int | str | None" = None,
+    stream_flag: "dict | None" = None,
+    stream_hooks: bool = True,
     impl_body: str | None = None,
     create_impl_body: str | None = None,
     reset_impl_body: str | None = None,
@@ -5167,6 +5166,8 @@ def run(
             streamable=streamable,
             async_stream=async_stream,
             stream_block_default=stream_block_default,
+            stream_flag=stream_flag,
+            stream_hooks=stream_hooks,
             impl_body=impl_body,
             create_impl_body=create_impl_body,
             reset_impl_body=reset_impl_body,
@@ -5699,6 +5700,8 @@ def run(
         streamable_=streamable,
         async_stream_=async_stream,
         stream_block_default_=stream_block_default,
+        stream_flag_=stream_flag,
+        stream_hooks_=stream_hooks,
         init_params_=declared_init_params,
         class_name_=class_name,
         create_fn_=create_fn,

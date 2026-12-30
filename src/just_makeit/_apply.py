@@ -476,6 +476,9 @@ def _object_kwargs(cfg: dict, comp: str) -> dict:
             if C.is_streamable(cfg, comp)
             else None
         ),
+        # gh-3172: manifest-only.
+        "stream_flag": C.stream_flag(cfg, comp),
+        "stream_hooks": C.stream_hooks(cfg, comp),
         "init_params": C.init_params(cfg, comp),
         "init_post_parse_impl": C.init_post_parse(cfg, comp),
         "class_name": C.class_name(cfg, comp),
@@ -1372,6 +1375,7 @@ def _replay(cfg: dict, temp_root: Path, project_root: Path) -> None:
             # gh-1463: at creation too, so a module with no members yet still
             # renders its CMake guard in the temp tree.
             platforms=cfg.get("module", {}).get(mod, {}).get("platforms"),
+            module_init_fn=C.module_init_fn(cfg, mod),
         )
 
     # Seed _extra.c files from the real project so _regenerate_module()
@@ -5263,6 +5267,9 @@ def _apply_manifest(
     except _procglobal.ProcGlobalRefusal as e:
         print(f"error: {e}", file=sys.stderr)
         sys.exit(1)
+    # gh-3172: a `stream_flag` whose method stream() could not read through.
+    if flag_errs := C.stream_flag_errors(cfg):
+        raise _report.Refusal("\n".join(flag_errs))
     # gh-1578: the external-deps readers refuse a malformed entry. Read them
     # here, before any write, so a refusal leaves
     # the tree exactly as it was rather than half-applied.

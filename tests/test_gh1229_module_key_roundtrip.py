@@ -51,6 +51,7 @@ _REPRESENTATIVE: dict[str, object] = {
     "extra_link_libs": ["m"],
     "extra_include_dirs": ["inc"],
     "extra_types": ["ring_t"],
+    "module_init_fn": "ring_module_init",
     "doc": "A ring.",
     "no_generate": "true",
     "no_generate_reason": "hand-written: a shape jm cannot express",

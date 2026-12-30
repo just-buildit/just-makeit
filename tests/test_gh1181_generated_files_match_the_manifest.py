@@ -489,6 +489,11 @@ SWEEP: dict[str, tuple[str, str, str]] = {
     # [module.X] — `_module.run` plus the metadata copy-down
     "module.doc": ("m", 'objects = ["o"]', 'doc = "MODULE marker."'),
     "module.extra_types": ("m", 'objects = ["o"]', 'extra_types = ["Foo"]'),
+    "module.module_init_fn": (
+        "m",
+        'objects = ["o"]',
+        'module_init_fn = "m_init"',
+    ),
     "module.reexports": ("m", 'objects = ["o"]', 'reexports = ["O"]'),
     "module.functions_in_core": (
         "m",

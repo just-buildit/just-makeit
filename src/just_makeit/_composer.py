@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from . import _coerce
+from . import _gluedoc
 from . import _inflight
 from . import _outbuf
 from . import _config as C
@@ -4150,7 +4151,7 @@ static PyObject *
     if (!arr)
         return NULL;
     {out_t} *out = ({out_t} *)PyArray_DATA((PyArrayObject *)arr);
-{_inflight.region("self", f"    {gen['steps_fn']}(self->_gen, out, (size_t)n);" + chr(10))}    return arr;
+{_inflight.region("self", f"    {gen['steps_fn']}(self->_gen, out, (size_t)n);" + chr(10), release="Py_DECREF(arr);")}    return arr;
 }}
 
 static PyObject *
@@ -6217,10 +6218,29 @@ static PyObject *
         if (!self->clk)
             self->clk = {rt_create}(self->realtime, 0);
 {_inflight.opening("self", "        ")}        {rt_pace}(self->clk, (size_t)n);
-{_inflight.closing("self", "        ")}    }}
+{_inflight.closing("self", "        ", release="Py_DECREF(blk);")}    }}
 """
             if has_rt
             else ""
+        )
+        # gh-3172: `block` left out is the manifest's default, and under
+        # `realtime` with a `block_seconds` the samples of that long, at most
+        # the default. A sentinel tells "left out" from the default given.
+        blk_dflt = C.composer_stream_block(cfg, module)
+        secs = rt.get("block_seconds")
+        blk_init = blk_dflt if secs is None else "PY_SSIZE_T_MIN"
+        blk_left_out = (
+            ""
+            if secs is None
+            else f"""    if (block == PY_SSIZE_T_MIN) {{ /* left out */
+        block = {blk_dflt};
+        if (realtime > 0.0 && (double)block > realtime * {secs}) {{
+            block = (Py_ssize_t)(realtime * {secs} + 0.5);
+            if (block < 1)
+                block = 1;
+        }}
+    }}
+"""
         )
         rt_kw = '"block", "realtime", NULL' if has_rt else '"block", NULL'
         rt_decl = "    double realtime = 0.0;\n" if has_rt else ""
@@ -6266,9 +6286,9 @@ static PyObject *
         # SAMPLE RATE in Hz, never a speed multiplier -- is the docstring's
         # `Parameters` entry, one text for both faces (`member_doc_lines`).
         rt_sig = (
-            "stream(block=4096, realtime=0.0) -> iterator"
+            f"stream(block={blk_dflt}, realtime=0.0) -> iterator"
             if has_rt
-            else "stream(block=4096) -> iterator of complex64 blocks"
+            else f"stream(block={blk_dflt}) -> iterator of complex64 blocks"
         )
         stream_code = f"""/* Iterator returned by {cname}.stream(): drains execute() into blocks. */
 typedef struct {{
@@ -6327,11 +6347,11 @@ static PyObject *
 {cname}_stream({obj} *self, PyObject *args, PyObject *kwds)
 {{
     static char *kwlist[] = {{{rt_kw}}};
-    Py_ssize_t block = 4096;
+    Py_ssize_t block = {blk_init};
 {rt_decl}    if (!PyArg_ParseTupleAndKeywords(args, kwds, "{rt_fmt}", kwlist,
             &block{rt_addr}))
         return NULL;
-    if (block <= 0) {{
+{blk_left_out}    if (block <= 0) {{
         PyErr_SetString(PyExc_ValueError, "block must be > 0");
         return NULL;
     }}
@@ -6799,7 +6819,7 @@ static PyObject *
         (float _Complex *)PyArray_DATA((PyArrayObject *)arr);
     size_t got;
 {_inflight.opening("self")}    got = {execute_fn}(self->state, out, (size_t)max);
-{_inflight.closing("self")}{execute_got_guard}    PyObject *stop = PyLong_FromSsize_t((Py_ssize_t)got);
+{_inflight.closing("self", release="Py_DECREF(arr);")}{execute_got_guard}    PyObject *stop = PyLong_FromSsize_t((Py_ssize_t)got);
     PyObject *slice = stop ? PySlice_New(NULL, stop, NULL) : NULL;
     Py_XDECREF(stop);
     PyObject *view = slice ? PyObject_GetItem(arr, slice) : NULL;
@@ -6843,7 +6863,7 @@ static PyObject *
             (float _Complex *)PyArray_DATA((PyArrayObject *)arr);
         size_t got;
 {_inflight.opening("self", "        ")}        got = {execute_fn}(self->state, out, (size_t)block);
-{_inflight.closing("self", "        ")}        if (got == 0) {{
+{_inflight.closing("self", "        ", release="Py_DECREF(arr); Py_DECREF(chunks);")}        if (got == 0) {{
             Py_DECREF(arr);
             break;
         }}
@@ -6965,9 +6985,7 @@ static PyObject *
      {_ml_doc_c(cfg, module, f"{cname}.compose", "compose(block=4096) -> ndarray[complex64]")}}},
     {{"close", (PyCFunction){cname}_close, METH_NOARGS,
      {_ml_doc_c(cfg, module, f"{cname}.close", "close() -> None")}}},
-    {{"__enter__", (PyCFunction){cname}_enter, METH_NOARGS, NULL}},
-    {{"__exit__", (PyCFunction){cname}_exit, METH_VARARGS, NULL}},
-{stream_row}{to_dict_row}{serializer_rows}{json_rows}{extra_rows}    {{NULL, NULL, 0, NULL}}
+{_gluedoc.context_rows(cname, cname)}{stream_row}{to_dict_row}{serializer_rows}{json_rows}{extra_rows}    {{NULL, NULL, 0, NULL}}
 }};
 
 static PyTypeObject {type_obj} = {{
@@ -7432,7 +7450,7 @@ PyInit_{leaf}(void)
     PyObject *m = PyModule_Create(&_moduledef);
     if (!m) return NULL;
 {add}
-{_procglobal.rendezvous_c(cfg, module)}    return m;
+{_procglobal.init_tail_c(cfg, module)}    return m;
 }}
 """)
     # gh-1863: the lookup only where some emitted call site uses it.
@@ -7868,13 +7886,21 @@ def member_doc_lines(cfg: dict, module: str) -> "dict[str, list[str]]":
                         "----------",
                         "block : int",
                         "    Samples per yielded array.",
+                        *(
+                            [
+                                "    Left out under ``realtime``, a block is",
+                                f"    {secs} s long, and at most the default.",
+                            ]
+                            if (secs := rt.get("block_seconds")) is not None
+                            else []
+                        ),
                         "realtime : float",
                         "    Sample rate in **Hz** to pace against — pass",
                         "    your ``fs`` (e.g. ``realtime=10e6``), not a",
                         "    speed multiplier. ``0`` (the default) streams",
                         "    as fast as possible.",
                     ]
-                    if realtime_clock(cfg, module)
+                    if (rt := realtime_clock(cfg, module))
                     else []
                 ),
             ],
@@ -8248,8 +8274,7 @@ def render_pyi(cfg: dict, module: str) -> str:
     lines += [
         "    def close(self) -> None:",
         *docs[f"{cname}.close"],
-        f"    def __enter__(self) -> {cname}: ...",
-        "    def __exit__(self, *exc) -> None: ...",
+        *_gluedoc.context_pyi(cname),
     ]
     if C.composer_json(cfg, module):
         lines += [
