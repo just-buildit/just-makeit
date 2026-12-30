@@ -502,6 +502,46 @@ def orphan_headers(root: Path, cfg: dict) -> "list[str]":
     ]
 
 
+def init_tail_c(cfg: dict, module: str) -> str:
+    """What a module's ``PyInit_`` runs last, with the module as ``m``.
+
+    The process-global hand-off (`rendezvous_c`), then the author's
+    ``module_init_fn`` (gh-3174): after it, so that function finds the state
+    this module shares. Each module kind's ``PyInit_`` splices this one
+    string, and ``""`` for a module with neither.
+
+    >>> print(init_tail_c({"module": {"m": {"module_init_fn": "f"}}}, "m"),
+    ...       end="")
+        {
+            extern int f(PyObject *);
+            if (f(m) != 0) {
+                if (!PyErr_Occurred())
+                    PyErr_SetString(PyExc_ImportError, "f() failed");
+                Py_DECREF(m);
+                return NULL;
+            }
+        }
+    >>> init_tail_c({}, "m")
+    ''
+    """
+    fn = C.module_init_fn(cfg, module)
+    call = (
+        "    {\n"
+        f"        extern int {fn}(PyObject *);\n"
+        f"        if ({fn}(m) != 0) {{\n"
+        "            if (!PyErr_Occurred())\n"
+        "                PyErr_SetString(PyExc_ImportError,"
+        f' "{fn}() failed");\n'
+        "            Py_DECREF(m);\n"
+        "            return NULL;\n"
+        "        }\n"
+        "    }\n"
+        if fn
+        else ""
+    )
+    return rendezvous_c(cfg, module) + call
+
+
 def rendezvous_c(cfg: dict, module: str, *, var: str = "m") -> str:
     """The ``PyInit_`` block unifying every process-global core *module* links.
 

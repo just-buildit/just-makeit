@@ -155,7 +155,7 @@ def run(args: list[str]) -> None:
     set_state_status_errors: list[dict] = []
     streamable = False
     async_stream = False
-    stream_block_default_obj: int | None = None
+    stream_block_default_obj: "int | str | None" = None
     variable_output_obj = False
     max_out_obj: int = 0
     multi_output_obj: list[str] = []
@@ -214,24 +214,18 @@ def run(args: list[str]) -> None:
             i += 1
             if i >= len(remaining):
                 print(
-                    "error: --stream-block requires an integer",
+                    "error: --stream-block requires a number of samples "
+                    "or the name of a C constant",
                     file=sys.stderr,
                 )
                 sys.exit(1)
+            from . import _config as C
+
             try:
-                stream_block_default_obj = int(remaining[i])
-            except ValueError:
-                print(
-                    f"error: --stream-block '{remaining[i]}' is not an"
-                    " integer",
-                    file=sys.stderr,
-                )
-                sys.exit(1)
-            if stream_block_default_obj <= 0:
-                print(
-                    "error: --stream-block must be a positive integer",
-                    file=sys.stderr,
-                )
+                # gh-3172: read as the manifest's key is.
+                stream_block_default_obj = C.stream_block(remaining[i], 1024)
+            except ValueError as exc:
+                print(f"error: --stream-block {exc}", file=sys.stderr)
                 sys.exit(1)
             streamable = True
             i += 1

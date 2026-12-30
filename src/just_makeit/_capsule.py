@@ -634,7 +634,7 @@ def _capsule_init_body(cfg: dict, module: str) -> str:
     byte-for-byte, so the alternative would report drift in every existing
     capsule project in exchange for nothing.
     """
-    rz = _procglobal.rendezvous_c(cfg, module)
+    rz = _procglobal.init_tail_c(cfg, module)
     if not rz:
         return "    return PyModule_Create(&_moduledef);\n"
     return (

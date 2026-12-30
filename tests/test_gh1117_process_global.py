@@ -317,7 +317,7 @@ class TestEveryEmitterSplicesIt:
         # itself is asserted by reading the emitter's template text, which is
         # what the other four tests reach through a render.
         src = Path(_composer.__file__).read_text(encoding="utf-8")
-        assert "_procglobal.rendezvous_c(cfg, module)" in src
+        assert "_procglobal.init_tail_c(cfg, module)" in src
 
     def test_no_declaration_emits_nothing_anywhere(self):
         """Every splice above must be inert for a project not using this."""

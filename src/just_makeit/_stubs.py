@@ -1655,12 +1655,10 @@ def _obj_stream_pyi(cfg: dict, obj: str) -> str:
         obj,
         Component,
         Component,
-        streamable=C.is_streamable(cfg, obj),
-        async_stream=C.is_async_stream(cfg, obj),
         methods=C.methods(cfg, obj),
         arg_type=C.arg_type(cfg, obj),
         return_type=C.return_type(cfg, obj),
-        default_block=C.stream_block_default(cfg, obj),
+        **C.stream_options(cfg, obj),
     )["pyi_stream_methods"]
 
 
@@ -3676,7 +3674,10 @@ def make_module_pyi(cfg: dict, module: str, root=None) -> str:
     # remembered here so the import still lands in its historical position
     # (after `Sequence`, before numpy) and no existing stub churns.
     # gh-203: a streamable object's stub references Callable + Iterator.
-    needs_stream = any(_obj_stream_pyi(cfg, o) for o in objects)
+    _stream_pyi = [_obj_stream_pyi(cfg, o) for o in objects]
+    needs_stream = any(_stream_pyi)
+    # gh-3172: `stream_hooks = false` leaves `on_block` out.
+    needs_callable = any("Callable[" in s for s in _stream_pyi)
     # An async-streamable object's stub also references AsyncIterator (its
     # `__aiter__`). The module import assembly omitted it, so an async stream
     # in a module emitted `-> AsyncIterator[...]` with no import -- an
@@ -3860,7 +3861,7 @@ def make_module_pyi(cfg: dict, module: str, root=None) -> str:
         for name, needed in (
             ("Any", needs_any),
             ("AsyncIterator", needs_async),
-            ("Callable", needs_stream),
+            ("Callable", needs_callable),
             ("final", needs_final),
             ("Iterator", needs_stream),
             ("Literal", _uses_literal(body)),

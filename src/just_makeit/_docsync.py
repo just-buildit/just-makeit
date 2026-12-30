@@ -1531,6 +1531,19 @@ _FEATURE_MARKERS = {
         form="jm_inflight_enter(&self->_jm_inflight) before "
         "Py_BEGIN_ALLOW_THREADS, jm_inflight_leave(...) after",
     ),
+    # gh-3174: jm's own check as well. Advisory: it matters only to a kernel
+    # that waits and runs PyErr_CheckSignals() itself, and none did before
+    # there was a check to catch what that leaves set.
+    "nogil-error": _Feature(
+        (_inflight.PENDING_ERROR_RE,),
+        "jm looks for a Python error once a released call has the GIL back "
+        "and this fragment does not, so a Ctrl-C the kernel noticed reaches "
+        "the caller as SystemError, or as a status row's exception "
+        "(gh-3174)",
+        safety=False,
+        form="if (PyErr_Occurred()) {...return NULL;} after "
+        "jm_inflight_leave(&self->_jm_inflight)",
+    ),
     # gh-3073: an `exclusive = true` object's refusal, which a fragment
     # rendered before the key -- or a hand-owned one -- lacks. Named for its
     # consequence: two threads run a stateful kernel at once, silently.
@@ -1982,6 +1995,7 @@ def _missing_markers(existing: str, reference: str) -> "dict[str, set]":
             # gh-3073: nor anything to refuse -- the GIL it holds already
             # keeps a second call out.
             missing.discard("nogil-exclusive")
+            missing.discard("nogil-error")
         if not releases:
             missing.discard("teardown-waits")
         if missing:

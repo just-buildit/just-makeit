@@ -417,6 +417,51 @@ def _lifecycle(
     ]
 
 
+def context_rows(name: str, c_prefix: str) -> str:
+    """The ``__enter__`` / ``__exit__`` method rows of a kind module's class.
+
+    gh-3176: a handle's and a composer's, which had no runtime doc. An
+    object's come from `_context._destroy.make_destroy_ctx`, off the same
+    `glue_methods` entries.
+
+    >>> rows = context_rows("Clock", "Clock")
+    >>> "Enter a context manager" in rows, "Clock_exit" in rows
+    (True, True)
+    """
+    from ._context._parse import _build_ml_doc
+
+    gm = glue_methods(name, close_name="close")
+    return "".join(
+        f'    {{"{py}", (PyCFunction){c_prefix}_{c}, {flags},\n'
+        f"     {_build_ml_doc(gm[py].c_doc_lines())}}},\n"
+        for py, c, flags in (
+            ("__enter__", "enter", "METH_NOARGS"),
+            ("__exit__", "exit", "METH_VARARGS"),
+        )
+    )
+
+
+def context_pyi(name: str) -> "list[str]":
+    """The stub lines of `context_rows`' two methods.
+
+    >>> context_pyi("Clock")[0]
+    '    def __enter__(self) -> Clock:'
+    """
+    from ._stubs import positional_only
+
+    gm = glue_methods(name, close_name="close")
+    enter, leave = gm["__enter__"], gm["__exit__"]
+    sig = positional_only(
+        leave.pyi_params(defaults=True), "METH_VARARGS", "self"
+    )
+    return [
+        f"    def __enter__(self) -> {name}:",
+        *enter.pyi_doc(),
+        f"    def __exit__({sig}) -> None:",
+        *leave.pyi_doc(),
+    ]
+
+
 def glue_method_names() -> frozenset[str]:
     """Every Python name jm generates glue documentation for (gh-707).
 

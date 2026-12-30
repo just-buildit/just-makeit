@@ -1858,6 +1858,7 @@ AUTHOR_NAMED_KEYS = (
     "destroy_fn",
     "reset_fn",
     "init_fn",
+    "module_init_fn",
     "close_fn",
     "step_fn",
     "steps_fn",

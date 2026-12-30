@@ -942,6 +942,21 @@ back into Python which closes the same object deadlocks. A second `close()`
 issued while the first waits returns at once; only the first returns once
 the state is freed.
 
+**A kernel that waits can end on Ctrl-C** (gh-3174). While it waits, it takes
+the GIL now and then and asks Python; if Python has an error, it returns:
+
+```c
+PyGILState_STATE g = PyGILState_Ensure ();
+int stop = PyErr_CheckSignals () != 0;
+PyGILState_Release (g);
+```
+
+Once the call has the GIL back, the binding looks for that error before it
+reads any status or count, releases what the call took, and raises it. A
+library that must not include `Python.h` keeps the check behind a function
+pointer and installs it from
+[`module_init_fn`](../configuration.md#modulename-keys).
+
 It is **opt-in** because releasing the GIL is sound only under that
 one-object-per-stream contract — jm cannot verify it, so you assert it by
 setting the flag. Generated, not hand-patched: the release is declarative and

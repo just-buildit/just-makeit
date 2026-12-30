@@ -549,12 +549,8 @@ class TestRAII:
         assert "Writer_dealloc(WriterObject *self)" in s
         assert ".tp_dealloc   = (destructor)Writer_dealloc," in s
         # method table wires the context-manager dunders.
-        assert (
-            '{"__enter__", (PyCFunction)Writer_enter, METH_NOARGS, NULL}' in s
-        )
-        assert (
-            '{"__exit__", (PyCFunction)Writer_exit, METH_VARARGS, NULL}' in s
-        )
+        assert '{"__enter__", (PyCFunction)Writer_enter, METH_NOARGS,\n' in s
+        assert '{"__exit__", (PyCFunction)Writer_exit, METH_VARARGS,\n' in s
 
 
 class TestCloseStatus:
@@ -660,7 +656,7 @@ class TestPyi:
         assert "@property" in pyi
         assert "def clip_fraction(self) -> float:" in pyi
         assert "def __enter__(self) -> Writer:" in pyi
-        assert '"""Enter context; return self."""' in pyi
+        assert '"""Enter a context manager, returning this object.' in pyi
         assert "def close(self) -> None:" in pyi
         assert '"""Release the handle and free resources."""' in pyi
 
