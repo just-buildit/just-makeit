@@ -1700,6 +1700,15 @@ _FEATURE_MARKERS = {
         safety=True,
         form="if (_consumed > ...) {...} re-offering the input",
     ),
+    # gh-3175: the same key on a `variable_output` method, which refuses.
+    "input-left": _Feature(
+        (_coerce.INPUT_LEFT_RE,),
+        "the manifest declares consumed_fn and this fragment does not ask "
+        "it, so input the kernel leaves when its output is full is lost "
+        "in silence",
+        safety=True,
+        form="if (_took < ...) {...} raising RuntimeError",
+    ),
     # gh-2327: a manifest declaration -- `retain` on a capsule param, added
     # after its sacred fragment was rendered. Named for its consequence,
     # which is silent until the freed owner's pointer is used.
