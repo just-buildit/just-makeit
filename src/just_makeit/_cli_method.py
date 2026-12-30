@@ -86,6 +86,7 @@ def run(args: list[str]) -> None:
     out_divisor: int = 1
     max_out: int = 0
     no_bench = False
+    consumed_exact = True
     py_return_type: str = ""
     result_fields: list[dict] = []
     impl_spec_m: str | None = None
@@ -581,6 +582,9 @@ def run(args: list[str]) -> None:
                 sys.exit(1)
             status_fn = remaining[i]
             i += 1
+        elif tok == "--consumed-inexact":
+            consumed_exact = False
+            i += 1
         elif tok == "--consumed-fn":
             # gh-2204: the C function saying how much input a
             # list-of-records kernel took before its buffer filled.
@@ -958,6 +962,7 @@ def run(args: list[str]) -> None:
         record_doc=record_doc,
         record_dtype=record_dtype,
         consumed_fn=consumed_fn,
+        consumed_exact=consumed_exact,
         borrow=borrow,
         borrow_count=borrow_count,
         borrow_writeable=borrow_writeable,

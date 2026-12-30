@@ -369,6 +369,8 @@ METHOD_KEYS = frozenset(
         # gh-2204: a list-of-records kernel that stops at a full buffer
         # says how much input it took; the binding re-offers the rest.
         "consumed_fn",
+        # gh-3175: false where its count is not one of input samples.
+        "consumed_exact",
         # gh-1312: the method returns a BORROWED view -- a numpy array over
         # memory the C state owns, pinned to `self`. The kernel returns a
         # pointer instead of filling one, which is the shape a fixed-mapping
@@ -1900,6 +1902,7 @@ FLAG_KEYS = frozenset(
         "required",
         "retain",
         "bench",
+        "consumed_exact",
         "why",
         "status_out",
         "writable",

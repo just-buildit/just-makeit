@@ -178,6 +178,9 @@ def consumed_fn_why_not(m: dict, what: str) -> str:
     >>> vo = {"variable_output": True, "consumed_fn": "f"}
     >>> consumed_fn_why_not({**vo, "arg_type": "float"}, "m")
     ''
+    >>> "Drop consumed_exact" in consumed_fn_why_not(
+    ...     {**ok, "consumed_exact": False}, "m")
+    True
     >>> x = [{"name": "x", "type": "float[]"}]
     >>> consumed_fn_why_not({**vo, "params": x}, "m")
     ''
@@ -191,6 +194,14 @@ def consumed_fn_why_not(m: dict, what: str) -> str:
     True
     """
     fn = consumed_fn(m)
+    if not truthy(m.get("consumed_exact", True)) and not (
+        fn and truthy(m.get("variable_output", False))
+    ):
+        return (
+            f"{what}: consumed_exact = false leaves the counts out of the "
+            "error a variable_output method with a consumed_fn raises, and "
+            "this method raises none. Drop consumed_exact."
+        )
     if not fn:
         return ""
     from ._borrow import _is_c_identifier

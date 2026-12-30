@@ -8,7 +8,8 @@ GATES:
 
 1. Built and run, standalone and in a module: every input shape raises with
    both counts, with ``out=`` and without; all taken, also of an empty input,
-   does not; a declared refusal is raised as itself; nothing leaks.
+   does not; ``consumed_exact = false`` names no count; a declared refusal
+   is raised as itself; nothing leaks.
 2. ``jm method --consumed-fn`` and ``jm script`` round-trip; a method with no
    array input is refused.
 3. ``status`` names a kept fragment that does not ask; a fresh one is quiet.
@@ -46,6 +47,7 @@ SHAPES = {
     '  {name = "take", type = "size_t"},\n]',
     "cplx": 'arg_type = "float _Complex[]"\npass_capacity = true\n'
     'params = [\n  {name = "take", type = "size_t"},\n]',
+    "chain": 'arg_type = "float[]"\nconsumed_exact = false',
     "refuse": 'arg_type = "float[]"\nerror_sentinel = "SIZE_MAX"\n'
     'error = "ValueError"\nerror_message = "no"',
 }
@@ -63,7 +65,9 @@ def _toml(o: str, key: bool = True) -> str:
         ret = "float _Complex" if name == "cplx" else "float"
         out += (
             f'\n[[{o}.methods]]\nname = "{name}"\nreturn_type = "{ret}"\n'
-            f"variable_output = true\n{keys}\n"
+            "variable_output = true\n"
+            + (keys if key else keys.replace("consumed_exact = false", ""))
+            + "\n"
             + (f'consumed_fn = "{o}_used"\n' if key else "")
         )
     return out
@@ -161,6 +165,8 @@ for cls in (Solo, Held):
             got(lambda: f(a, 5, out=np.empty_like(a))),
         ]
     res["bare"] = [got(lambda: o.bare(x)), got(lambda: o.bare(x[:3]))]
+    res["chain"] = [got(lambda: o.chain(x)),
+                    got(lambda: o.chain(x, out=np.empty_like(x)))]
     res["empty"] = got(lambda: o.bare(x[:0]))
     res["refuse"] = got(lambda: o.refuse(np.ones(9, np.float32)))
     # What a raising call held is released.
@@ -215,6 +221,13 @@ def test_input_left_raises_built_and_run(tree: Path, tmp_path: Path) -> None:
             for n in ("block", "param", "cplx")
         }
         want["bare"] = [left(cls, "bare", 3), 3]
+        want["chain"] = [
+            [
+                "RuntimeError",
+                f"{cls}.chain: the output was full and part of the input was "
+                "lost. Please report this.",
+            ]
+        ] * 2
         want |= {"empty": 0, "refuse": ["ValueError", "no"], "held": [0, 0]}
         assert got[cls] == want
 
@@ -224,14 +237,15 @@ def test_the_command_and_the_script(tmp_path: Path) -> None:
     proj = tmp_path / "p"
     said = _ok(
         "method", "o", "run", "--param", "x:float[]", "--return-type",
-        "float", "--variable-output", "--consumed-fn", "o_used",
+        "float", "--variable-output", "--consumed-fn", "o_used", "--consumed-inexact",
         cwd=proj,
     )  # fmt: skip
     assert "size_t o_used(const" in said, said
     assert "raises RuntimeError when any is left" in said, said
     m = next(m for m in C.methods(C.load(proj), "o") if m["name"] == "run")
-    assert m["consumed_fn"] == "o_used"
-    assert "--consumed-fn o_used" in _ok("script", cwd=proj)
+    assert m["consumed_fn"] == "o_used" and m["consumed_exact"] is False
+    said = _ok("script", cwd=proj)
+    assert "--consumed-fn o_used" in said and "--consumed-inexact" in said
     r = run_cli(
         "method", "o", "gen", "--return-type", "float", "--variable-output",
         "--consumed-fn", "o_used", cwd=proj,
