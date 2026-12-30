@@ -2158,7 +2158,8 @@ def input_left_c(
     straight after the kernel; *count* is the length it was given. A chain's
     stages take their input before the last one runs out of room, so what it
     reports is no count of input samples: *exact* off names no number, which
-    a caller would take for the place to go on from.
+    a caller would take for the place to go on from, and allows for a stage
+    that took nothing because it got no memory.
 
     Examples
     --------
@@ -2182,8 +2183,8 @@ def input_left_c(
             f"{i}if (_took < {count}) {{\n"
             f"{rel}"
             f"{i}    PyErr_SetString(PyExc_RuntimeError,\n"
-            f'{i}        "{who}: the output was full and part of the input "\n'
-            f'{i}        "was lost. Please report this.");\n'
+            f'{i}        "{who}: input was lost, because the output was "\n'
+            f'{i}        "full or memory ran out. Please report this.");\n'
             f"{i}    return NULL;\n"
             f"{i}}}\n"
         )
