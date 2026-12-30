@@ -837,7 +837,7 @@ It is the answer to a capacity function that promised too little.
 Where a chain of stages does the work, the earlier stages have taken their
 input when the last one runs out of room, so there is no true count of input
 samples. `--consumed-inexact` (`consumed_exact = false`) then leaves the
-numbers out: `Rate.execute: the output was full and part of the input was lost. Please report this.`
+numbers out: `Rate.execute: input was lost, because the output was full or memory ran out. Please report this.`
 
 `--record-dtype` names the **element type**; who owns the buffer is a separate
 question, answered by `--variable-output` (the kernel fills a buffer sized for

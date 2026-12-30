@@ -224,8 +224,8 @@ def test_input_left_raises_built_and_run(tree: Path, tmp_path: Path) -> None:
         want["chain"] = [
             [
                 "RuntimeError",
-                f"{cls}.chain: the output was full and part of the input was "
-                "lost. Please report this.",
+                f"{cls}.chain: input was lost, because the output was full "
+                "or memory ran out. Please report this.",
             ]
         ] * 2
         want |= {"empty": 0, "refuse": ["ValueError", "no"], "held": [0, 0]}
