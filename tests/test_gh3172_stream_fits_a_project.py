@@ -39,24 +39,28 @@ from test_gh2346_composer_capsule import _cmake, _same_second_as_the_build
 
 _NO_TOOLCHAIN = shutil.which("cmake") is None or default_cc() is None
 
-#: A Python error raised from C that includes no ``Python.h``: the symbols
-#: are the process's own. Weak, so that the C tests link without Python.
+#: A Python error raised from C that includes no ``Python.h``: the functions
+#: are the process's own, looked up when it runs, so that the C tests link
+#: without Python. Weak symbols do the same with GNU ld only.
 _RAISE = """
-extern int PyGILState_Ensure(void) __attribute__((weak));
-extern void PyGILState_Release(int) __attribute__((weak));
-extern void PyErr_SetNone(void *) __attribute__((weak));
-extern void *PyExc_KeyboardInterrupt __attribute__((weak));
+#include <dlfcn.h>
+#ifndef RTLD_DEFAULT
+#define RTLD_DEFAULT ((void *)0)
+#endif
 static void
 jm_test_ctrl_c(void)
 {
-    int g = PyGILState_Ensure();
-    PyErr_SetNone(PyExc_KeyboardInterrupt);
-    PyGILState_Release(g);
+    int (*ensure)(void);
+    void (*release)(int);
+    void (*set_none)(void *);
+    *(void **)&ensure = dlsym(RTLD_DEFAULT, "PyGILState_Ensure");
+    *(void **)&release = dlsym(RTLD_DEFAULT, "PyGILState_Release");
+    *(void **)&set_none = dlsym(RTLD_DEFAULT, "PyErr_SetNone");
+    int g = ensure();
+    set_none(*(void **)dlsym(RTLD_DEFAULT, "PyExc_KeyboardInterrupt"));
+    release(g);
 }
 """
-linux_only = pytest.mark.skipif(
-    sys.platform != "linux", reason="weak Python symbols"
-)
 
 
 def _ok(*args: str, cwd: Path) -> str:
@@ -193,7 +197,6 @@ def tree(tmp_path_factory) -> Path:
     return proj
 
 
-@linux_only
 @pytest.mark.skipif(_NO_TOOLCHAIN, reason="no cmake / C compiler")
 def test_an_object_built_and_run(tree: Path, tmp_path: Path) -> None:
     proj = tmp_path / "p"
@@ -429,7 +432,6 @@ print(json.dumps({
 """
 
 
-@linux_only
 @pytest.mark.skipif(_NO_TOOLCHAIN, reason="no cmake / C compiler")
 def test_a_composer_built_and_run(tmp_path: Path) -> None:
     proj = _seams(tmp_path)
