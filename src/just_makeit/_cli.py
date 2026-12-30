@@ -303,6 +303,8 @@ Commands:
                                 the rest until none is left, so a kernel that stops
                                 at a full buffer loses no records. With
                                 --variable-output it raises RuntimeError instead.
+    --consumed-inexact          With --consumed-fn and --variable-output: the count is
+                                not one of input samples, so the error gives none.
     --record-dtype STRUCT       With --variable-output: return ONE numpy structured
                                 array whose dtype is that C struct's own layout
                                 (offsetof/sizeof), one row per record. The

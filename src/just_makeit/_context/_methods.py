@@ -4115,7 +4115,11 @@ def make_methods_ctx(
             def _input_left(release: str, indent: str) -> str:
                 return (
                     _coerce.input_left_c(
-                        "_given", f"{_who}.{name}", release, indent=indent
+                        "_given",
+                        f"{_who}.{name}",
+                        release,
+                        indent=indent,
+                        exact=truthy(m.get("consumed_exact", True)),
                     )
                     if _left_fn
                     else ""

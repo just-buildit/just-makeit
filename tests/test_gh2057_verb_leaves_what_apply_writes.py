@@ -801,6 +801,11 @@ CASES: "dict[str, dict[str, Case]]" = {
             "--result-field", "index:size_t", "--result-field",
             "value:double", only=BASE),
         # gh-2204: the list re-offered its input through the author's fn.
+        # gh-3175: a chain, whose count is not one of input samples.
+        "consumed-inexact": _case(
+            "method", "o", "m2", "{M}", "--arg-type", "float[]",
+            "--return-type", "float", "--variable-output", "--consumed-fn",
+            "o_m2_used", "--consumed-inexact", only=BASE),
         "result-list-consumed": _case(
             "method", "o", "m2", "{M}", "--arg-type", "float",
             "--return-type", "peak_t", "--result-field", "index:size_t",
