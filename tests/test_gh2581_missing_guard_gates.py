@@ -124,6 +124,13 @@ arg_type = "float"
 return_type = "div_t"
 result_fields = [{name = "quot", type = "int"}, {name = "rem", type = "int"}]
 consumed_fn = "p_r_rec_used"
+
+[[r.methods]]
+name = "steer"
+return_type = "float"
+variable_output = true
+max_out_args = ["ctrl"]
+params = [{ name = "x", type = "float[]" }, { name = "ctrl", type = "double" }]
 """
 
 
@@ -212,6 +219,13 @@ def _without(text: str, member: str, label: str) -> "str | None":
                 )
             )
     edits += [body.replace(a, b, 1) for a, b in _CALL_SWAPS if a in body]
+    # gh-3171: an argument of the capacity call, which an older fragment
+    # makes without it, everywhere.
+    kind, _, arg = label.partition(":")
+    if kind == "bound-arg":
+        edits.append(
+            re.sub(rf"(_max_out\(self->handle[^;]*?), {arg}\)", r"\1)", body)
+        )
     for new in edits:
         out = text.replace(body, new, 1)
         if _docsync._row_bodies(out).get(member, ("",))[0] and (
