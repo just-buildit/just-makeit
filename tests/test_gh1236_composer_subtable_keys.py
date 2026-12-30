@@ -123,6 +123,7 @@ _REPRESENTATIVE: dict[str, object] = {
     "composer_type_name": "Composer",
     # composer ergonomics
     "stream": True,
+    "stream_block_default": "WC_BLOCK",
     "to_dict": True,
     "realtime": {"clk_new": "wfm_clk_new"},
     # json / cli

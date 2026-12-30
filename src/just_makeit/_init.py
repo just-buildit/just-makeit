@@ -2331,7 +2331,9 @@ def run(
     set_state_status_errors: "list[dict] | None" = None,
     streamable: bool = False,
     async_stream: bool = False,
-    stream_block_default: int | None = None,
+    stream_block_default: "int | str | None" = None,
+    stream_flag: "dict | None" = None,
+    stream_hooks: bool = True,
     impl_body: str | None = None,
     create_impl_body: str | None = None,
     reset_impl_body: str | None = None,
@@ -2635,6 +2637,8 @@ def run(
                 if stream_block_default is not None
                 else 1024
             ),
+            flag=stream_flag,
+            hooks=stream_hooks,
         )
     )
     # No module argument: `_init.run` is the standalone-object path (see the
@@ -3054,6 +3058,8 @@ def run(
         streamable_=streamable,
         async_stream_=async_stream,
         stream_block_default_=stream_block_default,
+        stream_flag_=stream_flag,
+        stream_hooks_=stream_hooks,
         init_params_=declared_init_params,
         class_name_=class_name,
         create_fn_=create_fn,

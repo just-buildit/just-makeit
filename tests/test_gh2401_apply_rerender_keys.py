@@ -192,6 +192,24 @@ OBJECT_ROWS: dict[str, Row] = {
     ),
     "streamable": Row(_set(streamable="true"), prep=_SOURCE),
     "stream_block_default": Row(_set(stream_block_default="64"), prep=_STREAM),
+    # gh-3172: the flag needs the two methods it chooses between.
+    "stream_flag": Row(
+        _set(stream_flag={"name": "follow", "method": "tail"}),
+        prep=_both(
+            _STREAM,
+            *(
+                _append(
+                    "methods",
+                    name=n,
+                    arg_type="void",
+                    return_type="float",
+                    variable_output=True,
+                )
+                for n in ("read", "tail")
+            ),
+        ),
+    ),
+    "stream_hooks": Row(_set(stream_hooks="false"), prep=_STREAM),
     "async_stream": Row(_set(async_stream="true"), prep=_STREAM),
     "step_delegates_to_steps": Row(
         _set(step_delegates_to_steps="true"), neutral=_CORE_H
