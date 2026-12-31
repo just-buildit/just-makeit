@@ -1,5 +1,23 @@
 ## [Unreleased]
 
+## [0.150.1] — 2026-12-31
+
+### Fixed
+
+- **`destroy()` on another thread no longer crashes a `nogil` method that
+    declares `consumed_fn`** (gh-3194). After the GIL-free call the binding
+    asked the function about `self->handle`, which `destroy()` had set to
+    NULL. It now asks about the handle the call saved, straight after the
+    call. A list of records whose object is destroyed with input left raises
+    `RuntimeError: <Type> is destroyed`. `jm status` names a kept module fragment that
+    still has the crash; delete it and run `jm apply`.
+
+- **The error for input a `variable_output` method left behind says what to do
+    next** (gh-3197). It gives how many samples were not processed, says that
+    the block's output is lost, and names `reset()` where the class has one:
+    sending the block again would feed the earlier stages twice. With
+    `consumed_exact = false` it says `some of the N input samples`.
+
 ## [0.150.0] — 2026-12-30
 
 ### Added

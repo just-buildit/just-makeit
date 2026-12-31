@@ -1,6 +1,6 @@
 [project]
 name    = "just-makeit"
-version = "0.150.0"
+version = "0.150.1"
 
 [tools.install-deps]
 source = "just-runit:install-deps"
