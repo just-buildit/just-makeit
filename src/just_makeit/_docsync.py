@@ -3411,6 +3411,32 @@ def _with_literal(toks: "list[str]", lit: str) -> tuple:
     return tuple(lit if t == '"m"' else t for t in toks)
 
 
+def _without_pending_check(fails: tuple) -> tuple:
+    """Create-failure blocks *fails* without `pending_error_c`'s check.
+
+    Examples
+    --------
+    >>> from just_makeit._context._diagnostics import (
+    ...     make_errors_ctx, pending_error_c)
+    >>> new = make_errors_ctx("a", csym="a")["create_fail_block"]
+    >>> old = new.replace(pending_error_c("return -1;"), "")
+    >>> new, old = tuple(_c_tokens(new)), tuple(_c_tokens(old))
+    >>> new != old, _without_pending_check((new, old)) == (old, old)
+    (True, True)
+    """
+    from ._context._diagnostics import pending_error_c
+
+    check = tuple(_c_tokens(pending_error_c("return -1;")))
+    k = len(check)
+    out = []
+    for stmt in fails:
+        at = next(
+            (i for i in range(len(stmt)) if stmt[i : i + k] == check), None
+        )
+        out.append(stmt if at is None else stmt[:at] + stmt[at + k :])
+    return tuple(out)
+
+
 def _is_rendered_fail(stmt: tuple) -> bool:
     """Whether create-failure block *stmt* is one jm renders (gh-2555).
 
@@ -3619,6 +3645,13 @@ def init_diagnostics_drift(
         )
     if not detail:
         return "", False
+    # gh-3185: a block that only lacks the pending-error check still raises
+    # what the manifest declares.
+    only_check = (
+        len(detail) == 1
+        and e.fail != r.fail
+        and _without_pending_check(e.fail) == _without_pending_check(r.fail)
+    )
     jm_owned = (
         e.rest == r.rest
         and all(map(_is_rendered_fail, e.fail))
@@ -3631,6 +3664,10 @@ def init_diagnostics_drift(
             for w in e.warns
         )
     )
+    if only_check and not jm_owned:
+        # An author's constructor: `reconcile_constructor` names it, and it
+        # is no drift from the manifest.
+        return "", False
     if (
         not jm_owned
         and e.rest == r.rest
@@ -3729,7 +3766,31 @@ def reconcile_constructor(
             f"{INIT_DIAGNOSTICS_FIX}",
             gates=_report.gates_on("DIAGNOSTICS"),
         )
+    elif lacks_pending_check(existing, reference):
+        _report.warn(
+            f"{rel}: this constructor is not jm's own render, so it is "
+            "kept, and it does not look for a pending Ctrl-C when create() "
+            "returns NULL: one that ends a waiting create() is raised as "
+            "the constructor's own error (gh-3185). To add it, first in "
+            "that block: "
+            "if (PyErr_Occurred() || PyErr_CheckSignals()) return -1;",
+            gates=False,
+        )
     return updated
+
+
+def lacks_pending_check(existing: str, reference: str) -> bool:
+    """Whether *existing*'s constructor lacks only `pending_error_c`'s check.
+
+    gh-3185. Advisory, unlike `init_diagnostics_drift`: it matters only to a
+    ``create()`` that waits, so a hand-edited constructor without it does not
+    fail ``jm status --check``.
+    """
+    ex, ref = _init_body(existing), _init_body(reference)
+    if not ex or not ref:
+        return False
+    e, r = _init_parts(ex).fail, _init_parts(ref).fail
+    return e != r and _without_pending_check(e) == _without_pending_check(r)
 
 
 def _splice_first_array(
