@@ -15,8 +15,9 @@ GATES:
 2. Compiled, a composer: the constructor, ``from_json`` and ``from_file``.
 3. Rendered: the two faces a build here does not reach, the delegated JSON
    factories and the composer bridge, ask before they raise.
-4. ``jm apply`` brings the check to a constructor it keeps, and
-   ``jm status --check`` names one that lacks it.
+4. ``jm apply`` brings the check to a constructor that is jm's own, and
+   ``jm status --check`` names one that lacks it. In one the author edited,
+   ``apply`` names it and ``--check`` passes.
 """
 
 from __future__ import annotations
@@ -309,4 +310,23 @@ def test_apply_brings_it_to_a_kept_constructor(tmp_path: Path) -> None:
     assert "keeps a pending Ctrl-C" in r.stdout, r.stdout
     _ok("apply", cwd=proj)
     assert frag.read_text("utf-8") == text
+    _ok("status", "--check", cwd=proj)
+
+
+def test_an_edited_constructor_is_named_not_failed(tmp_path: Path) -> None:
+    _ok("new", "p", cwd=tmp_path)
+    proj = tmp_path / "p"
+    _ok("module", "dsp", cwd=proj)
+    _ok("object", "acc", "--module", "dsp", cwd=proj)
+    frag = proj / "native/src/dsp/dsp_ext_acc.c"
+    text = frag.read_text("utf-8")
+    check = pending_error_c("return -1;")
+    head = "    if (!self->handle) {\n" + check
+    assert text.count(head) == 1
+    mine = text.replace(
+        head, "    (void)self; /* mine */\n" + head.replace(check, "")
+    )
+    frag.write_text(mine, "utf-8")
+    assert "pending Ctrl-C" in _ok("apply", cwd=proj)
+    assert frag.read_text("utf-8") == mine
     _ok("status", "--check", cwd=proj)
