@@ -6218,12 +6218,23 @@ static PyObject *
         # or every other Python thread (e.g. a sink consumer) freezes for the
         # full per-block sleep. The clock create touches `self`, so it stays
         # under the GIL; only the blocking pace is wrapped.
+        # gh-3188: a stop from C code ends the wait, and every later one, so
+        # the loop would run on unpaced. `stopped` says so: StopIteration.
+        rt_stopped = rt.get("stopped", "")
+        rt_stop = (
+            f"        if ({rt_stopped}()) {{ /* stopped: the iteration ends */\n"
+            "            Py_DECREF(blk);\n"
+            "            return NULL;\n"
+            "        }\n"
+            if rt_stopped
+            else ""
+        )
         rt_pace_code = (
             f"""    if (self->realtime > 0.0) {{
         if (!self->clk)
             self->clk = {rt_create}(self->realtime, 0);
 {_inflight.opening("self", "        ")}        {rt_pace}(self->clk, (size_t)n);
-{_inflight.closing("self", "        ", release="Py_DECREF(blk);")}    }}
+{_inflight.closing("self", "        ", release="Py_DECREF(blk);")}{rt_stop}    }}
 """
             if has_rt
             else ""
@@ -6246,15 +6257,35 @@ static PyObject *
         blk_left_out = (
             ""
             if secs is None
-            else f"""    if (block == PY_SSIZE_T_MIN) {{ /* left out */
+            else f"""    int _derived = 0; /* block is the latency, not a number given */
+    if (block == PY_SSIZE_T_MIN) {{ /* left out */
         block = {blk_dflt};
         if (realtime > 0.0 && (double)block > realtime * {secs}) {{
             block = (Py_ssize_t)(realtime * {secs} + 0.5);
             if (block < 1)
                 block = 1;
+            _derived = 1;
         }}
     }}
 """
+        )
+        # gh-3189: a derived block is cut to the latency before the check
+        # below measures it, so the misread (realtime=1.0) passed it as one
+        # sample. When even one sample outlasts the latency, say so.
+        rt_derived_check = (
+            ""
+            if secs is None
+            else f"""if (_derived && realtime * {secs} < 1.0) {{
+        char _rtmsg[256];
+        snprintf(_rtmsg, sizeof _rtmsg,
+            "stream(realtime=%g): one sample would take %.3g s. realtime is "
+            "the SAMPLE RATE in Hz -- pass your fs (e.g. realtime=10e6), not "
+            "a speed multiplier; 0 streams as fast as possible.",
+            realtime, 1.0 / realtime);
+        if (PyErr_WarnEx(PyExc_RuntimeWarning, _rtmsg, 1) < 0)
+            return NULL;
+    }}
+    else """
         )
         rt_kw = '"block", "realtime", NULL' if has_rt else '"block", NULL'
         rt_decl = "    double realtime = 0.0;\n" if has_rt else ""
@@ -6279,7 +6310,9 @@ static PyObject *
             "against; 0 streams as fast as possible)");
         return NULL;
     }
-    if (realtime > 0.0 && (double)block / realtime > 60.0) {
+    """
+            + rt_derived_check
+            + """if (realtime > 0.0 && (double)block / realtime > 60.0) {
         /* snprintf, not PyErr_WarnFormat: PyUnicode_FromFormat has no
            floating-point conversion, and these numbers are the message. */
         char _rtmsg[320];
@@ -7359,7 +7392,13 @@ def render_ext(cfg: dict, module: str, root: "Path | None" = None) -> str:
     # independent: a composer with realtime and without JSON would otherwise
     # call snprintf undeclared.
     rt_includes = ("#include <stdio.h>\n" if _rt and not gen_json else "") + (
-        f'#include "{_rt["header"]}"\n' if _rt.get("header") else ""
+        "".join(
+            f'#include "{h}"\n'
+            for h in dict.fromkeys(
+                (_rt.get("header"), _rt.get("stopped_header"))
+            )
+            if h
+        )
     )
 
     # gh-343: a delegated serializer's C fn lives in an arbitrary project header
