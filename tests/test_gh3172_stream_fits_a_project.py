@@ -345,6 +345,9 @@ def test_apply_refuses_a_flag_it_cannot_follow(
         ({"realtime": {"block_seconds": 0.1}}, ""),
         ({"realtime": {"block_seconds": "SECS"}}, ""),
         ({"realtime": {"block_seconds": 0}}, "0 is not a positive number"),
+        ({"realtime": {"stopped": "lib_stopped"}}, ""),
+        ({"realtime": {"stopped": "f()"}}, "'f()' is not a C function name"),
+        ({"realtime": {"stopped": True}}, "True is not a C function name"),
         ({"realtime": {"block_seconds": "1 s"}}, "'1 s' is not a positive"),
     ],
 )
