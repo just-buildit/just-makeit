@@ -2260,6 +2260,15 @@ def _obj_stub(cfg: dict, obj: str, pkg: str = "", module: str = "") -> str:
                 pann += f" = {repr(p['default']) if p.get('enum') else _py_default_stub(p['type'], _pdflt)}"
             param_parts.append(pann)
 
+        # gh-3091: the first variable-output array and the caller's out=
+        # buffer share the binding's element type, including on a view.
+        m_out_elem = _outbuf.element(
+            variable_output=bool(m_var),
+            record_dtype=str(m.get("record_dtype", "") or "").strip(),
+            borrow=truthy(m.get("borrow")),
+            out_type=m.get("out_type") or "",
+            return_type=m_ret,
+        )
         if m_batch:
             # gh-2259: peer of the batch branch in `make_methods_ctx`'s
             # annotation chain, and first for the same reason: the binding
@@ -2313,7 +2322,7 @@ def _obj_stub(cfg: dict, obj: str, pkg: str = "", module: str = "") -> str:
             # gh-788: a structured row has no scalar numpy scalar-type to
             # name, so it annotates as NDArray[Any] — which is what `_np`
             # already yields for a type it does not know.
-            all_rts = [m.get("record_dtype") or m_ret] + list(m_multi)
+            all_rts = [m_out_elem] + list(m_multi)
             ndarrays = [f"NDArray[{_np(rt)}]" for rt in all_rts]
             # gh-2183: peer of the same `optional_ann` in make_methods_ctx.
             ret_ann = _optional_ann(
@@ -2396,16 +2405,7 @@ def _obj_stub(cfg: dict, obj: str, pkg: str = "", module: str = "") -> str:
         # gh-1724: the caller's buffer, spelled by the one helper as a
         # writable array of the element the binding writes -- the same
         # `_outbuf.element` the standalone peer and the binding read.
-        _out_ann = T.array_param_annotation(
-            _outbuf.element(
-                variable_output=bool(m_var),
-                record_dtype=str(m.get("record_dtype", "") or "").strip(),
-                borrow=truthy(m.get("borrow")),
-                out_type=m.get("out_type") or "",
-                return_type=m_ret,
-            ),
-            writable=True,
-        )
+        _out_ann = T.array_param_annotation(m_out_elem, writable=True)
         if _stub_enable_out:
             param_parts.append(f"out: {_out_ann} | None = None")
 

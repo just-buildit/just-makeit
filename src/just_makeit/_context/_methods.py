@@ -3124,11 +3124,9 @@ def make_methods_ctx(
             # construction instead of by a validator in another file.
             _ret_ann = "list[tuple]"
         elif variable_output:
-            # Only the record case reads the resolved element type here; the
-            # `out_type` case is left reporting `return_type` exactly as
-            # before, since changing it is a separate behaviour question and
-            # not this issue's.
-            _all_rts = [record_dtype or return_type] + list(multi_output)
+            # gh-3091: the first array holds what the kernel writes to
+            # *out. Its return_type can be the count instead.
+            _all_rts = [_vo_out_elem] + list(multi_output)
             _ndarrays = [_pyi_ndarray(rt) for rt in _all_rts]
             # gh-2183: `none_on_empty` returns None on both of this shape's
             # routes, and the stub said the array was always there -- the
