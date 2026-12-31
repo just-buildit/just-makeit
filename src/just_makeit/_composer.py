@@ -2937,6 +2937,8 @@ def _source_delegated(cfg: dict, module: str) -> dict:
         # gh-3073's `exclusive` is an object's key; a composer source's
         # delegated methods keep calls overlapping as before.
         exclusive=False,
+        # The source has a reset() of its own (`SOURCE_GEN_NAMES`).
+        no_reset=False,
     )
     out.update(
         make_enum_tables_ctx(

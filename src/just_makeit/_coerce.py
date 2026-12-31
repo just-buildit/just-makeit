@@ -2149,6 +2149,7 @@ def input_left_c(
     *,
     indent: str = "    ",
     exact: bool = True,
+    resets: bool = True,
 ) -> str:
     """Refuse a ``variable_output`` call that left input behind (gh-3175).
 
@@ -2157,9 +2158,12 @@ def input_left_c(
     ``size_t`` local holding the declared ``consumed_fn``'s answer, is read
     straight after the kernel; *count* is the length it was given. A chain's
     stages take their input before the last one runs out of room, so what it
-    reports is no count of input samples: *exact* off names no number, which
-    a caller would take for the place to go on from, and allows for a stage
-    that took nothing because it got no memory.
+    reports is no count of input samples: *exact* off says ``some of``, since
+    a caller would take a number for the place to go on from.
+
+    The error says what to do next (gh-3197). Sending the block again would
+    feed the stages that took it twice, so the caller resets the object;
+    *resets* off leaves that out for a class with no ``reset()``.
 
     Examples
     --------
@@ -2167,34 +2171,59 @@ def input_left_c(
         if (_took < _given) {
             Py_DECREF(arr0);
             PyErr_Format(PyExc_RuntimeError,
-                "R.execute: took %zu of %zu input samples; the output was "
-                "full. Please report this.",
-                _took, _given);
+                "R.execute: %zu of %zu input samples were not processed, "
+                "because the output was full or memory ran out. This "
+                "block's output is lost. Call reset() before you go on. "
+                "Unless memory ran out, please report this: it is a fault "
+                "in the library, not in your program.",
+                _given - _took, _given);
             return NULL;
         }
     <BLANKLINE>
-    >>> "%zu" in input_left_c("_given", "R.execute", exact=False)
-    False
+    >>> print(input_left_c("_given", "R.execute", exact=False, resets=False))
+        if (_took < _given) {
+            PyErr_Format(PyExc_RuntimeError,
+                "R.execute: some of the %zu input samples were not processed, "
+                "because the output was full or memory ran out. This "
+                "block's output is lost. Unless memory ran out, please "
+                "report this: it is a fault in the library, not in your "
+                "program.",
+                _given);
+            return NULL;
+        }
+    <BLANKLINE>
     """
     i = indent
     rel = f"{i}    {release.strip()}\n" if release.strip() else ""
-    if not exact:
-        return (
-            f"{i}if (_took < {count}) {{\n"
-            f"{rel}"
-            f"{i}    PyErr_SetString(PyExc_RuntimeError,\n"
-            f'{i}        "{who}: input was lost, because the output was "\n'
-            f'{i}        "full or memory ran out. Please report this.");\n'
-            f"{i}    return NULL;\n"
-            f"{i}}}\n"
+    left = "%zu of %zu" if exact else "some of the %zu"
+    args = f"{count} - _took, {count}" if exact else count
+    what_next = (
+        (
+            "block's output is lost. Call reset() before you go on. ",
+            "Unless memory ran out, please report this: it is a fault ",
+            "in the library, not in your program.",
         )
+        if resets
+        else (
+            "block's output is lost. Unless memory ran out, please ",
+            "report this: it is a fault in the library, not in your ",
+            "program.",
+        )
+    )
+    text = "\n".join(
+        f'{i}        "{line}"'
+        for line in (
+            f"{who}: {left} input samples were not processed, ",
+            "because the output was full or memory ran out. This ",
+            *what_next,
+        )
+    )
     return (
         f"{i}if (_took < {count}) {{\n"
         f"{rel}"
         f"{i}    PyErr_Format(PyExc_RuntimeError,\n"
-        f'{i}        "{who}: took %zu of %zu input samples; the output was "\n'
-        f'{i}        "full. Please report this.",\n'
-        f"{i}        _took, {count});\n"
+        f"{text},\n"
+        f"{i}        {args});\n"
         f"{i}    return NULL;\n"
         f"{i}}}\n"
     )

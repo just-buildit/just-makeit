@@ -2416,6 +2416,7 @@ def make_methods_ctx(
     host: "MethodHost | None" = None,
     set_state_status_errors: "list[dict] | None" = None,
     exclusive: bool = False,
+    no_reset: bool = False,
     record_imports: "dict[str, _record.RecordImport] | None" = None,
 ) -> dict[str, str]:
     """Generate template context keys for extra named methods.
@@ -2480,6 +2481,11 @@ def make_methods_ctx(
     render path cannot drop it by omission; the default serves callers
     outside jm.
 
+    no_reset (gh-3197) is the object's ``no_reset = true``: the class has no
+    ``reset()`` unless *methods* or *extra_methods* declare one, so an error
+    does not send the caller to it. Named by every caller in jm's source,
+    as *exclusive* is.
+
     record_imports (gh-3157, `_config.record_imports`) names the records
     another module defines, whose class ``pyi_records`` leaves out. Only a
     STANDALONE object's stub reads that slot, so only its caller passes it;
@@ -2490,6 +2496,9 @@ def make_methods_ctx(
     # face below (the wrapper, its descriptor, the `.pyi` class, the
     # registration, the bench) reads them from the declaration.
     methods = [_record.resolved(m, records) for m in methods]
+    resets = not no_reset or any(
+        m["name"] == "reset" for m in [*methods, *(extra_methods or [])]
+    )
 
     _EMPTY: dict = {
         "method_decls": "",
@@ -4143,6 +4152,7 @@ def make_methods_ctx(
                         release,
                         indent=indent,
                         exact=truthy(m.get("consumed_exact", True)),
+                        resets=resets,
                     )
                     if _left_fn
                     else ""

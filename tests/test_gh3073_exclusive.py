@@ -303,17 +303,19 @@ def test_a_second_call_is_refused_while_one_runs(tmp_path, variant):
 _TAKES_IT = ("make_methods_ctx", "render_pack")
 
 
-def _unnamed(tree: ast.AST) -> "list[int]":
-    """Line of each call to a `_TAKES_IT` function without ``exclusive=``."""
+def _unnamed(
+    tree: ast.AST,
+    key: str = "exclusive",
+    takes: "tuple[str, ...]" = _TAKES_IT,
+) -> "list[int]":
+    """Line of each call to a function in *takes* that does not name *key*."""
     out = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
         f = node.func
         name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")
-        if name in _TAKES_IT and not any(
-            k.arg == "exclusive" for k in node.keywords
-        ):
+        if name in takes and not any(k.arg == key for k in node.keywords):
             out.append(node.lineno)
     return out
 
