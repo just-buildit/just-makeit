@@ -124,6 +124,7 @@ arg_type = "float"
 return_type = "div_t"
 result_fields = [{name = "quot", type = "int"}, {name = "rem", type = "int"}]
 consumed_fn = "p_r_rec_used"
+nogil = true
 
 [[r.methods]]
 name = "steer"
@@ -138,6 +139,7 @@ arg_type = "float[]"
 return_type = "float"
 variable_output = true
 consumed_fn = "p_r_rec_used"
+nogil = true
 """
 
 
@@ -517,6 +519,7 @@ DECIDED_SAFETY = {
     "capsule-required",
     "deferred-free",
     "nogil-counted",
+    "consumed-saved",
     "teardown-waits",
     "borrow-release",
     "retain",

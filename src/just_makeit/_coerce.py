@@ -2210,6 +2210,12 @@ INPUT_LEFT_RE = re.compile(r"\bif\s*\(\s*_took\s*<")
 #: layout does not hide it.
 CONSUMED_GUARD_RE = re.compile(r"\bif\s*\(\s*_consumed\s*>")
 
+#: A ``consumed_fn`` asked about the handle a GIL-free call saved (gh-3194),
+#: in either shape that takes the key: ``_docsync``'s feature marker.
+CONSUMED_SAVED_RE = re.compile(
+    r"\b(?:_took|_consumed)\s*=\s*\w+\(\s*_jm_h\s*\)"
+)
+
 #: The whole guard block, for ``_docsync`` to remove before it asks whether a
 #: wrapper raises: the raise is jm's guard, not a result shape the manifest
 #: declared. Its condition has parentheses and no brace; its body holds only
