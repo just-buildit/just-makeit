@@ -5032,6 +5032,14 @@ or the name of a C constant
                 "stream() gains, and the method it then reads through"
             )
         rt = table.get("realtime")
+        stopped = rt.get("stopped") if isinstance(rt, dict) else None
+        if stopped is not None and not (
+            isinstance(stopped, str) and _is_c_identifier(stopped)
+        ):
+            out.append(
+                f"{where} realtime stopped: {stopped!r} is not a C function "
+                "name"
+            )
         secs = rt.get("block_seconds") if isinstance(rt, dict) else None
         try:
             secs = stream_value(secs)
