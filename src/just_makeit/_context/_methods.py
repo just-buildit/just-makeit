@@ -1974,6 +1974,7 @@ def _records_consumed_c(
     who: str,
     build: str,
     state: str = "self->handle",
+    keep: str = "",
 ) -> str:
     """A list-of-records body that re-offers its input until none is left.
 
@@ -1995,6 +1996,11 @@ def _records_consumed_c(
     still runs once, as it always has. ``_coerce.consumed_guard_c`` raises
     rather than spinning on a call that took none of what is left, or
     stepping past the input's end on one claiming more.
+
+    The question is asked straight after the call, before the records become
+    Python objects: once Python can run, another thread's ``destroy()`` may
+    free the state it is about (gh-3194). If the object is gone and input is
+    left, the next pass raises the usual "is destroyed" ``RuntimeError``.
 
     Parameters
     ----------
@@ -2021,7 +2027,12 @@ def _records_consumed_c(
         The ``Py_BuildValue`` arguments for ``results[i]``.
     state : str, optional
         The state pointer *consumed_fn* is asked about: ``self->handle`` on
-        the object, a :class:`MethodHost`'s ``state`` elsewhere (gh-2259).
+        the object -- after a GIL-free call, the local that call saved it in
+        (gh-3194) -- and a :class:`MethodHost`'s ``state`` elsewhere
+        (gh-2259).
+    keep : str, optional
+        Statements retaining the objects a call was handed (gh-2327), run
+        after every call; keeping the one already kept is a no-op.
 
     Returns
     -------
@@ -2034,6 +2045,9 @@ def _records_consumed_c(
     body = (
         decl
         + call(cap, rel_all)
+        # gh-3194: first, while nothing since the call could run Python.
+        + f"    size_t _consumed = {consumed_fn}({state});\n"
+        + keep
         # gh-1716: `n_out` records are read from `results[]`.
         + _coerce.returned_count_c("n_out", cap, who, rel_all)
         + "    for (size_t i = 0; i < n_out; i++) {\n"
@@ -2046,7 +2060,6 @@ def _records_consumed_c(
         "        Py_DECREF(tup);\n"
         "    }\n"
         + (f"    {free}\n" if free else "")
-        + f"    size_t _consumed = {consumed_fn}({state});\n"
         + _coerce.consumed_guard_c(
             "_consumed", count, consumed_fn, who, rel_lst
         )
@@ -2118,10 +2131,14 @@ def _records_buffer_c(
         )
     rel = release.replace("\n    ", " ").strip()
     rel_line = f"        {rel}\n" if rel else ""
+    ask = _max_out_call_c(max_out_fn, doc_blocks, count, state)
     return (
-        _coerce.output_size_c(
+        # gh-3194: the capacity reads the state too, after the arguments were
+        # converted and again on every pass of a re-offering loop.
+        _inflight.recheck("self", ask, rel)
+        + _coerce.output_size_c(
             "_cap",
-            _max_out_call_c(max_out_fn, doc_blocks, count, state),
+            ask,
             who,
             rel,
             ctype="size_t",
@@ -2784,7 +2801,8 @@ def make_methods_ctx(
         # render on it, handed to every count refusal's raise.
         _mstatus = method_status(m)
         # gh-3124: every raise below runs after the kernel call. A released
-        # call's handle may be NULL by then, so its messages read the local
+        # call's handle may be NULL by then, so its messages, and what
+        # `consumed_fn` is asked about (gh-3194), read the local
         # `_nogil_call` hoisted it into.
         _saved = (
             _inflight.HANDLE_LOCAL if nogil and _st == "self->handle" else ""
@@ -4106,11 +4124,13 @@ def make_methods_ctx(
 
             # gh-3175: what the kernel took, asked while the state is as the
             # call left it, and compared once a declared refusal has had its
-            # say. The length is read before the arrays are released.
+            # say. The length is read before the arrays are released. After a
+            # GIL-free call the state is the one that call saved: destroy()
+            # on another thread has NULLed `self->handle` (gh-3194).
             _left_fn = _record.consumed_fn(m)
             _took = (
                 f"    size_t _given = {_lazy_fallback};\n"
-                f"    size_t _took = {_left_fn}({_st});\n"
+                f"    size_t _took = {_left_fn}({_saved or _st});\n"
                 if _left_fn
                 else ""
             )
@@ -5259,18 +5279,13 @@ def make_methods_ctx(
             if _rf_consumed and has_params:
                 _rf_tail = _records_consumed_c(
                     _rf_buffer,
-                    # gh-2327: after every call; keeping the object already
-                    # kept is a no-op.
-                    lambda cap, rel: (
-                        _kernel_call_block(
-                            f"{c_fn}({_st}, {_p_call}, results, {cap})",
-                            nogil,
-                            why=_mwhy,
-                            status=_mstatus,
-                            exclusive=_mexcl,
-                            release=rel,
-                        )
-                        + _keep
+                    lambda cap, rel: _kernel_call_block(
+                        f"{c_fn}({_st}, {_p_call}, results, {cap})",
+                        nogil,
+                        why=_mwhy,
+                        status=_mstatus,
+                        exclusive=_mexcl,
+                        release=rel,
                     ),
                     ptr="x",
                     count="x_len",
@@ -5278,7 +5293,8 @@ def make_methods_ctx(
                     consumed_fn=_rf_consumed,
                     who=f"{_who}.{name}",
                     build=_bv,
-                    state=_st,
+                    state=_saved or _st,
+                    keep=_keep,
                 )
             elif _rf_consumed:
                 _rf_parse += (
@@ -5301,7 +5317,7 @@ def make_methods_ctx(
                     consumed_fn=_rf_consumed,
                     who=f"{_who}.{name}",
                     build=_bv,
-                    state=_st,
+                    state=_saved or _st,
                 )
             # gh-1959: the single-record shape's twin -- with no input the
             # body parses nothing, so the wrapper is METH_NOARGS. A declared

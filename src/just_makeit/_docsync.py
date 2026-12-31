@@ -1722,6 +1722,18 @@ _FEATURE_MARKERS = {
         safety=True,
         form="if (_took < ...) {...} raising RuntimeError",
     ),
+    # gh-3194: jm's own, for both shapes above when they release the GIL. A
+    # fragment rendered before it asks about a handle destroy() may have
+    # NULLed.
+    "consumed-saved": _Feature(
+        (_coerce.CONSUMED_SAVED_RE,),
+        "this fragment asks consumed_fn about self->handle after a released "
+        "call, so a destroy() on another thread during the call crashes it "
+        "(gh-3194); delete the fragment and re-run apply",
+        safety=True,
+        form="<consumed_fn>(_jm_h) straight after the call, with "
+        "void *_jm_h = self->handle; before it",
+    ),
     # gh-2327: a manifest declaration -- `retain` on a capsule param, added
     # after its sacred fragment was rendered. Named for its consequence,
     # which is silent until the freed owner's pointer is used.
@@ -1996,6 +2008,10 @@ def _missing_markers(existing: str, reference: str) -> "dict[str, set]":
             # keeps a second call out.
             missing.discard("nogil-exclusive")
             missing.discard("nogil-error")
+            missing.discard("consumed-saved")
+        # gh-3194: a fragment that never asks is named for that alone.
+        if missing & {"records-consumed", "input-left"}:
+            missing.discard("consumed-saved")
         if not releases:
             missing.discard("teardown-waits")
         if missing:
