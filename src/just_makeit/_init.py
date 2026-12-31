@@ -2556,6 +2556,7 @@ def run(
             # gh-3073: a new object declares no method yet, so there is no
             # GIL-free call to refuse.
             exclusive=False,
+            no_reset=no_reset,
         )
     )
     # gh-1509: the C triplet that binding calls, declared in the sacred

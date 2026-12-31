@@ -550,6 +550,7 @@ def _apply_step(root: Path, step, ctx: dict[str, str]) -> None:
                         cfg, comp
                     ),
                     exclusive=C.is_exclusive(cfg, comp),  # gh-3073
+                    no_reset=C.is_no_reset(cfg, comp),  # gh-3197
                 )
             )
             # NO_STEP components with no init_params have an empty

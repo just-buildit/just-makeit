@@ -543,6 +543,7 @@ def _build_ctx(
             # gh-3073: `exclusive` is a manifest key, and `bind` reads no
             # manifest; a header declares no such thing.
             exclusive=False,
+            no_reset=False,  # as above: a manifest key bind does not read
         )
     )
     ctx.update(

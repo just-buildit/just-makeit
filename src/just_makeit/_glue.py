@@ -220,6 +220,7 @@ def component_ctx(
             properties=C.properties(cfg, object_name),  # gh-1426
             csym=ctx["csym"],
             exclusive=C.is_exclusive(cfg, object_name),  # gh-3073
+            no_reset=C.is_no_reset(cfg, object_name),  # gh-3197
             extra_methods=C.extra_methods(cfg, object_name),  # gh-1997
             # gh-2470
             set_state_status_errors=C.set_state_status_errors(

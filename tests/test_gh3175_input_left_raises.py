@@ -7,9 +7,10 @@ rest again (gh-2204); here the binding raises instead.
 GATES:
 
 1. Built and run, standalone and in a module: every input shape raises with
-   both counts, with ``out=`` and without; all taken, also of an empty input,
-   does not; ``consumed_exact = false`` names no count; a declared refusal
-   is raised as itself; nothing leaks.
+   what was left of what, with ``out=`` and without; all taken, also of an empty input,
+   does not; ``consumed_exact = false`` says ``some of``; ``reset()`` is
+   named only on a class that has one (gh-3197); a declared refusal is raised
+   as itself; nothing leaks.
 2. ``jm method --consumed-fn`` and ``jm script`` round-trip; a method with no
    array input is refused.
 3. ``status`` names a kept fragment that does not ask; a fresh one is quiet.
@@ -30,6 +31,8 @@ from _cmake import PYTHON3_ARG
 from _compilers import default_cc
 from _jmrun import run_cli
 from just_makeit import _config as C
+from just_makeit import _context as Ctx
+from test_gh3073_exclusive import _sources, _unnamed
 
 HEAD = """[{o}]
 arg_type = "float"
@@ -61,6 +64,9 @@ def _ok(*args: str, cwd: Path) -> str:
 
 def _toml(o: str, key: bool = True) -> str:
     out = HEAD.format(o=o)
+    # gh-3197: one class with a reset() and one without.
+    if o == "held":
+        out = out.replace("state =", "no_reset = true\nstate =")
     for name, keys in SHAPES.items():
         ret = "float _Complex" if name == "cplx" else "float"
         out += (
@@ -137,6 +143,20 @@ def _implement(proj: Path) -> None:
         )
 
 
+_LOST = (
+    "input samples were not processed, because the output was full or memory "
+    "ran out. This block's output is lost. "
+)
+_FAULT = (
+    "Unless memory ran out, please report this: it is a fault in the library, "
+    "not in your program."
+)
+#: What the error says after its count: Held has no reset() (gh-3197).
+NEXT = {
+    "Solo": f"{_LOST}Call reset() before you go on. {_FAULT}",
+    "Held": f"{_LOST}{_FAULT}",
+}
+
 _PROBE = """
 import json, sys
 import numpy as np
@@ -211,8 +231,7 @@ def test_input_left_raises_built_and_run(tree: Path, tmp_path: Path) -> None:
     def left(cls: str, name: str, took: int) -> list:
         return [
             "RuntimeError",
-            f"{cls}.{name}: took {took} of 5 input samples; the output was "
-            "full. Please report this.",
+            f"{cls}.{name}: {5 - took} of 5 {NEXT[cls]}",
         ]
 
     for cls in ("Solo", "Held"):
@@ -224,12 +243,57 @@ def test_input_left_raises_built_and_run(tree: Path, tmp_path: Path) -> None:
         want["chain"] = [
             [
                 "RuntimeError",
-                f"{cls}.chain: input was lost, because the output was full "
-                "or memory ran out. Please report this.",
+                f"{cls}.chain: some of the 5 {NEXT[cls]}",
             ]
         ] * 2
         want |= {"empty": 0, "refuse": ["ValueError", "no"], "held": [0, 0]}
         assert got[cls] == want
+
+
+@pytest.mark.parametrize(
+    "kw, says",
+    [
+        ({}, True),
+        ({"no_reset": True}, False),
+        (
+            {
+                "no_reset": True,
+                "extra_methods": [{"name": "reset", "fn": "O_r"}],
+            },
+            True,
+        ),
+    ],
+)
+def test_reset_is_named_where_the_class_has_it(kw: dict, says: bool) -> None:
+    m = {
+        "name": "run", "arg_type": "float[]", "return_type": "float",
+        "variable_output": True, "consumed_fn": "o_used",
+    }  # fmt: skip
+    c = Ctx.make_methods_ctx("o", "O", [m], csym="o", **kw)["extra_methods_c"]
+    assert "were not processed" in c
+    assert ("Call reset()" in c) is says
+
+
+def test_a_declared_reset_counts() -> None:
+    ms = [
+        {"name": "run", "arg_type": "float[]", "return_type": "float",
+         "variable_output": True, "consumed_fn": "o_used"},
+        {"name": "reset", "arg_type": "void", "return_type": "void",
+         "fn": "o_rewind"},
+    ]  # fmt: skip
+    c = Ctx.make_methods_ctx("o", "O", ms, csym="o", no_reset=True)
+    assert "Call reset()" in c["extra_methods_c"]
+
+
+def test_every_call_in_jm_names_no_reset() -> None:
+    # The gate test_gh3073 has for `exclusive`: a render path that drops the
+    # key would send the caller to a reset() the class does not have.
+    missing = {
+        rel: lines
+        for rel, tree in _sources().items()
+        if (lines := _unnamed(tree, "no_reset", ("make_methods_ctx",)))
+    }
+    assert not missing, missing
 
 
 def test_the_command_and_the_script(tmp_path: Path) -> None:

@@ -2302,6 +2302,7 @@ def _make_view_ctx(
             csym=ctx["csym"],
             set_state_status_errors=C.set_state_status_errors(cfg, obj),
             exclusive=C.is_exclusive(cfg, obj),  # gh-3073
+            no_reset=C.is_no_reset(cfg, obj),  # gh-3197
         )
     )
     for _slot in unowned_slots(_override_slots, _view_owned):
@@ -2599,6 +2600,7 @@ def build_component_ctxs(
                 properties=C.properties(cfg, obj),  # gh-1426
                 csym=ctx["csym"],
                 exclusive=C.is_exclusive(cfg, obj),  # gh-3073
+                no_reset=C.is_no_reset(cfg, obj),  # gh-3197
                 # gh-1997: the object's own; a view (above) has none.
                 extra_methods=C.extra_methods(cfg, obj),
                 set_state_status_errors=C.set_state_status_errors(cfg, obj),
@@ -5324,6 +5326,7 @@ def run(
             # gh-3073: a new module object declares no method yet, so
             # there is no GIL-free call to refuse.
             exclusive=False,
+            no_reset=no_reset,
         )
     )
     # gh-1509: the C triplet the binding calls, declared in the sacred
