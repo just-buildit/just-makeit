@@ -1,5 +1,37 @@
 ## [Unreleased]
 
+## [0.150.0] — 2026-12-30
+
+### Added
+
+- **A paced `stream()` can end when the program is told to stop**
+    (gh-3188). `stopped = "fn"` in a composer's `realtime` table names a C
+    `int fn(void)`; the iterator asks it after each paced wait and ends when
+    it is true. Without it a stop that ends the waits left the loop running
+    unpaced, for ever on a continuous composition. `stopped_header` names its
+    header when the clock's does not declare it.
+
+### Fixed
+
+- **Ctrl-C during a constructor that waits is `KeyboardInterrupt`** (gh-3185).
+    When `create()` returned NULL because a signal ended its wait, the binding
+    raised the constructor's own error and the `KeyboardInterrupt` was lost. It
+    now raises an error that is already set, or a pending signal's, before its
+    own: for objects, views, handles and their factories, capsules and
+    composers. With nothing pending nothing changes. `jm apply` updates the
+    constructors that are still jm's own, and names one the author edited.
+
+- **A handle whose `__init__` never succeeded raises instead of crashing**
+    (gh-3186). An instance made with `__new__` alone passed a NULL to C on
+    its first method call. It now starts closed, so every method and getter
+    raises `RuntimeError: <Type> is closed`.
+
+- **`stream(realtime=1.0)` warns again when `block` is left out**
+    (gh-3189). With `block_seconds` the block is cut to that time first, so
+    the check for a sample rate mistaken for a speed saw one sample and said
+    nothing. It now warns when even one sample outlasts `block_seconds`. A
+    block the caller gives is judged as before.
+
 ## [0.149.0] — 2026-12-30
 
 ### Added
