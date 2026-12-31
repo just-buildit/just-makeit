@@ -466,7 +466,7 @@ def render_tp_init(cfg: dict, module: str) -> str:
     # gh-178 review #9: a second __init__() call on a live object would overwrite
     # self->h and leak the prior handle. Release it first (mirrors tp_dealloc)
     # now that args parsed and validated, i.e. we are committed to rebuilding.
-    # On the first init the struct is zeroed (tp_new), so this is a no-op.
+    # On the first init tp_new left it closed, so this is a no-op.
     # gh-2272: and not under a GIL-free call still running on the old one.
     reinit_wait = (
         "        self->closed = 1;\n"
@@ -1102,6 +1102,7 @@ def members(
             out.append((f"method '{n}'", f"{tname}_{n}", str(n), "type"))
     out += [
         ("the generated close()", f"{tname}_close", "close", "type"),
+        ("the generated tp_new", f"{tname}_new", None, "type"),
         ("the generated tp_init", f"{tname}_init", None, "type"),
         ("the generated tp_dealloc", f"{tname}_dealloc", None, "type"),
         ("the method table", f"{tname}_methods", None, "type"),
@@ -2564,7 +2565,27 @@ static PyObject *
         )
     method_table = "\n".join(method_rows)
 
+    # gh-3186: `h` is NULL until a `tp_init` succeeds, and every method, getter
+    # and setter tests only `closed`. So an instance starts closed, as a
+    # composer's does (gh-2750), and `tp_init` or a factory opens it.
+    new = f"""/* An instance whose __init__ has not succeeded is closed: every method and
+   getter already refuses a closed handle, where a zeroed one passed a NULL
+   to C. `tp_init` opens it. */
+static PyObject *
+{tname}_new(PyTypeObject *type, PyObject *args, PyObject *kwds)
+{{
+    (void)args;
+    (void)kwds;
+    {obj} *self = ({obj} *)type->tp_alloc(type, 0);
+    if (!self)
+        return NULL;
+    self->closed = 1;
+    return (PyObject *)self;
+}}
+"""
+
     return f"""{struct}
+{new}
 {render_tp_init(cfg, module)}
 {methods}
 {getsets}
@@ -2580,7 +2601,7 @@ static PyTypeObject {type_obj} = {{
     .tp_name      = "{dotted}",
     .tp_basicsize = sizeof({obj}),
     .tp_flags     = Py_TPFLAGS_DEFAULT,
-    .tp_new       = PyType_GenericNew,
+    .tp_new       = {tname}_new,
     .tp_init      = (initproc){tname}_init,
     .tp_dealloc   = (destructor){tname}_dealloc,
     .tp_getset    = {getset_name},
