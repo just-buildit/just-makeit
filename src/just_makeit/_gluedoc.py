@@ -293,6 +293,7 @@ def _lifecycle(
     close_name: str = "destroy",
     finalizes: bool = False,
     lends: bool = False,
+    exit_can_fail: bool = False,
 ) -> list[GlueMethod]:
     """``destroy``/``close`` plus the context-manager protocol.
 
@@ -303,6 +304,9 @@ def _lifecycle(
     still promising the object is released would leave both faces agreeing on
     the same wrong sentence, which is exactly the failure the key removes and
     the one a doc-parity gate cannot see.
+
+    ``exit_can_fail`` (gh-3206) adds what ``__exit__`` does when its close
+    fails after the body raised, and stops calling *exc* ignored.
     """
     _cm_effect = (
         "finalized deterministically on exit rather than at collection time"
@@ -331,6 +335,12 @@ def _lifecycle(
             "propagates normally; this never suppresses one.",
         ]
     )
+    if exit_can_fail:
+        _exit_body.append(
+            "If the body raised and closing fails too, the body's exception "
+            "is the one that propagates; the failed close is added to it as "
+            "a note on Python 3.11 and later (gh-3206)."
+        )
     # gh-2187: a lending object's teardown cannot free "immediately" -- the
     # views it handed out point into the memory -- so its prose says when
     # the memory does go, rather than promising what the body no longer does.
@@ -409,7 +419,13 @@ def _lifecycle(
                 body=_exit_body,
                 params=[
                     ("exc_type", "Exception class, or None. Ignored."),
-                    ("exc", "Exception instance, or None. Ignored."),
+                    (
+                        "exc",
+                        "Exception instance, or None. Given a note if "
+                        "closing fails."
+                        if exit_can_fail
+                        else "Exception instance, or None. Ignored.",
+                    ),
                     ("tb", "Traceback object, or None. Ignored."),
                 ],
             ),
@@ -496,6 +512,7 @@ def glue_methods(
     finalizes: bool = False,
     lends: bool = False,
     status_table: bool = False,
+    exit_can_fail: bool = False,
 ) -> dict[str, GlueMethod]:
     """Every generated glue method for *Component*, keyed by Python name.
 
@@ -518,6 +535,10 @@ def glue_methods(
         gh-2470. ``True`` when the object declares
         ``set_state_status_errors``, so ``set_state``'s prose defers the
         core's refusal to the ``Raises`` section. Affects ``set_state`` only.
+    exit_can_fail : bool, optional
+        gh-3206. ``True`` when the C call ``__exit__`` makes can report a
+        failure, so its prose says which exception wins when the body raised
+        one too. Affects ``__exit__`` only.
 
     Returns
     -------
@@ -536,7 +557,7 @@ def glue_methods(
     """
     out: dict[str, GlueMethod] = {}
     for gm in _serialization(Component, status_table) + _lifecycle(
-        Component, close_name, finalizes, lends
+        Component, close_name, finalizes, lends, exit_can_fail
     ):
         out[gm.name] = gm
     return out
