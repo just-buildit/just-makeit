@@ -397,6 +397,11 @@ with Writer(path) as w:
 # <- disk full here. Before: nothing raised. Now: OSError.
 ```
 
+If the body of the `with` raised first, that exception is the one the caller
+gets. The object is still closed, and a failed close is added to the exception
+as a note, which the traceback prints (gh-3206). Python 3.9 and 3.10 have no
+notes, so there only the first exception is reported.
+
 The `tp_dealloc` swallow is deliberate, not an oversight. CPython runs
 `tp_dealloc` during refcount collapse: there is no caller to raise to, and an
 exception may already be in flight that must not be clobbered. Discarding the

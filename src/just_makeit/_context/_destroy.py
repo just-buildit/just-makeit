@@ -37,7 +37,8 @@ Propagation matrix — the whole point of gh-541:
 Path                 On non-zero rc
 ===================  =========================================================
 ``close()``          set the exception, ``return NULL``
-``__exit__``         set the exception, ``return NULL`` (the ``with`` raises)
+``__exit__``         set the exception, ``return NULL`` (the ``with`` raises);
+                     with one already under way, note it on that (gh-3206)
 ``tp_dealloc``       **swallow** — a deallocator has no exception context
 ===================  =========================================================
 
@@ -536,6 +537,77 @@ def _teardown_int_body(
     )
 
 
+#: The label a fallible ``__exit__`` leaves through once its close failed.
+_EXIT_FAILED = "_jm_close_failed"
+
+#: What follows that label (gh-3206): the close's exception is set, and the
+#: ``with`` statement passed the body's, if it raised one, as ``args[1]``.
+#: Raising here would replace that one: the caller's ``except KeyError``
+#: stops matching, and a Ctrl-C arrives as an ``OSError``. So the failure
+#: becomes a note on it, and ``__exit__`` returns None, which lets it go on.
+#: ``add_note`` is Python 3.11's (PEP 678); on an older one the call fails and
+#: only the body's exception is reported. Inline rather than a helper, so a
+#: kept module fragment receives it with the function that uses it.
+_EXIT_FAILED_C = f"""\
+{_EXIT_FAILED}:
+    /* gh-3206: the close failed and its exception is set. If the body
+       of the `with` raised first, that exception goes on and carries
+       this one as a note (Python 3.11 and later). */
+    {{
+        PyObject *_exc
+            = PyTuple_GET_SIZE(args) > 1 ? PyTuple_GET_ITEM(args, 1) : Py_None;
+        if (_exc == Py_None)
+            return NULL;
+        PyObject *_t, *_e, *_tb;
+        PyErr_Fetch(&_t, &_e, &_tb);
+        PyErr_NormalizeException(&_t, &_e, &_tb);
+        PyObject *_note = PyUnicode_FromFormat(
+            "closing it also failed: %s: %S",
+            ((PyTypeObject *)_t)->tp_name, _e);
+        PyObject *_r = _note
+            ? PyObject_CallMethod(_exc, "add_note", "O", _note) : NULL;
+        Py_XDECREF(_r);
+        Py_XDECREF(_note);
+        Py_XDECREF(_t);
+        Py_XDECREF(_e);
+        Py_XDECREF(_tb);
+        PyErr_Clear();
+        Py_RETURN_NONE;
+    }}
+"""
+
+
+def _keep_first(body: str, test: str) -> str:
+    """*body*, a fallible teardown, as ``__exit__`` runs it (gh-3206).
+
+    Every ``return NULL`` under *test*, the failure check, becomes a jump to
+    `_EXIT_FAILED_C`. Those ahead of it stay: an interrupted wait for a
+    running call (gh-2272) did not close the object, and it raises.
+
+    Derived from the explicit close's text rather than rendered beside it, so
+    the two cannot disagree about what a failure is (gh-541).
+
+    Examples
+    --------
+    >>> b = ("    if (rc != 0) {\\n        return NULL;\\n    }\\n"
+    ...      "    Py_RETURN_NONE;\\n")
+    >>> print("\\n".join(_keep_first(b, "if (rc != 0)").splitlines()[:5]))
+        if (rc != 0) {
+            goto _jm_close_failed;
+        }
+        Py_RETURN_NONE;
+    _jm_close_failed:
+    """
+    head, found, tail = body.partition(test)
+    assert found and "return NULL;" in tail, body
+    return (
+        head
+        + found
+        + tail.replace("return NULL;", f"goto {_EXIT_FAILED};")
+        + _EXIT_FAILED_C
+    )
+
+
 def _exit_raise(
     component: str, spec: dict, exit_method: dict
 ) -> "tuple[str, str] | None":
@@ -653,7 +725,7 @@ def _exit_body(
     call = f"{c_fn}(self->handle)"
     if why:
         call = append_why(call, c_fn, WHY_C_ARG)
-    return (
+    return _keep_first(
         guard
         + (f"    {WHY_DECL}\n" if why else "")
         + f"    int _rc = {call};\n"
@@ -669,7 +741,8 @@ def _exit_body(
         )
         + _rc_raise_c(category, message, why=why)
         + "    }\n"
-        "    Py_RETURN_NONE;\n"
+        "    Py_RETURN_NONE;\n",
+        "if (_rc != 0)",
     )
 
 
@@ -998,6 +1071,7 @@ def make_destroy_ctx(
         Component,
         close_name=exit_name or names[0],
         finalizes=bool(exit_name),
+        exit_can_fail=_exit_raise(component, spec, exit_method) is not None,
     )
 
     # The `__exit__` signature is built from the same param list that drives
@@ -1068,6 +1142,8 @@ def make_destroy_ctx(
                 properties=properties,
             )
             if exit_method
+            else _keep_first(body, "if (rc != 0)")
+            if fallible
             else body
         ),
         "destroy_pymethoddef": pmd,
