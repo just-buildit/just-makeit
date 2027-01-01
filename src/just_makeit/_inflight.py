@@ -246,6 +246,26 @@ def opening(owner: str, indent: str = "    ") -> str:
     )
 
 
+def uncounted(body: str, indent: str = "    ") -> str:
+    """*body* run with the GIL released and nothing counted (gh-3204).
+
+    For a constructor alone. The count tells a teardown which calls are
+    inside the state it is about to free, and a ``create()`` has no state
+    yet: what it builds is a C local until the GIL is back. Every other
+    release is a `region`.
+
+    Examples
+    --------
+    >>> print(uncounted("    _jm_new = a_create();\\n"), end="")
+        Py_BEGIN_ALLOW_THREADS
+        _jm_new = a_create();
+        Py_END_ALLOW_THREADS
+    """
+    return (
+        f"{indent}Py_BEGIN_ALLOW_THREADS\n{body}{indent}Py_END_ALLOW_THREADS\n"
+    )
+
+
 #: What `busy` raises, in the two C string pieces it is emitted as: *cls*
 #: is the Python class the caller called.
 BUSY_MESSAGE = (

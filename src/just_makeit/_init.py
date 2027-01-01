@@ -2362,6 +2362,7 @@ def run(
     extra_include_dirs: list[str] = (),
     create_fn: str | None = None,
     create_why: bool = False,  # gh-2552: see `_object.run`
+    create_nogil: bool = False,  # gh-3204: the same
     destroy: "dict | None" = None,
     # gh-1172: manifest-only (no `jm object --doc`), forwarded by
     # `_object.run` so `jm apply`'s replay re-persists it. The peer save in
@@ -3055,6 +3056,7 @@ def run(
         step_delegates_=step_delegates,
         serializable_=serializable,
         exclusive_=exclusive,
+        create_nogil_=create_nogil,
         set_state_status_errors_=set_state_status_errors,
         streamable_=streamable,
         async_stream_=async_stream,

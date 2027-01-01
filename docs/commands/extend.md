@@ -962,7 +962,40 @@ pointer and installs it from
 declare. Its `create()` returns NULL when the wait is interrupted (`EINTR`), and
 the binding raises `KeyboardInterrupt` instead of the constructor's own error.
 `create()` runs with the GIL held, so other Python threads stand still
-meanwhile.
+meanwhile, unless the object declares
+[`create_nogil`](#a-constructor-that-waits-create_nogil).
+
+#### A constructor that waits (`create_nogil`)
+
+A `create()` that waits for another thread of the same program never returns:
+that thread needs the GIL to run. `create_nogil = true` (gh-3204) is `--nogil`
+on the constructor:
+
+```toml
+[reader]
+create_error = "OSError"
+create_nogil = true
+```
+
+```c
+/* generated binding (abridged) */
+<pkg>_reader_state_t *_jm_new;
+Py_BEGIN_ALLOW_THREADS
+_jm_new = <pkg>_reader_create(fd);
+Py_END_ALLOW_THREADS
+self->handle = _jm_new;
+```
+
+- It is a promise about your C: `create()` does not touch Python, or takes the
+    GIL first, as the Ctrl-C check above does.
+- Every constructor the binding may call is covered: `create_fn`, a dtype
+    dispatch's and an optional array's.
+- An error the C code left set is raised, whatever it returned.
+- A view states its own in `[[<obj>.views]]`, as its `create_fn` is another
+    function.
+- It is manifest-only. Add or remove the key and run `just-makeit apply`. A
+    constructor you have edited is kept and reported instead.
+- A handle's or a composer's constructor has no such key.
 
 `--nogil` is **opt-in** because releasing the GIL is sound only under that
 one-object-per-stream contract — jm cannot verify it, so you assert it by

@@ -289,9 +289,15 @@ def _stub_params(
 # ``(float *)PyArray_DATA((PyArrayObject *)out)``, how a binding reads an
 # array it allocated as a ``PyObject *``. Unmatched, that accessor stayed in
 # the call and ran inside the released block.
+#
+# A constructor's omittable array is `x_arr ? (const T *)PyArray_DATA(x_arr)
+# : NULL`, and the whole choice is lifted: lifting the accessor alone would
+# run it on the NULL the choice is there to avoid.
 _NOGIL_PYARRAY_RE = re.compile(
+    r"(?P<given>\w+ \? )?"
     r"\((?P<cast>[^()]+?)\)\s*PyArray_(?:DATA|SIZE)"
     r"\((?:\([^()]+\)\s*)?\w+\)"
+    r"(?(given) : NULL)"
 )
 
 
@@ -317,6 +323,92 @@ def _hoist_for_nogil(call_expr: str) -> tuple[str, str]:
 
     rewritten = _NOGIL_PYARRAY_RE.sub(_sub, call_expr)
     return "".join(decls), rewritten
+
+
+#: The local a released constructor's result lands in until the GIL is back.
+NEW_STATE = "_jm_new"
+
+#: A constructor call, as every ``create_line`` spells it: one statement.
+_CREATE_CALL_RE = re.compile(
+    r"^(?P<pad> *)self->handle = (?P<call>.+);$", re.MULTILINE
+)
+
+#: What a released constructor asks once its failure block has passed: the C
+#: code may leave an error set and still return a state. The object keeps the
+#: state, so its dealloc frees it.
+CREATE_ERROR_C = "    if (PyErr_Occurred())\n        return -1;\n"
+
+
+def release_create_ctx(ctx: dict, nogil: bool) -> dict:
+    """The slots of *ctx* that call ``create()``, with the GIL released.
+
+    ``create_nogil = true`` (gh-3204) is a method's ``nogil`` on a
+    constructor: every constructor call the binding makes -- ``create()``,
+    a dtype dispatch's, an optional array's -- runs between
+    ``Py_BEGIN_ALLOW_THREADS`` and ``Py_END_ALLOW_THREADS``, so a
+    ``create()`` that waits does not stop the other Python threads.
+
+    Three rules are the method's. Everything that reads a Python object is
+    lifted above the released block (`_hoist_for_nogil`, and a path's
+    ``PyBytes_AS_STRING``). The result is stored on ``self`` only with the
+    GIL back. And an error the C code left set is the outcome, whatever it
+    returned (`CREATE_ERROR_C`; a NULL already asks).
+
+    No in-flight count is taken (`_inflight.uncounted`): ``self->handle`` stays what it was until
+    the call returns, so a teardown on another thread has nothing of this
+    call's to free.
+
+    With *nogil* false *ctx* is returned as it came.
+
+    Examples
+    --------
+    >>> ctx = {"csym": "p_rd", "array_args_parse_block": "",
+    ...        "create_line": "    self->handle = p_rd_create(a, "
+    ...        "x_arr ? (const float *)PyArray_DATA(x_arr) : NULL, x_len);\\n",
+    ...        "create_fail_block": ""}
+    >>> release_create_ctx(dict(ctx), False) == ctx
+    True
+    >>> print(release_create_ctx(ctx, True)["create_line"], end="")
+        {
+            /* create_nogil: GIL released across create(). */
+            const float * _ng0 = x_arr ? (const float *)PyArray_DATA(x_arr) : NULL;
+            p_rd_state_t *_jm_new;
+            Py_BEGIN_ALLOW_THREADS
+            _jm_new = p_rd_create(a, _ng0, x_len);
+            Py_END_ALLOW_THREADS
+            self->handle = _jm_new;
+        }
+    """
+    if not nogil:
+        return ctx
+
+    def _released(m: "re.Match[str]") -> str:
+        pad = m.group("pad")
+        hoist, call = _hoist_for_nogil(m.group("call"))
+        paths: list[str] = []
+
+        def _path(p: "re.Match[str]") -> str:
+            local = f"_ngp{len(paths)}"
+            paths.append(f"    const char *{local} = {p.group(0)};\n")
+            return local
+
+        call = re.sub(r"PyBytes_AS_STRING\(\w+\)", _path, call)
+        body = (
+            "    /* create_nogil: GIL released across create(). */\n"
+            + hoist
+            + "".join(paths)
+            + f"    {ctx['csym']}_state_t *{NEW_STATE};\n"
+            + _inflight.uncounted(f"    {NEW_STATE} = {call};\n")
+            + f"    self->handle = {NEW_STATE};\n"
+        )
+        for _ in range(len(pad) // 4):
+            body = _reindent(body)
+        return f"{pad}{{\n{body}{pad}}}"
+
+    for slot in ("array_args_parse_block", "create_line"):
+        ctx[slot] = _CREATE_CALL_RE.sub(_released, ctx[slot])
+    ctx["create_fail_block"] += CREATE_ERROR_C
+    return ctx
 
 
 def _nogil_call(

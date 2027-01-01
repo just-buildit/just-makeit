@@ -2357,6 +2357,7 @@ def _make_view_ctx(
             why=C.view_create_why(view),  # gh-2552
         )
     )
+    Ctx.release_create_ctx(ctx, C.view_create_nogil(view))  # gh-3204
     # gh-541: a view is a second Python type over the SAME core, so it shares
     # the parent's destructor contract — a view whose __exit__ swallowed a
     # failure the parent's reports would be the original bug wearing a
@@ -2649,6 +2650,7 @@ def build_component_ctxs(
                 why=C.object_create_why(cfg, obj),  # gh-2552
             )
         )
+        Ctx.release_create_ctx(ctx, C.object_create_nogil(cfg, obj))
         # gh-541/gh-544: a module object's declared destructor contract,
         # filled into its COMPONENT_TYPE_SECTION slots by the aggregator.
         ctx.update(
@@ -4984,6 +4986,9 @@ def run(
     # key itself is written by `_error.run`, beside the create_error it
     # needs.
     create_why: bool = False,
+    # gh-3204: the constructor runs with the GIL released. Manifest-only, and
+    # only the binding reads it, so it is saved here and rendered from there.
+    create_nogil: bool = False,
     destroy: "dict | None" = None,
     # gh-1172: the authored class docstring. Manifest-only -- there is no
     # `jm object --doc` -- so the ONLY caller that passes it is `jm apply`'s
@@ -5192,6 +5197,7 @@ def run(
             extra_include_dirs=list(extra_include_dirs),
             create_fn=create_fn,
             create_why=create_why,
+            create_nogil=create_nogil,
             destroy=destroy,
             doc=doc,
             _hint=_hint and not variable_output,
@@ -5704,6 +5710,7 @@ def run(
         step_delegates_=step_delegates,
         serializable_=serializable,
         exclusive_=exclusive,
+        create_nogil_=create_nogil,
         set_state_status_errors_=set_state_status_errors,
         streamable_=streamable,
         async_stream_=async_stream,

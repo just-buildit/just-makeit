@@ -104,6 +104,8 @@ OBJECT_KEYS = frozenset(
         # refusal raises the sentence -- the composer's `create_why` below,
         # on an object. A view states its own, as its `create_fn` is its own.
         "create_why",
+        # gh-3204: the constructor runs with the GIL released.
+        "create_nogil",
         "init_post_parse",
         "depends_on",
         "extra_link_libs",
@@ -173,6 +175,8 @@ VIEW_KEYS = frozenset(
         "create_error_message",
         # gh-2552: `create_fn` takes a trailing `const char **why`.
         "create_why",
+        # gh-3204: `create_fn` runs with the GIL released.
+        "create_nogil",
         # gh-2401: the view's own `tp_init` snippet; inherited from the
         # parent only while the view inherits its `init_params`
         # (`_config.view_init_post_parse`).
@@ -1900,6 +1904,7 @@ FLAG_KEYS = frozenset(
         "async_stream",
         "step_delegates_to_steps",
         "create_why",
+        "create_nogil",
         # a module
         "no_generate",
         "functions_in_core",
