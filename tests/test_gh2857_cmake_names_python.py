@@ -48,7 +48,16 @@ def _sources() -> "list[tuple[Path, str, ast.Module]]":
 #: an f-string `-S{src}`, a positional `cmake <src>` -- is caught without
 #: this file learning it.
 _NOT_CONFIGURE = frozenset(
-    {"--build", "--install", "-E", "-P", "--preset", "--version", "--help"}
+    {
+        "--build",
+        "--install",
+        "-E",
+        "-P",
+        "--preset",
+        "--list-presets",
+        "--version",
+        "--help",
+    }
 )
 
 
@@ -243,6 +252,7 @@ def test_the_scan_sees_every_spelling():
         '["cmake", "-E", "copy", "a", "b"]',
         '["cmake", "-P", "s.cmake"]',
         '["cmake", "--preset", "dev"]',
+        '["cmake", "--list-presets=configure"]',
         '["cmake", "--version"]',
         '["cmake", f"--build={b}"]',
         '["python", "-B", "x.py"]',
