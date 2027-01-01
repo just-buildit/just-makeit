@@ -138,6 +138,26 @@ def test_windows_presets_use_the_makefiles_compiler_and_generator(
         assert p["architecture"]["strategy"] == "external", p["name"]
 
 
+def test_windows_has_every_build_type_for_x64_and_arm64(presets):
+    """gh-3200: an ARM64 Python cannot import an x64 build, and an IDE picks
+    the environment to load from `architecture` alone."""
+    seen: dict = {}
+    for p in _visible(presets):
+        if not _is_windows(p):
+            continue
+        arch = p["architecture"]["value"]
+        build = p["cacheVariables"]["CMAKE_BUILD_TYPE"]
+        seen.setdefault(arch, set()).add(build)
+        # The name and the label say which one it is.
+        assert ("arm64" in p["name"]) == (arch == "arm64"), p["name"]
+        assert ("ARM64" in p["displayName"]) == (arch == "arm64"), p["name"]
+        vs = p["vendor"]["microsoft.com/VisualStudioSettings/CMake/1.0"]
+        assert vs["hostOS"] == ["Windows"], p["name"]
+        assert vs["intelliSenseMode"] == f"windows-clangcl-{arch}", p["name"]
+    builds = {"Release", "Debug", "RelWithDebInfo"}
+    assert seen == {"x64": builds, "arm64": builds}
+
+
 def test_other_hosts_use_cmakes_default_generator_as_make_does(presets):
     # Off Windows the Makefile passes no -G, so CMake picks its default; a
     # preset that named one would build with a tool the Makefile never needs.

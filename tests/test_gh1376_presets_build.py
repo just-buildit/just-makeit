@@ -9,7 +9,9 @@ venv's own interpreter.
 
 It picks the presets for the host it runs on, which is the point: the Windows
 job (`Examples (windows-latest, clang-cl)`) runs this file too, and there it
-exercises the `windows-*` presets Visual Studio shows. Debug as well as
+exercises the `windows-*` presets Visual Studio shows; `Try it
+(windows-11-arm)` runs it for the `windows-arm64-*` ones (gh-3200), which an
+ARM64 interpreter needs to import the result. Debug as well as
 Release, because Debug is the configuration whose C runtime once broke the
 clang-cl link (gh-1368).
 
@@ -30,6 +32,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import sysconfig
 from pathlib import Path
 
 import numpy
@@ -38,9 +41,11 @@ import pytest
 from _jmrun import run_cli
 
 _WINDOWS = sys.platform == "win32"
-_PRESETS = (
-    ("windows-release", "windows-debug") if _WINDOWS else ("release", "debug")
+#: By the interpreter, not the machine: an x64 Python on ARM64 needs x64.
+_PREFIX = {"win-arm64": "windows-arm64-", "win-amd64": "windows-"}.get(
+    sysconfig.get_platform(), ""
 )
+_PRESETS = (f"{_PREFIX}release", f"{_PREFIX}debug")
 
 
 def _run(cmd, cwd, env=None):

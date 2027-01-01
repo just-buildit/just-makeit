@@ -17,7 +17,7 @@ LOCAL_TARGETS = start-here examples-clean install-deps-dev tool-install \
                 doppler-pin-check consumer-smoke install-history-update \
                 ci-test-legs ci-pythons ci-leg-margin ci-nightly-red \
                 site-files \
-                test-compiled
+                test-compiled test-presets
 
 # The entry point for someone new to this repo. It is a SIGNPOST, not a copy:
 # every line either links to the source that owns that answer, or reports state
@@ -310,3 +310,9 @@ COMPILED_TESTS = $(filter-out $(PROJECT_ENV_TESTS),$(shell grep -lE \
 
 test-compiled: ## Run every test that compiles C through tests/_cbuild.py (gh-2294)
 	$(PYTEST) $(PYTEST_PARALLEL) -v $(COMPILED_TESTS)
+
+# `test-examples` runs this file too, in the project env. That env does not
+# install on Windows ARM64 (zensical ships no wheel for it), and the presets
+# test needs only numpy, so CI's ARM64 job runs it here, in the isolated one.
+test-presets: ## Build and test a project through its CMake presets (gh-3200)
+	$(PYTEST) -v tests/test_gh1376_presets_build.py

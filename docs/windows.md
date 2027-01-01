@@ -146,7 +146,10 @@ The build writes the extension (`.pyd`) into `src\<package>\`, next to its
 `.pyi`, so the last line imports it from there. Before Python 3.12 that line
 exits 0 even when it finds no test; `make test` and `jm test` fail such a run
 on every Python (gh-2642). `cmake --list-presets` shows
-the rest: `windows-debug` and `windows-relwithdebinfo`. Preset builds go to
+the rest: `windows-debug` and `windows-relwithdebinfo`. With an ARM64 Python,
+load the ARM64 environment (`./msvc-env.ps1 arm64`) and use the
+`windows-arm64-` presets, `windows-arm64-release` for the one above (gh-3200):
+an ARM64 Python cannot import an x64 build. Preset builds go to
 `out\build\<preset>\`, which the generated `.gitignore` ignores.
 
 **With GNU make installed**, `make build` and `make test` work too. The
@@ -162,8 +165,10 @@ cache with the presets.
     `CMakePresets.json` and loads the Microsoft environment itself; no
     Developer PowerShell is needed.
 1. Pick a configuration in the toolbar's preset list: **Release (clang-cl)**,
-    **Debug (clang-cl)** or **RelWithDebInfo (clang-cl)**. The Linux and macOS
-    presets are hidden on Windows.
+    **Debug (clang-cl)** or **RelWithDebInfo (clang-cl)**. They build for x64;
+    with an ARM64 Python pick the ones marked **ARM64**, such as
+    **Release (clang-cl, ARM64)**. The Linux and macOS presets are hidden on
+    Windows.
 1. **Build > Build All**.
 1. **Test > Test Explorer** lists the CTest tests; **Run All** runs them.
 
@@ -261,8 +266,6 @@ package that re-exports them, while everything else imports normally. See
     per-module key above.)
 - **The `make` build backend** (`build = "make"`) is POSIX-only, and gets no
     presets; use the CMake backend on Windows.
-- **The CMake presets on an ARM64 Python.** They build for x64. Use
-    `just-makeit test`, which builds for the Python it finds.
 
 ## Behaviour that differs from Linux
 

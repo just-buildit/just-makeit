@@ -425,7 +425,7 @@ TEST_ALL_DEPS = test test-examples
 # a temp prefix and consumes with the documented hints; only CI, on a
 # throwaway runner, installs to the default prefix with none
 # (CONSUMER_SMOKE_DEFAULT_PREFIX=1) -- so `make gates` never sudo-installs.
-GATES_DEPS    = lint test test-examples test-compiled coverage-gate bench \
+GATES_DEPS    = lint test test-examples test-compiled test-presets coverage-gate bench \
                 docs-check \
                 consumer-smoke
 

@@ -77,8 +77,8 @@ every language." It's the most likely headline for 1.0.
 
 ### Later — breadth and edges
 
-- **Windows on ARM64, natively** — x64 is built and gated in CI with
-    clang-cl (gh-1368); ARM64 needs the MSVC ARM64 libraries and a runner.
+- **Every bundled example on Windows ARM64** — CI builds them all for x64
+    with clang-cl (gh-1368), and one generated project for ARM64 (gh-3200).
 - **`--ufunc`** — expose the step function as a NumPy generalized ufunc:
     broadcasting and `out=` for filter-bank and vectorized-pipeline use.
 
