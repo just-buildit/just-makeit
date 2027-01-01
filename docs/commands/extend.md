@@ -81,6 +81,7 @@ timing every declared method it can.
 | `--max-out-fn SYMBOL`         | The C capacity function the binding sizes the output by, when it is not the derived `<fn>_max_out` -- a status twin (`--fn dp_ofdm_modulate_why`) sharing its plain form's `dp_ofdm_modulate_max_out`. Called as written, never prefixed; jm writes no second definition of one the tree already has. The Python `<name>_max_out` keeps its name and reads this function's header block. Persists as `max_out_fn = "…"` (gh-2680).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `--max-out-arg NAME`          | Also pass the parameter NAME to the capacity function, for an output whose length depends on it (repeatable, gh-3171). See [below](#an-output-sized-by-more-than-its-input).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `--error-negative`            | The `int` return is a **value** unless it is negative, in which case it is an error code and the method raises. Distinct from `--status-return`, where the int carries nothing but status. Signed integer return types only; on a `--variable-output` method the value is the count, so the signed type is `--count-type` (gh-2012). Persists as `error_negative = "true"`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `--short-count`               | The `size_t` return counts the elements taken from the one array input: fewer than it holds raises `--error`. See [A count that must be complete](#a-count-that-must-be-complete-short-count). Persists as `short_count = true`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `--status-return`             | The integer return carries **only** status (0 = ok): the binding raises on non-zero, so no status code reaches Python, and the method returns its outputs — an `--out-type` array, `--multi-output` values (a tuple when several) — or `None` when it has none. Mutually exclusive with `--error-negative`, which is for an int that is both a value and an error channel. Needs an integer `--return-type`, and a fixed-output method: a `--variable-output` or list-of-records kernel returns its count, a `--single` one its record and a `--borrow` its pointer, so those are refused (gh-2250). Persists as `status_return = "true"`.                                                                                                                                                                                                                                                                                          |
 | `--manual-stub`               | This method's C binding is already **hand-written** in a sacred `_ext_<obj>_extra.c` fragment. jm declares nothing for it and only preserves its `.pyi` placeholder verbatim across regeneration (gh-428). Persists as `manual_stub = "true"`. Its method-table row comes from an [`[[<obj>.extra_methods]]`](../configuration.md#componentextra_methods-entries) row of the same name, whose stub replaces the placeholder (gh-1997).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `--error EXC`                 | Exception a declared failure raises (`--error-negative`, `--status-return`, `--error-on-empty`, `--error-sentinel`; default `ValueError`); one of jm's [error categories](#just-makeit-error). Persists as `error = "…"`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
@@ -508,6 +509,31 @@ The return must be `size_t` -- a signed one refuses with `--error-negative`
 instead -- and a result that replaces the return (`--status-return`,
 `--out-type`, `--multi-output`, `--single`, `--borrow`) refuses the sentinel,
 which it would never compare.
+
+#### A count that must be complete (`--short-count`)
+
+`fwrite` and its like return how many elements they took, and a smaller count
+than they were given is the failure. `--short-count` (`short_count = true`,
+gh-3207) raises it, so a full disk cannot pass as a small number nobody reads.
+
+```sh
+just-makeit method writer put --arg-type float[] --return-type size_t \
+    --short-count --error OSError --error-message "put failed"
+```
+
+```text
+>>> w.put(block)
+OSError: put failed: took 512 of 1000
+```
+
+A full count is returned as it is without the key, and so is the 0 of an empty
+input. A sentence from [`--why`](#a-method-can-name-its-refusal-why) replaces
+the message, numbers included. An exception the C function left set, such as a
+Ctrl-C during its wait, is raised ahead of this one.
+
+The method returns `size_t` and takes exactly one array input. Another reading
+of the same return (`--status-return`, `--error-sentinel`, ...) is refused. With
+`elements_per_sample` both numbers count samples, as the C function does.
 
 #### A method can name its refusal (`--why`)
 

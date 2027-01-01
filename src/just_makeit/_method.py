@@ -57,7 +57,9 @@ from ._context._diagnostics import (
     DEFAULT_COUNT_TYPE,
     append_tail,
     method_raises,
+    method_short_count_errors,
     method_status_out_errors,
+    short_count_input,
     method_why_errors,
 )
 from ._keys import is_set, truthy
@@ -1127,12 +1129,17 @@ def _methods_c_stub_fixed(
     *,
     csym: str,
     error_sentinel: str = "",
+    short_count: str = "",
 ) -> str:
     """Generate a _core-level C stub for a fixed-output method.
 
     gh-2559: with *error_sentinel* the method returns the count it wrote
     into its ``out=`` array, and its ``IMPLEMENT`` note says so, and how it
     refuses, in `_refuse_note`'s words.
+
+    gh-3207: *short_count* is the array input a ``short_count`` method's
+    count is held to. The body returns its length, for a zero would be a
+    refusal and a fresh scaffold would raise on every call.
     """
     c_fn = C.method_c_symbol(csym, {"name": name, "fn": c_fn})
     ret_disp = return_type
@@ -1234,8 +1241,12 @@ def _methods_c_stub_fixed(
         ": return the count written into out"
         + _refuse_note(error_sentinel, return_type)
         if error_sentinel
+        else f": return how many of {short_count}_len were taken; fewer raises"
+        if short_count
         else ""
     )
+    if short_count:
+        ret_line = f"    return {short_count}_len;"
     lines = [
         f"/* <<IMPLEMENT: {name}{_note} >> */",
         f"{ret_disp}",
@@ -1861,6 +1872,8 @@ _SIGNATURE_COERCIONS: dict = {
     # sentinel decides what the binding raises on -- both part of the call.
     "count_type": (lambda v: v or DEFAULT_COUNT_TYPE, DEFAULT_COUNT_TYPE),
     "error_sentinel": (str, ""),
+    # gh-3207: likewise what the binding raises on.
+    "short_count": (truthy, False),
     "result_fields": (list, []),
     "max_results": (int, 64),
     "single": (truthy, False),
@@ -2024,7 +2037,8 @@ def _run_view_override(
         raise _report.Refusal(
             f"{target}: error_message is the text of a refusal, and "
             f"'{object_name}.{method_name}' declares none (error_negative, "
-            "status_return, error_on_empty or error_sentinel), so the "
+            "status_return, error_on_empty, error_sentinel or short_count), "
+            "so the "
             "message could never be raised."
         )
     C.add_view_method(cfg, object_name, view, entry)
@@ -2062,6 +2076,7 @@ def run(
     error_on_empty: bool = False,
     count_type: str = "",
     error_sentinel: str = "",
+    short_count: bool = False,
     result_fields: list[dict] | None = None,
     max_results: int = 64,
     single: bool = False,
@@ -2414,21 +2429,22 @@ def run(
             "status_return": status_return,
             "error_on_empty": error_on_empty,
             "error_sentinel": error_sentinel,
+            "short_count": short_count,
         }
     )
     if error and not _raises_somehow:
         print(
             "error: --error names the exception a failing return raises, so "
-            "it needs\n--error-negative, status_return, error_on_empty or "
-            "error_sentinel as well.",
+            "it needs\n--error-negative, status_return, error_on_empty, "
+            "error_sentinel or short_count as well.",
             file=sys.stderr,
         )
         sys.exit(1)
     if error_message and not _raises_somehow:
         print(
             "error: --error-message is the text a failing return raises with, "
-            "so it\nneeds --error-negative, status_return, error_on_empty or "
-            "error_sentinel as well.",
+            "so it\nneeds --error-negative, status_return, error_on_empty, "
+            "error_sentinel or short_count as well.",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -2443,17 +2459,38 @@ def run(
         "status_return": status_return,
         "error_on_empty": error_on_empty,
         "error_sentinel": error_sentinel,
+        "short_count": short_count,
+        # what `short_count` is refused beside, and the count and input it
+        # compares (gh-3207)
+        "arg_type": arg_type,
+        "return_type": return_type,
+        "params": _params_as_dicts(params),
+        "variable_output": variable_output,
+        "batch": batch,
+        "varargs": varargs,
+        "manual_stub": manual_stub,
+        "codec": codec,
+        "single": single,
+        "result_fields": result_fields or [],
+        "multi_output": multi_output,
+        "out_type": out_type or "",
         "borrow": borrow,
         "none_on_empty": none_on_empty,
         "status_fn": status_fn,
         "status_errors": status_errors or [],
     }
     _names = [str(p.get("name", "")) for p in _params_as_dicts(params)]
-    _why_err = method_status_out_errors(
-        f"method '{object_name}.{method_name}'", _decl, _names
-    ) + method_why_errors(
-        f"method '{object_name}.{method_name}'", _decl, _names
-    )
+    _why_err = [
+        err
+        for check in (
+            method_short_count_errors,
+            method_status_out_errors,
+            method_why_errors,
+        )
+        for err in check(
+            f"method '{object_name}.{method_name}'", _decl, _names
+        )
+    ]
     if _why_err:
         raise _report.Refusal(_why_err[0])
     # gh-805 §A2: `fn` is spliced verbatim into the generated C, so a
@@ -2677,6 +2714,7 @@ def run(
                     error_on_empty=error_on_empty,
                     count_type=count_type,
                     error_sentinel=error_sentinel,
+                    short_count=short_count,
                     result_fields=result_fields,
                     max_results=max_results,
                     single=single,
@@ -3206,6 +3244,7 @@ def run(
                 c_fn=fn,
                 csym=csym,
                 error_sentinel=error_sentinel,
+                short_count=short_count_input(_decl) if short_count else "",
             )
         if _fn_defined:
             # gh-1951: the kernel is there already; what is left of the
@@ -3482,6 +3521,8 @@ def run(
         method_entry["count_type"] = count_type
     if error_sentinel:
         method_entry["error_sentinel"] = error_sentinel
+    if short_count:  # gh-3207
+        method_entry["short_count"] = True
     if batch:
         method_entry["batch"] = True
     if multi_output:

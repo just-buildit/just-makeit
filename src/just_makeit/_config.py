@@ -811,6 +811,7 @@ def _method_why_errors(cfg: dict, comp: str) -> "list[str]":
     "[[o.methods]] 'm' declares why = true, b"
     """
     from ._context._diagnostics import (
+        method_short_count_errors,
         method_status_out_errors,
         method_why_errors,
     )
@@ -832,8 +833,13 @@ def _method_why_errors(cfg: dict, comp: str) -> "list[str]":
     for where, rows in tables:
         for m in rows:
             if isinstance(m, dict):
-                # gh-2584: `status_out`'s refusals, on the same rows.
-                for check in (method_status_out_errors, method_why_errors):
+                # gh-2584: `status_out`'s refusals, on the same rows, and
+                # `short_count`'s (gh-3207).
+                for check in (
+                    method_short_count_errors,
+                    method_status_out_errors,
+                    method_why_errors,
+                ):
                     errors += check(
                         f"{where} {m.get('name', '?')!r}", m, names(m)
                     )

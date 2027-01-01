@@ -1422,13 +1422,15 @@ _ARRAY_ARG_HINT_RE = re.compile(rf"\b{_coerce.ARRAY_ARG_HINT_FN}\s*\(")
 _REFUSAL_VALUE_RE = re.compile(
     r"\b_rc\s*<\s*0\b"
     r"|\bif\s*\(\s*(?:n_out|_?y)\s*==\s*(?P<v>[^{;]*?)\)\s*\{"
+    r"|\bif\s*\(\s*_?y\s*<\s*(?P<len>\w+_len)\s*\)"
 )
 
 
 def _refusal_values(code: str) -> "set[str]":
     """The refusal values *code* tests a returned count against (gh-2559).
 
-    ``<0`` for a signed count's ``_rc < 0``; otherwise the sentinel's C, its
+    ``<0`` for a signed count's ``_rc < 0``; ``<x_len`` for a
+    ``short_count``'s test against its input (gh-3207); otherwise the sentinel's C, its
     whitespace and enclosing parentheses removed, so ``(SIZE_MAX)`` and
     ``SIZE_MAX`` are one value and ``(size_t)-1`` keeps its cast.
 
@@ -1440,12 +1442,14 @@ def _refusal_values(code: str) -> "set[str]":
     []
     >>> sorted(_refusal_values("if (_rc < 0) {"))
     ['<0']
+    >>> sorted(_refusal_values("if (y < x_len) {"))
+    ['<x_len']
     """
     out = set()
     for m in _REFUSAL_VALUE_RE.finditer(code):
         v = m.group("v")
         if v is None:
-            out.add("<0")
+            out.add(f"<{m.group('len') or 0}")
             continue
         v = re.sub(r"\s+", "", v)
         while v.startswith("(") and v.endswith(")"):
@@ -1671,12 +1675,14 @@ _FEATURE_MARKERS = {
     "refusal-value": _Feature(
         (),
         "the manifest declares a refusal value for the count "
-        "(error_negative over a signed count_type, or error_sentinel) and "
+        "(error_negative over a signed count_type, error_sentinel, or "
+        "short_count) and "
         "this fragment does not test it, so a refusal is not the declared "
         "error: a variable_output count reaches the overflow guard as "
         "RuntimeError, and an out= method's count returns as an int",
         safety=True,
-        form="if (n_out == <sentinel>) {...} or if (_rc < 0) {...}",
+        form="if (n_out == <sentinel>) {...}, if (_rc < 0) {...} or "
+        "if (y < <input>_len) {...}",
     ),
     # gh-2184: not a manifest key -- the AUTHOR's `<c>_<m>_max_out`, declared
     # in the sacred header after the fragment was rendered. Named for its

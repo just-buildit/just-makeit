@@ -1392,6 +1392,7 @@ way.
 | `error_on_empty = true`                | `jm method --error-on-empty` (an empty result raises)                                                                                                  | ✅ (gh-1159)                   |
 | `count_type = "int64_t"`               | `jm method --count-type T` (a signed count; with `error_negative`, `< 0` raises)                                                                       | ✅ (gh-2012)                   |
 | `error_sentinel = "SIZE_MAX"`          | `jm method --error-sentinel EXPR` (a `size_t` count's refusal value raises)                                                                            | ✅ (gh-2012)                   |
+| `short_count = true`                   | `jm method --short-count` (a `size_t` count below the array input's length raises)                                                                     | ✅ (gh-3207)                   |
 | `status_return = true`                 | `jm method --status-return` (the `int` is status only)                                                                                                 | ✅ (gh-823)                    |
 | `why = true`                           | `jm method --why` (a refusal raises the sentence a trailing `const char **why` names)                                                                  | ✅ (gh-2574)                   |
 | `status_out = true`                    | `jm method --status-out` (a refused count's `int *status` picks a `status_errors` row)                                                                 | ✅ (gh-2584)                   |
@@ -2158,6 +2159,7 @@ One entry per `just-makeit method` call.
 | `out_cols`        | string or int           | width of a matrix result: `(count / out_cols, out_cols)` (gh-2115)                                                                |
 | `count_type`      | string                  | C type of a variable_output count (default `size_t`; gh-2012)                                                                     |
 | `error_sentinel`  | string                  | C constant a `size_t` count refuses with (gh-2012); also an `out=` method's count (gh-2559)                                       |
+| `short_count`     | bool                    | `--short-count`: a `size_t` count below the array input's length raises (gh-3207)                                                 |
 | `nogil`           | bool                    | `--nogil` (release the GIL across the kernel; see below)                                                                          |
 | `status_return`   | bool                    | integer return is a status: ValueError on non-0 (gh-432, gh-2250); a `status_errors` row names another class per status (gh-2470) |
 | `why`             | bool                    | `--why`: the kernel takes a trailing `const char **why`; a declared refusal raises that sentence (gh-2574)                        |
