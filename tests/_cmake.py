@@ -38,6 +38,7 @@ NOT_CONFIGURE = (
     "-E",
     "-P",
     "--preset",
+    "--list-presets",
     "--version",
     "--help",
 )

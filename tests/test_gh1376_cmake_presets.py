@@ -84,8 +84,7 @@ def _visible(presets: dict) -> list[dict]:
 
 
 def _is_windows(p: dict) -> bool:
-    cond = p.get("condition", {})
-    return cond.get("type") == "equals" and cond.get("rhs") == "Windows"
+    return p["name"].startswith("windows-")
 
 
 def _makefile_defines(makefile: str) -> set[str]:
@@ -148,6 +147,22 @@ def test_windows_has_every_build_type_for_x64_and_arm64(presets):
         arch = p["architecture"]["value"]
         build = p["cacheVariables"]["CMAKE_BUILD_TYPE"]
         seen.setdefault(arch, set()).add(build)
+        # Shown on Windows, and the ARM64 ones on an ARM64 machine alone.
+        # PROCESSOR_ARCHITECTURE would not do: Visual Studio's own cmake is
+        # an x86 program and reads "x86" there (gh-3202).
+        assert p["condition"] == (
+            {
+                "type": "matches",
+                "string": "$env{PROCESSOR_IDENTIFIER}",
+                "regex": "^ARM",
+            }
+            if arch == "arm64"
+            else {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Windows",
+            }
+        ), p["name"]
         # The name and the label say which one it is.
         assert ("arm64" in p["name"]) == (arch == "arm64"), p["name"]
         assert ("ARM64" in p["displayName"]) == (arch == "arm64"), p["name"]

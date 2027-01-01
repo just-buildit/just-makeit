@@ -30,6 +30,7 @@ GATE: a fresh project configures, builds, tests and imports through
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import sysconfig
@@ -81,6 +82,41 @@ def project(tmp_path_factory) -> Path:
         f"{numpy_home}\n", encoding="utf-8"
     )
     return proj
+
+
+def _listed(cmake, project, **env) -> list:
+    """The configure presets *cmake* offers, in its order."""
+    r = _run(
+        [cmake, "--list-presets=configure"], project, {**os.environ, **env}
+    )
+    return re.findall(r'^\s+"([^"]+)"', r.stdout, re.MULTILINE)
+
+
+def test_the_first_preset_offered_is_this_machines(project):
+    """gh-3202: an IDE is likely to open with the first preset listed."""
+    first = f"{_PREFIX}release"
+    assert _listed("cmake", project)[0] == first
+    if _WINDOWS:
+        # Visual Studio's own, a 32-bit x86 program on every machine.
+        own = Path(
+            os.environ["VSINSTALLDIR"],
+            "Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe",
+        )
+        assert _listed(str(own), project)[0] == first
+
+
+@pytest.mark.parametrize(
+    "cpu, offered",
+    [
+        ("ARMv8 (64-bit) Family 8 Model 1 Revision 201, Qualcomm", True),
+        ("Intel64 Family 6 Model 154 Stepping 3, GenuineIntel", False),
+    ],
+)
+def test_arm64_presets_are_offered_on_arm64_alone(project, cpu, offered):
+    names = _listed("cmake", project, PROCESSOR_IDENTIFIER=cpu)
+    arm = [n for n in names if n.startswith("windows-arm64-")]
+    assert len(arm) == (3 if offered else 0), names
+    assert names[: len(arm)] == arm, names
 
 
 @pytest.mark.parametrize("preset", _PRESETS)
