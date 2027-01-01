@@ -155,6 +155,7 @@ def run(
     create_error: str | None = None,
     create_error_message: str | None = None,
     create_why: bool = False,
+    create_nogil: bool = False,
     create_core: str = "",
     init_post_parse: str = "",
     from_apply: bool = False,
@@ -411,6 +412,9 @@ def run(
     # Manifest-only, like the pair above; the view's own, never inherited.
     if create_why:
         view_entry["create_why"] = True
+    # gh-3204: the view's create_fn runs with the GIL released. The same.
+    if create_nogil:
+        view_entry["create_nogil"] = True
     # gh-2401: the view's own `tp_init` snippet (`_config.
     # view_init_post_parse`). Manifest-only, so only the replay passes it.
     if init_post_parse:

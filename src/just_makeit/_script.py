@@ -497,6 +497,16 @@ def _create_why_note(where: str) -> str:
     )
 
 
+def _create_nogil_note(where: str) -> str:
+    """The NOTE for a ``create_nogil = true`` no verb can spell (gh-3204).
+
+    >>> print(_create_nogil_note("[rd]"), end="")
+    # NOTE: [rd] create_nogil = true has no CLI flag — re-add it to
+    # just-makeit.toml and run `just-makeit apply`.
+    """
+    return _create_why_note(where).replace("create_why", "create_nogil")
+
+
 def _status_error_spec(row: dict) -> str:
     """``STATUS:ExcName[:message]`` for one ``status_errors`` row.
 
@@ -1309,6 +1319,8 @@ def run(root: Path) -> None:
                 )
             if C.view_create_why(v):
                 out.append(_create_why_note(f"[[{comp}.views]] {cls!r}"))
+            if C.view_create_nogil(v):
+                out.append(_create_nogil_note(f"[[{comp}.views]] {cls!r}"))
             # gh-509: the view's OWN warnings, reusing the object-warning
             # flag builder plus --view (mirrors the members above).
             for w in C.view_warnings(v):
@@ -1471,6 +1483,8 @@ def run(root: Path) -> None:
             err_lines.append(_create_why_note(f"[{comp}]"))
     # gh-3172: manifest-only.
     for comp in C.components(cfg):
+        if C.object_create_nogil(cfg, comp):
+            err_lines.append(_create_nogil_note(f"[{comp}]"))
         held = cfg[comp].get("stream_block_default")
         if isinstance(held, dict):
             err_lines.append(

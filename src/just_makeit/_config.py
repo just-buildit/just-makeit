@@ -12105,6 +12105,36 @@ def view_create_why(view: dict) -> bool:
     return _truthy(view.get("create_why"))
 
 
+def object_create_nogil(cfg: dict, component: str) -> bool:
+    """Whether the object's constructor runs with the GIL released (gh-3204).
+
+    ``create_nogil = true`` is a method's ``nogil`` on the constructor. It
+    is a promise about the C function: it does not touch Python, or takes
+    the GIL first. A view's constructor is another function, so a view
+    states its own (`view_create_nogil`).
+
+    >>> object_create_nogil({"g": {"create_nogil": True}}, "g")
+    True
+    >>> object_create_nogil({"g": {}}, "g")
+    False
+    """
+    return _truthy(cfg.get(component, {}).get("create_nogil"))
+
+
+def view_create_nogil(view: dict) -> bool:
+    """Whether a view's constructor runs with the GIL released (gh-3204).
+
+    Never inherited, as `view_create_why` is not: it is a promise about the
+    view's own ``create_fn``.
+
+    >>> view_create_nogil({"class_name": "B", "create_nogil": True})
+    True
+    >>> view_create_nogil({"class_name": "B"})
+    False
+    """
+    return _truthy(view.get("create_nogil"))
+
+
 def object_create_name(cfg: dict, component: str) -> str:
     """The C constructor an object's glue calls: THE one answer (gh-1591).
 
@@ -12246,6 +12276,7 @@ def add_component(
     step_delegates_: bool = False,
     serializable_: bool = False,
     exclusive_: bool = False,
+    create_nogil_: bool = False,
     streamable_: bool = False,
     async_stream_: bool = False,
     stream_block_default_: "int | str | dict | None" = None,
@@ -12355,6 +12386,8 @@ def add_component(
         entry["stream_hooks"] = "false"
     if stream_doc_:
         entry["stream_doc"] = stream_doc_
+    if create_nogil_:
+        entry["create_nogil"] = True
     if array_args_:
         entry["array_args"] = [
             {"name": n, "type": dt} for n, dt in array_args_
@@ -12725,6 +12758,7 @@ _OBJECT_ORDER = (
     "streamable", "async_stream", "stream_block_default", "stream_flag",
     "stream_hooks", "stream_doc", "class_name",
     "create_fn", "create_error", "create_error_message", "create_why",
+    "create_nogil",
     "doc", "depends_on", "extra_link_libs", "extra_include_dirs", "core_args",
     "impl", "create_impl", "reset_impl", "destroy_impl", "init_post_parse",
     "destroy", "array_args", "state", "init_params", "init_groups",
@@ -12823,7 +12857,8 @@ _KEY_ORDER: "dict[str, tuple[str, ...]]" = {
         "class_name", "module", "create_fn", "create_core", "doc",
         "init_params",
         "exclude_properties", "exclude_methods", "create_error",
-        "create_error_message", "create_why", "warnings", "methods",
+        "create_error_message", "create_why", "create_nogil", "warnings",
+        "methods",
         "properties",
     ),
     "<obj>.views.init_params": _INIT_PARAM_ORDER,

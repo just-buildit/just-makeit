@@ -287,6 +287,7 @@ def component_ctx(
             why=C.object_create_why(cfg, object_name),  # gh-2552
         )
     )
+    Ctx.release_create_ctx(ctx, C.object_create_nogil(cfg, object_name))
     # gh-541/gh-544: the declared destructor contract. Regenerated from the
     # manifest on every pass — the hand-written close()/__exit__ this replaces
     # was silently dropped by exactly this render.

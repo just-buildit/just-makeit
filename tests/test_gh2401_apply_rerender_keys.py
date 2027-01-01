@@ -226,6 +226,7 @@ OBJECT_ROWS: dict[str, Row] = {
         prep=_set(create_error="ValueError"),
     ),
     "create_why": Row(_set(create_why=True), prep=_ERROR),
+    "create_nogil": Row(_set(create_nogil=True)),
     "init_post_parse": Row(
         _set(init_post_parse="    if (poly == 0)\n        poly = 7;\n")
     ),

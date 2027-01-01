@@ -3268,11 +3268,91 @@ class _InitParts(NamedTuple):
     warns: tuple
     #: Whether the ``_why`` local is declared and passed (gh-2552).
     why: tuple
+    #: Whether a create() call runs with the GIL released, in jm's own
+    #: spelling (``"jm"``), another (``"own"``), or not (``""``) (gh-3204).
+    nogil: str
+
+
+def _unreleased(toks: "list[str]") -> "tuple[list[str], bool]":
+    """*toks* with each of jm's released create() calls spelled unreleased.
+
+    gh-3204. The inverse of `_methods.release_create_ctx`, so a constructor
+    with and without ``create_nogil`` compare equal in everything else. A
+    block holding any other statement is the author's and is left alone.
+
+    Returns the tokens and whether a block was found.
+
+    Examples
+    --------
+    >>> from just_makeit._context._methods import release_create_ctx
+    >>> plain = "    self->handle = a_create((const int *)PyArray_DATA(x), 1);"
+    >>> ctx = release_create_ctx({"csym": "a", "create_fail_block": "",
+    ...     "array_args_parse_block": "", "create_line": plain}, True)
+    >>> toks = _c_tokens(ctx["create_line"] + ctx["create_fail_block"])
+    >>> _unreleased(toks) == (_c_tokens(plain), True)
+    True
+    >>> mine = _c_tokens(ctx["create_line"].replace("{", "{ log();", 1))
+    >>> _unreleased(mine) == (mine, False)
+    True
+    """
+    from ._context._methods import CREATE_ERROR_C, NEW_STATE
+
+    begin = ["Py_BEGIN_ALLOW_THREADS", NEW_STATE, "="]
+    store = _c_tokens(f"self->handle = {NEW_STATE};") + ["}"]
+    target = _c_tokens("self->handle =")
+    found = False
+    at = 0
+    while at < len(toks):
+        if toks[at : at + 3] != begin:
+            at += 1
+            continue
+        here, at = at, at + 1
+        head = here - 1
+        while head >= 0 and toks[head] not in ("{", "}"):
+            head -= 1
+        try:
+            end = toks.index("Py_END_ALLOW_THREADS", here)
+        except ValueError:
+            continue
+        tail = end + 1 + len(store)
+        if head < 0 or toks[head] != "{" or toks[end + 1 : tail] != store:
+            continue
+        lifted: "dict[str, list[str]]" = {}
+        decl: "list[str]" = []
+        ours = True
+        for t in toks[head + 1 : here]:
+            if t != ";":
+                decl.append(t)
+                continue
+            if "=" in decl:
+                eq = decl.index("=")
+                name = decl[eq - 1]
+                ours = ours and name.startswith("_ng")
+                lifted[name] = decl[eq + 1 :]
+            else:
+                ours = ours and decl[-1:] == [NEW_STATE]
+            decl = []
+        if not ours or decl:
+            continue
+        call = [u for t in toks[here + 3 : end] for u in lifted.get(t, [t])]
+        toks = toks[:head] + target + call + toks[tail:]
+        at = head
+        found = True
+    if found:
+        check = _c_tokens(CREATE_ERROR_C)
+        k = len(check)
+        for i in range(len(toks) - k, -1, -1):
+            if toks[i : i + k] == check:
+                toks = toks[:i] + toks[i + k :]
+                break
+    return toks, found
 
 
 def _init_parts(body: str) -> _InitParts:
     """*body*, a ``tp_init``, with its manifest diagnostics taken out.
 
+    A create() call jm released the GIL around (``create_nogil``, gh-3204) is
+    read as the plain call (`_unreleased`), and *nogil* says it was released.
     Three things in a constructor are rendered from the diagnostic keys
     alone: the create-failure block (``create_error``,
     ``create_error_message``, gh-482), the post-construction warnings
@@ -3304,7 +3384,14 @@ def _init_parts(body: str) -> _InitParts:
 
     fail_head, warn_head = _diagnostic_shapes()
     why_decl, why_arg = _c_tokens(WHY_DECL), _c_tokens(WHY_C_ARG)
-    toks = _c_tokens(body)
+    toks, released = _unreleased(_c_tokens(body))
+    nogil = (
+        "jm"
+        if released
+        else "own"
+        if {"Py_BEGIN_ALLOW_THREADS", "PyEval_SaveThread"} & set(toks)
+        else ""
+    )
     rest: list[str] = []
     fail: list[tuple] = []
     warns: list[tuple] = []
@@ -3342,7 +3429,9 @@ def _init_parts(body: str) -> _InitParts:
             continue
         rest.append(toks[i])
         i += 1
-    return _InitParts(tuple(rest), tuple(fail), tuple(warns), tuple(why))
+    return _InitParts(
+        tuple(rest), tuple(fail), tuple(warns), tuple(why), nogil
+    )
 
 
 def _raised(stmts: tuple) -> str:
@@ -3657,6 +3746,15 @@ def init_diagnostics_drift(
             + ("on" if r.why else "off")
             + " in the manifest, "
             + ("on" if e.why else "off")
+            + " here"
+        )
+    # An author's own release is theirs, whatever the manifest says.
+    if e.nogil != r.nogil and e.nogil != "own":
+        detail.append(
+            "create_nogil is "
+            + ("on" if r.nogil else "off")
+            + " in the manifest, "
+            + ("on" if e.nogil else "off")
             + " here"
         )
     if not detail:
