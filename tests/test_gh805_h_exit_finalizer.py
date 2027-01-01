@@ -179,10 +179,23 @@ class TestBothDocFacesMove:
 class TestByteIdenticalWhenUndeclared:
     """No `exit` -> every slot renders exactly as it did before gh-805 §H."""
 
-    @pytest.mark.parametrize("spec", [None, {}, {"returns": "int"}])
+    @pytest.mark.parametrize("spec", [None, {}])
     def test_exit_body_is_the_destroy_body(self, spec):
         ctx = _ctx(spec, [_CLOSE])
         assert ctx["destroy_exit_body"] == ctx["destroy_method_body"]
+
+    def test_a_fallible_exit_differs_only_in_how_it_leaves(self):
+        # gh-3206: the same call and the same raise; only the way out of a
+        # failure differs, so that the body's own exception can go on.
+        ctx = _ctx({"returns": "int"}, [_CLOSE])
+        body, label, _ = ctx["destroy_exit_body"].partition(
+            "_jm_close_failed:\n"
+        )
+        assert label
+        assert (
+            body.replace("goto _jm_close_failed;", "return NULL;")
+            == ctx["destroy_method_body"]
+        )
 
     def test_docs_still_say_release(self):
         assert "releasing the Cap" in _ctx({"returns": "int"})["pyi_exit_doc"]
