@@ -641,6 +641,30 @@ jobs:
           cd my_project
           uvx --from $jm --with numpy just-makeit test; Test-Exit
 
+      # gh-3200: the `windows-arm64-*` presets, driven as an IDE drives them.
+      # `examples-windows` runs this file for the x64 ones. After "Try it",
+      # which must find a compiler with nothing here having set one up.
+      - name: MSVC developer environment (ARM64)
+        if: matrix.os == 'windows-11-arm'
+        shell: bash
+        run: |
+          scripts/msvc-env.sh arm64
+      # Visual Studio's own clang-cl, as in `examples-windows`; an x64 one
+      # from elsewhere would target x64.
+      - name: clang-cl from that Visual Studio
+        if: matrix.os == 'windows-11-arm'
+        shell: bash
+        run: |
+          llvm="$(cygpath -u "$VCINSTALLDIR")Tools/Llvm/ARM64/bin"
+          [ -x "$llvm/clang-cl.exe" ] \
+            || { echo "no Visual Studio clang-cl at $llvm" >&2; exit 1; }
+          cygpath -w "$llvm" >> "$GITHUB_PATH"
+          "$llvm/clang-cl.exe" --version
+      - name: The ARM64 presets build, test and import
+        if: matrix.os == 'windows-11-arm'
+        shell: bash
+        run: make test-presets
+
   examples-windows:
     # gh-1368: a generated project, built by clang-cl against the MSVC ABI.
     # BINDING -- it feeds `CI passed` -- because a Windows job that can go red

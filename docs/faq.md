@@ -265,7 +265,8 @@ generated `CMakePresets.json` selects clang-cl, Ninja and the project's
 `windows-latest`, and that job gates the merge.
 
 MSVC's own `cl.exe` cannot build it (it has no C99 `_Complex`), MinGW is
-retired, and native ARM64 is not covered. The prerequisites, both ways in,
+retired. Windows on ARM64 works the same way, with its own presets (gh-3200);
+CI builds one project there, not every example. The prerequisites, both ways in,
 and what behaves differently are in
 [Building on Windows](windows.md).
 
