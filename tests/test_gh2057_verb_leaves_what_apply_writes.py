@@ -747,6 +747,10 @@ CASES: "dict[str, dict[str, Case]]" = {
             "method", "o", "m2", "{M}", "--param", "x:float[]",
             "--return-type", "float", "--variable-output",
             "--error-sentinel", "SIZE_MAX", only=BASE),
+        "short-count": _case(
+            "method", "o", "m2", "{M}", "--arg-type", "float[]",
+            "--return-type", "size_t", "--short-count", "--error",
+            "OSError", only=BASE),
         "error-on-empty": _case(
             "method", "o", "m2", "{M}", "--param", "x:float[]",
             "--return-type", "float", "--variable-output",

@@ -517,7 +517,122 @@ def method_status(m: dict) -> str:
 
 #: The refusals ``status_out`` reads the cause of (gh-2584): a returned
 #: COUNT's. A ``status_return`` method's status is its return value.
-COUNT_REFUSALS = ("error_negative", "error_on_empty", "error_sentinel")
+COUNT_REFUSALS = (
+    "error_negative",
+    "error_on_empty",
+    "error_sentinel",
+    "short_count",
+)
+
+
+def short_count_input(m: dict) -> str:
+    """The array input whose length *m*'s ``short_count`` is held to, or
+    ``""`` when there is not exactly one (gh-3207).
+
+    ``x`` for a ``T[]`` ``arg_type``, the name the binding parses it under;
+    else the one ``T[]`` param the call only reads. An ``out = true`` array
+    is written, so its length says nothing about what the kernel took. The
+    binding's local is ``<name>_len``.
+
+    Examples
+    --------
+    >>> short_count_input({"arg_type": "float[]"})
+    'x'
+    >>> short_count_input({"params": [{"name": "s", "type": "uint8_t[]"}]})
+    's'
+    >>> short_count_input({"arg_type": "float[]",
+    ...                    "params": [{"name": "s", "type": "uint8_t[]"}]})
+    ''
+    """
+    from .._types import param_writable
+
+    names = ["x"] if str(m.get("arg_type") or "").endswith("[]") else []
+    names += [
+        str(p.get("name", ""))
+        for p in m.get("params") or []
+        if isinstance(p, dict)
+        and str(p.get("type", "")).endswith("[]")
+        and not param_writable(p)
+    ]
+    return names[0] if len(names) == 1 else ""
+
+
+def method_short_count_errors(
+    where: str, m: dict, params: "list[str]", *, handle: bool = False
+) -> "list[str]":
+    """Why method *m*'s ``short_count`` cannot be generated, or ``[]``
+    (gh-3207).
+
+    The kernel returns how many elements of its array input it took, so the
+    test needs that count and that length: a ``size_t`` return the binding
+    hands back (`result_shape` ``fixed``, with nothing replacing the return)
+    and exactly one array the call reads. A second refusal value for one
+    count is refused, as ``error_sentinel`` beside ``error_negative`` is.
+    Asked by the manifest's load and by ``jm method``, as
+    `method_why_errors` is, whose signature it shares.
+
+    Examples
+    --------
+    >>> ok = {"short_count": True, "arg_type": "float[]",
+    ...       "return_type": "size_t"}
+    >>> method_short_count_errors("m", ok, [])
+    []
+    >>> method_short_count_errors("m", {**ok, "return_type": "int"}, [])
+    ["m: short_count compares a size_t count with the length of the array \
+input, but the method returns 'int'. Return size_t, or drop it."]
+    >>> method_short_count_errors("m", {**ok, "arg_type": "void"}, [])
+    ['m: short_count needs exactly one array input to compare the count \
+with. Declare one (arg_type = "float[]"), or drop it.']
+    >>> method_short_count_errors("m", {**ok, "status_return": True}, [])
+    ['m: short_count reads the returned count, but status_return gives the \
+return another meaning or renders a binding that never returns it. Drop one \
+of the two.']
+    """
+    # A batch row is `_method.batch_why_not`'s, which refuses every key its
+    # binding does not read.
+    if not truthy(m.get("short_count")) or truthy(m.get("batch")):
+        return []
+    other = next(
+        (
+            k
+            for k in (
+                "varargs",
+                "manual_stub",
+                "codec",
+                "variable_output",
+                "borrow",
+                "single",
+                "result_fields",
+                "status_return",
+                "error_negative",
+                "error_sentinel",
+                "error_on_empty",
+                "multi_output",
+                "out_type",
+            )
+            if is_set(m, k)
+        ),
+        "",
+    )
+    if other:
+        return [
+            f"{where}: short_count reads the returned count, but {other} "
+            "gives the return another meaning or renders a binding that "
+            "never returns it. Drop one of the two."
+        ]
+    ret = m.get("return_type", "float _Complex")
+    if ret != DEFAULT_COUNT_TYPE:
+        return [
+            f"{where}: short_count compares a {DEFAULT_COUNT_TYPE} count with "
+            f"the length of the array input, but the method returns {ret!r}. "
+            f"Return {DEFAULT_COUNT_TYPE}, or drop it."
+        ]
+    if not short_count_input(m):
+        return [
+            f"{where}: short_count needs exactly one array input to compare "
+            'the count with. Declare one (arg_type = "float[]"), or drop it.'
+        ]
+    return []
 
 
 def method_status_out_errors(
@@ -574,8 +689,8 @@ def method_status_out_errors(
             f"{where} declares status_out = true, but no count refusal: "
             "the `int *status` the C function writes is read only when "
             "its returned count is refused, and nothing here refuses one. "
-            "Declare error_sentinel, error_negative or error_on_empty, or "
-            "drop status_out."
+            "Declare error_sentinel, error_negative, error_on_empty or "
+            "short_count, or drop status_out."
         ]
     if "status" in params:
         return [
@@ -695,8 +810,8 @@ char **why` itself. Rename the parameter.']
         how = (
             "`error` over an int `returns`, or status_return"
             if handle
-            else "status_return, error_negative, error_on_empty or "
-            "error_sentinel, or a borrow whose NULL raises"
+            else "status_return, error_negative, error_on_empty, "
+            "error_sentinel or short_count, or a borrow whose NULL raises"
         )
         return [
             f"{where} declares why = true, but its binding raises on no "
@@ -1019,6 +1134,7 @@ def method_raises(m: dict) -> bool:
       a kernel whose zero is a real answer. A signed count needs no line:
       it is ``error_negative`` over a ``variable_output`` count, the same
       key reached from a new shape.
+    - ``short_count``: gh-3207 -- a count below the array input's length.
 
     Examples
     --------
@@ -1032,6 +1148,7 @@ def method_raises(m: dict) -> bool:
         or truthy(m.get("status_return"))
         or truthy(m.get("error_on_empty"))
         or m.get("error_sentinel")
+        or truthy(m.get("short_count"))
     )
 
 
@@ -1494,6 +1611,15 @@ write``, with the return code appended (gh-869), when it gives none.'
                 f"If the C call returns ``{m['error_sentinel']}``, its "
                 "refusal value, in place of a count. The exception message "
                 f"is {said(message, why)}.",
+            )
+        )
+    if truthy(m.get("short_count")):
+        out.append(
+            (
+                category,
+                "If the C call takes fewer elements than "
+                f"`{short_count_input(m)}` holds. The exception message is "
+                f"{said(message + ': took N of M', why)}.",
             )
         )
     # gh-1159: a refusal is not a status, and saying so matters. This text is

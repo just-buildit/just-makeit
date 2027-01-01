@@ -77,6 +77,9 @@ REFUSING = {
     "error_sentinel": [
         ("sen", *_VO, "--error-sentinel", "SIZE_MAX"),
     ],
+    "short_count": [
+        ("shc", *_ARR, "--return-type", "size_t", "--short-count"),
+    ],
     "error_on_empty": [
         ("emp", *_VO, "--error-on-empty"),
         (

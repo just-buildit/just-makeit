@@ -73,6 +73,7 @@ def run(args: list[str]) -> None:
     error_on_empty = False
     count_type = ""
     error_sentinel = ""
+    short_count = False
     none_on_empty = False
     strict = False
     releases: list[str] = []
@@ -282,6 +283,9 @@ def run(args: list[str]) -> None:
             i += 1
         elif tok == "--error-negative":
             error_negative = True
+            i += 1
+        elif tok == "--short-count":  # gh-3207
+            short_count = True
             i += 1
         # gh-823 Ask D: `status_return` was manifest-only, so `jm script`
         # replayed a project WITHOUT it — the gh-808 divergence class, and it
@@ -946,6 +950,7 @@ def run(args: list[str]) -> None:
         error_on_empty=error_on_empty,
         count_type=count_type,
         error_sentinel=error_sentinel,
+        short_count=short_count,
         none_on_empty=none_on_empty,
         strict=strict,
         releases=releases or None,
