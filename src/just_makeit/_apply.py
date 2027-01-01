@@ -1530,6 +1530,7 @@ def _replay(cfg: dict, temp_root: Path, project_root: Path) -> None:
             # the refusal the binding raises.
             count_type=m.get("count_type", ""),
             error_sentinel=m.get("error_sentinel", ""),
+            short_count=truthy(m.get("short_count")),  # gh-3207
             result_fields=list(m.get("result_fields", [])),
             max_results=int(m.get("max_results", 64)),
             single=truthy(m.get("single")),

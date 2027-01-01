@@ -230,6 +230,10 @@ Commands:
                                 int carries nothing but status. Signed integer
                                 return types only; on --variable-output the
                                 value is the count, typed by --count-type.
+    --short-count               The size_t return counts the elements taken from
+                                the one array input, as fwrite's does: fewer
+                                than it holds raises --error, and the message
+                                gives both numbers.
     --error EXC                 Exception a declared refusal raises (default
                                 ValueError); one of jm's error categories.
     --error-message TEXT        Text for that exception; jm appends (rc=%d)

@@ -420,6 +420,9 @@ METHOD_KEYS = frozenset(
         # `count_type`, or an unsigned count's `error_sentinel` (C).
         "count_type",
         "error_sentinel",
+        # gh-3207: a returned count below the array input's length is a
+        # refusal (`fwrite`'s convention).
+        "short_count",
         "status_return",
         "error_negative",
         "error",
@@ -1939,6 +1942,7 @@ FLAG_KEYS = frozenset(
         "nogil",
         "status_return",
         "error_negative",
+        "short_count",
         # a property, a module function
         "field",
         "getter_status",

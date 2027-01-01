@@ -63,6 +63,8 @@ from ._diagnostics import (
     # and writing `_raise_pair or (<defaults>)` at the emitters restated the
     # defaults a third time behind a branch that cannot be taken.
     _raise_pair as raise_pair_of,
+    _at,
+    _c_string_literal,
     _rc_raise_c,
     STATUS_DECL,
     WHY_DECL,
@@ -79,6 +81,8 @@ from ._diagnostics import (
     method_status,
     method_why,
     property_declared_raise,
+    reason_raise_c,
+    short_count_input,
     property_getter_raise,
     property_raises_doc,
     raises_doc,
@@ -644,7 +648,13 @@ def _count_refusal_c(
     to both raises -- required, so no count path can drop a
     ``status_out`` table.
 
-    Empty when the method declares neither, so its binding is unchanged.
+    gh-3207: ``short_count`` on a scalar ``size_t`` method with one array
+    input: ``<count> < <input>_len`` raises, and the message gives both
+    numbers unless the kernel wrote a sentence. An exception the kernel left
+    set (a Ctrl-C during its wait) is the call's outcome and goes first;
+    under ``nogil`` `_inflight.closing` has already asked.
+
+    Empty when the method declares none, so its binding is unchanged.
     """
     body = len(pad) + 4
     lead = " " * body
@@ -678,6 +688,30 @@ def _count_refusal_c(
                 status=status,
             )
             + f"{pad}}}\n"
+        )
+    if truthy(m.get("short_count")):
+        length = f"{short_count_input(m)}_len"
+        category, message = raise_pair_of(m, name)
+        why = method_why(m)
+        col = 4 if why else 0
+        literal = "\n".join(
+            ln[body + col :]
+            for ln in _c_string_literal(message, body + col + 13).split("\n")
+        )
+        raised = (
+            f'PyErr_Format(PyExc_{category}, "%s: took %zu of %zu",\n'
+            f"{literal},\n"
+            f"             {count}, {length});\n"
+        )
+        return (
+            f"{pad}if ({count} < {length}) {{\n"
+            f"{held}"
+            f"{lead}if (PyErr_Occurred())\n"
+            f"{lead}    return NULL;\n"
+            + _at(status, body)
+            + reason_raise_c(raised, why, body, category)
+            + f"{lead}return NULL;\n"
+            f"{pad}}}\n"
         )
     return ""
 
