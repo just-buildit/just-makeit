@@ -1,5 +1,47 @@
 ## [Unreleased]
 
+## [0.151.0] — 2027-01-01
+
+### Added
+
+- **The generated `CMakePresets.json` builds for Windows on ARM64** (gh-3200).
+    `windows-arm64-release`, `windows-arm64-debug` and
+    `windows-arm64-relwithdebinfo` are configure, build and test presets
+    beside the x64 ones, which an ARM64 Python could not import. Both
+    architectures now name their `intelliSenseMode`. `jm status` reports an
+    existing project's `CMakePresets.json` as `OUTDATED`.
+
+- **An ARM64 Windows machine lists its own CMake presets first** (gh-3202).
+    The `windows-arm64-*` presets stand ahead of the x64 ones there, so that
+    an IDE starts with a build an ARM64 Python can import. No other machine
+    lists them.
+
+- **A constructor that waits can let other Python threads run** (gh-3204):
+    `create_nogil = true` on an object or a view releases the GIL around its
+    `create()`, as `nogil` does for a method. Without it, a `create()` that
+    waits for another thread of the same program never returns.
+
+- **A method can raise when its C function took only part of its input**
+    (gh-3207): `short_count = true` (`jm method --short-count`) compares the
+    returned count with the length of the array input, as `fwrite`'s callers
+    do. Fewer raises `error`, and the message gives both numbers.
+
+- **An `OSError` from C can carry `errno`, the filename and the library's own
+    sentence** (gh-3208): `error_errno = true` saves `errno` straight after the
+    call, so a missing file is a `FileNotFoundError` and a full disk has
+    `e.errno == errno.ENOSPC`; `error_filename` names the constructor's path for
+    `e.filename`; `why_fn` names the C function asked for the reason. Methods
+    and `[<obj>.destroy]` take the first two, and a constructor has them as
+    `create_errno` and `create_filename`. Without the keys, nothing changes.
+
+### Fixed
+
+- **A failed close no longer hides the exception that came first** (#3206).
+    When the body of a `with` raised and the close then failed, the caller got
+    the close's error. The first exception now goes on, with the failed close
+    added to it as a note (Python 3.11 and later). `jm apply` updates existing
+    bindings.
+
 ## [0.150.1] — 2026-12-31
 
 ### Fixed
