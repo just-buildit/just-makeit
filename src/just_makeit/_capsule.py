@@ -554,6 +554,7 @@ def render_ext(cfg: dict, module: str) -> str:
 #define NPY_NO_DEPRECATED_API NPY_1_7_API_VERSION
 #include <numpy/arrayobject.h>
 #include "{_common_h}"
+{_coerce.TU_INCLUDES_C}
 #include <stdlib.h>
 
 #include "{header}"

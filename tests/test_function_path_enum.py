@@ -102,7 +102,6 @@ def test_enum_arg_emits_index_lookup_table_and_helper():
     ctx = _ctx(fns, _ENUMS)
     w = ctx["function_wrappers"]
     tables = ctx["function_enum_tables"]
-    assert ctx["function_uses_enum"] is True
     assert 'const char *kind = "";' in w
     assert "int _arg_kind = _enumfind(_enum_log_kind, kind);" in w
     assert "if (_arg_kind < 0)" in w
@@ -118,9 +117,9 @@ def test_enum_arg_emits_index_lookup_table_and_helper():
     assert '    "raw",\n    "json",\n    "csv",\n    NULL,' in tables
 
 
-def test_enum_free_module_emits_no_tables_and_no_enum_flag():
-    """A function with no enum param emits no _enumfind helper, no tables, and
-    reports function_uses_enum False (byte-identical to pre-gh-353)."""
+def test_enum_free_module_emits_no_tables():
+    """A function with no enum param emits no _enumfind helper and no tables
+    (byte-identical to pre-gh-353)."""
     fns = [
         {
             "name": "plain",
@@ -130,7 +129,6 @@ def test_enum_free_module_emits_no_tables_and_no_enum_flag():
     ]
     ctx = _ctx(fns, _ENUMS)
     assert ctx["function_enum_tables"] == ""
-    assert ctx["function_uses_enum"] is False
     assert "_enumfind" not in ctx["function_wrappers"]
 
 

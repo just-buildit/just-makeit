@@ -504,7 +504,6 @@ def render_tables(
     enums: dict[str, list[str]],
     *,
     prefix: str = "",
-    include_string_h: bool = False,
     looked_up: "list[str] | None" = None,
     decoded: "list[str] | None" = None,
 ) -> str:
@@ -543,11 +542,6 @@ def render_tables(
         The ``[[enum]]`` registry: name → ordered choices.
     prefix : str, optional
         Symbol namespace; see :func:`symbols`.
-    include_string_h : bool, optional
-        Emit an explicit ``#include <string.h>`` above the block. True for the
-        object-scoped fragment, which is spliced into a file that may not have
-        pulled it in; ``Python.h`` already does, but the block then stands on
-        its own wherever it lands.
 
     Returns
     -------
@@ -577,17 +571,6 @@ def render_tables(
     """
     index_fn, _ = symbols(prefix, "")
     parts: list[str] = []
-    if looked_up is not None and not looked_up:
-        # gh-1745: no call site, so no lookup -- and no <string.h> for it.
-        include_string_h = False
-    if include_string_h:
-        parts += [
-            "/* gh-519: strcmp for the enum lookup below. Python.h already",
-            " * pulls in <string.h>, but the include is explicit so the block",
-            " * stands on its own wherever it is spliced. */",
-            "#include <string.h>",
-            "",
-        ]
     if looked_up is None or looked_up:
         parts.append(_INDEX_FN_TEMPLATE.format(fn=index_fn))
     else:

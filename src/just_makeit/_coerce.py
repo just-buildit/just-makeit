@@ -922,8 +922,6 @@ jm_capsule_lend(void *ptr, const char *name, PyObject *owner)
 OSERROR_C = """\
 #ifndef JM_OSERROR_DEFINED
 #define JM_OSERROR_DEFINED
-#include <errno.h>
-#include <string.h>
 /* gh-3208: raise OSError(err, "<text>: <the system's reason>", filename).
  * Steals `text`, which may be NULL for the reason alone; `filename` is
  * borrowed and may be NULL. OSError picks its subclass from `err`. */
@@ -962,9 +960,17 @@ jm_oserror(int err, PyObject *text, PyObject *filename)
 #: Everything a binding translation unit is handed once, at its head: the
 #: array-argument converter, the in-flight count a GIL-free call and the
 #: teardown share (gh-2272), the lent capsule that keeps its owner alive
-#: (gh-2328), and the raise of an ``OSError`` with its ``errno`` (gh-3208). Every binding kind embeds THIS, so no kind can
-#: be handed one and not the other.
+#: (gh-2328), and the raise of an ``OSError`` with its ``errno`` (gh-3208).
+#: Every binding kind embeds THIS, so no kind can be handed one and not the
+#: other.
 TU_HELPERS_C = "\n".join((ARRAY_ARG_C, INFLIGHT_C, CAPSULE_LEND_C, OSERROR_C))
+
+#: The system headers `TU_HELPERS_C` and the code generated below it need.
+#: They stand in the include list at the top of every binding file, and no
+#: block further down repeats one (gh-3216): an include guard makes a second
+#: ``#include`` harmless to the compiler, but a project's lint may refuse it,
+#: and a generated file is not the project's to edit.
+TU_INCLUDES_C = "#include <errno.h>\n#include <string.h>"
 
 
 def array_arg(

@@ -2653,10 +2653,10 @@ def render_ext(
 #define NPY_NO_DEPRECATED_API NPY_1_7_API_VERSION
 #include <numpy/arrayobject.h>
 #include "{_common_h}"
+{_coerce.TU_INCLUDES_C}
 #include <math.h>
 #include <stdbool.h>
 #include <stdlib.h>
-#include <string.h>
 
 #include "{header}"
 {weak_decl}

@@ -7447,8 +7447,8 @@ def render_ext(cfg: dict, module: str, root: "Path | None" = None) -> str:
 #define NPY_NO_DEPRECATED_API NPY_1_7_API_VERSION
 #include <numpy/arrayobject.h>
 #include "{_common_h}"
+{_coerce.TU_INCLUDES_C}
 #include <stdlib.h>
-#include <string.h>
 
 #include "{header}"
 {gen_includes}{json_includes}{rt_includes}{serializer_includes}
@@ -9459,7 +9459,7 @@ def render_json_funcs(cfg: dict, module: str) -> str:
     # are still emitted only with such a field.
     wide_c = ""
     if wide:
-        wide_c = "\n#include <errno.h>\n\n" + "\n".join(
+        wide_c = "\n" + "\n".join(
             _json_wide_c(pt) for pt in sorted(wide, reverse=True)
         )
     # A field the reader refused has raised already; Ctrl-C may be pending.

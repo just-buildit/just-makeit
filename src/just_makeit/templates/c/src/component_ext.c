@@ -7,6 +7,7 @@
 #define NPY_NO_DEPRECATED_API NPY_1_7_API_VERSION
 #include <numpy/arrayobject.h>
 #include "/*<<inc_prefix>>*/clib_common.h"
+/*<<jm_tu_includes>>*/
 
 #include "/*<<core_include>>*/"
 
