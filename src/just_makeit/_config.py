@@ -730,6 +730,7 @@ def _why_key_errors(cfg: dict) -> "list[str]":
         for where, table, category, params in rows:
             errors += _create_why_errors(where, table, category, params)
         errors += _method_why_errors(cfg, comp)
+        errors += _filename_errors(cfg, comp)  # gh-3208
     for mid, mod in (cfg.get("module") or {}).items():
         if not isinstance(mod, dict):
             continue
@@ -811,6 +812,7 @@ def _method_why_errors(cfg: dict, comp: str) -> "list[str]":
     "[[o.methods]] 'm' declares why = true, b"
     """
     from ._context._diagnostics import (
+        method_errno_errors,
         method_short_count_errors,
         method_status_out_errors,
         method_why_errors,
@@ -834,8 +836,9 @@ def _method_why_errors(cfg: dict, comp: str) -> "list[str]":
         for m in rows:
             if isinstance(m, dict):
                 # gh-2584: `status_out`'s refusals, on the same rows, and
-                # `short_count`'s (gh-3207).
+                # `short_count`'s (gh-3207), and `error_errno`'s (gh-3208).
                 for check in (
+                    method_errno_errors,
                     method_short_count_errors,
                     method_status_out_errors,
                     method_why_errors,
@@ -12141,6 +12144,143 @@ def view_create_nogil(view: dict) -> bool:
     return _truthy(view.get("create_nogil"))
 
 
+def create_errno(
+    cfg: dict, component: str, view: "dict | None" = None
+) -> dict:
+    """A constructor's ``create_errno`` / ``create_filename``, spelled as a
+    method's ``error_errno`` / ``error_filename`` (gh-3208).
+
+    One spelling, so the constructor, a method and a teardown are raised by
+    one emitter. A view inherits each key as it inherits ``create_error``;
+    ``{}`` where the class in force is not ``OSError``, which a view may
+    choose over its parent's.
+
+    >>> cfg = {"w": {"create_error": "OSError", "create_errno": True,
+    ...              "create_filename": "path"}}
+    >>> create_errno(cfg, "w")
+    {'error_errno': True, 'error_filename': 'path'}
+    >>> create_errno(cfg, "w", {"create_error": "ValueError"})
+    {}
+    >>> create_errno(cfg, "w", {"create_filename": ""})
+    {'error_errno': True}
+    """
+    table = {**cfg.get(component, {}), **(view or {})}
+    if table.get("create_error") != "OSError" or not _truthy(
+        table.get("create_errno")
+    ):
+        return {}
+    name = str(table.get("create_filename") or "")
+    return {"error_errno": True, **({"error_filename": name} if name else {})}
+
+
+def view_create_errno(view: dict) -> "bool | None":
+    """A view's own ``create_errno``, or ``None`` where it inherits.
+
+    >>> view_create_errno({"create_errno": False}), view_create_errno({})
+    (False, None)
+    """
+    if "create_errno" not in view:
+        return None
+    return _truthy(view.get("create_errno"))
+
+
+def _filename_errors(cfg: dict, comp: str) -> "list[str]":
+    """Why *comp*'s ``create_errno`` or a filename key cannot be generated.
+
+    gh-3208. A class keeps the path its constructor was given, so what
+    ``error_filename`` names is a ``path`` init param of THAT class -- a view
+    with its own ``init_params`` has its own -- and one class keeps one.
+
+    Examples
+    --------
+    >>> row = {"name": "put", "status_return": True, "error": "OSError",
+    ...        "error_errno": True, "error_filename": "path"}
+    >>> ok = {"w": {"init_params": [{"name": "path", "type": "path"}],
+    ...             "methods": [row]}}
+    >>> _filename_errors(ok, "w")
+    []
+    >>> ok["w"]["init_params"] = []
+    >>> _filename_errors(ok, "w")[0]
+    "[w] 'put' error_filename = 'path' is not a path init param of the \
+constructor (it has none)."
+    >>> _filename_errors({"w": {"create_errno": True}}, "w")
+    ['[w] create_errno needs create_error = "OSError": no other exception \
+carries errno.']
+    """
+    errors: list[str] = []
+    for view in [None, *(v for v in views(cfg, comp) if isinstance(v, dict))]:
+        table = cfg.get(comp, {}) if view is None else view
+        where = (
+            f"[{comp}]"
+            if view is None
+            else f"[[{comp}.views]] {view.get('class_name', '?')!r}"
+        )
+        category = (
+            create_error(cfg, comp)
+            if view is None
+            else view_create_error(cfg, comp, view)
+        )
+        if _truthy(table.get("create_errno")) and category != "OSError":
+            errors.append(
+                f'{where} create_errno needs create_error = "OSError": no '
+                "other exception carries errno."
+            )
+            continue
+        both = {**cfg.get(comp, {}), **(view or {})}
+        if table.get("create_filename") and not _truthy(
+            both.get("create_errno")
+        ):
+            errors.append(
+                f"{where} create_filename needs create_errno = true: an "
+                "OSError takes a filename only beside a number."
+            )
+            continue
+        rows = methods(cfg, comp)
+        if view is not None:
+            own = resolved_view_methods(cfg, comp, view)
+            gone = {m.get("name") for m in own} | set(
+                view.get("exclude_methods") or []
+            )
+            rows = [m for m in rows if m.get("name") not in gone] + own
+        named = [("create_filename", create_errno(cfg, comp, view))]
+        spec = cfg.get(comp, {}).get("destroy")
+        named.append(
+            ("destroy error_filename", spec if isinstance(spec, dict) else {})
+        )
+        named += [
+            (f"{m.get('name', '?')!r} error_filename", m)
+            for m in rows
+            # Without `error_errno` the row is refused by itself.
+            if isinstance(m, dict) and _truthy(m.get("error_errno"))
+        ]
+        asked = [
+            (label, str(t["error_filename"]))
+            for label, t in named
+            if t.get("error_filename")
+        ]
+        if not asked:
+            continue
+        params = (
+            init_params(cfg, comp)
+            if view is None
+            else view_init_params(cfg, comp, view)
+        )
+        paths = [p[0] for p in params if p[1] == "path"]
+        bad = [(la, n) for la, n in asked if n not in paths]
+        for label, name in bad:
+            errors.append(
+                f"{where} {label} = {name!r} is not a path init param of the "
+                f"constructor (it has {', '.join(paths) or 'none'})."
+            )
+        if not bad and len({n for _, n in asked}) > 1:
+            errors.append(
+                f"{where} names two paths for its errors: "
+                + ", ".join(f"{la} = {n!r}" for la, n in asked)
+                + ". An object keeps one."
+            )
+    return errors
+
+
 def object_create_name(cfg: dict, component: str) -> str:
     """The C constructor an object's glue calls: THE one answer (gh-1591).
 
@@ -12283,6 +12423,8 @@ def add_component(
     serializable_: bool = False,
     exclusive_: bool = False,
     create_nogil_: bool = False,
+    create_errno_: bool = False,
+    create_filename_: str = "",
     streamable_: bool = False,
     async_stream_: bool = False,
     stream_block_default_: "int | str | dict | None" = None,
@@ -12394,6 +12536,10 @@ def add_component(
         entry["stream_doc"] = stream_doc_
     if create_nogil_:
         entry["create_nogil"] = True
+    if create_errno_:  # gh-3208
+        entry["create_errno"] = True
+    if create_filename_:
+        entry["create_filename"] = create_filename_
     if array_args_:
         entry["array_args"] = [
             {"name": n, "type": dt} for n, dt in array_args_
@@ -12764,7 +12910,7 @@ _OBJECT_ORDER = (
     "streamable", "async_stream", "stream_block_default", "stream_flag",
     "stream_hooks", "stream_doc", "class_name",
     "create_fn", "create_error", "create_error_message", "create_why",
-    "create_nogil",
+    "create_nogil", "create_errno", "create_filename",
     "doc", "depends_on", "extra_link_libs", "extra_include_dirs", "core_args",
     "impl", "create_impl", "reset_impl", "destroy_impl", "init_post_parse",
     "destroy", "array_args", "state", "init_params", "init_groups",
@@ -12849,8 +12995,8 @@ _KEY_ORDER: "dict[str, tuple[str, ...]]" = {
     "<obj>.depends_on": ("name", "link", "test_only"),
     "<obj>.extra_link_libs": ("name", "test_only"),
     "<obj>.destroy": (
-        "name", "aliases", "returns", "error", "error_message", "exit",
-        "wake",
+        "name", "aliases", "returns", "error", "error_message",
+        "error_errno", "error_filename", "exit", "wake",
     ),
     "<obj>.array_args": ("name", "type", "dtype"),
     "<obj>.state": _then_sorted(_STATE_ORDER, _STATE_KEYS),
@@ -12863,8 +13009,8 @@ _KEY_ORDER: "dict[str, tuple[str, ...]]" = {
         "class_name", "module", "create_fn", "create_core", "doc",
         "init_params",
         "exclude_properties", "exclude_methods", "create_error",
-        "create_error_message", "create_why", "create_nogil", "warnings",
-        "methods",
+        "create_error_message", "create_why", "create_nogil",
+        "create_errno", "create_filename", "warnings", "methods",
         "properties",
     ),
     "<obj>.views.init_params": _INIT_PARAM_ORDER,

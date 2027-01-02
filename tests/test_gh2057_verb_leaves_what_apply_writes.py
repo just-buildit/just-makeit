@@ -245,6 +245,20 @@ def _destroy_table(root: Path) -> None:
     C.save(root, cfg)
 
 
+def _path_object(root: Path) -> None:
+    """`o` with a ``path`` init param, a type only the manifest spells, in
+    the module when there is one."""
+    cfg = C.load(root)
+    cfg["o"] = {
+        "arg_type": "float",
+        "return_type": "float",
+        "init_params": [{"name": "path", "type": "path"}],
+    }
+    if cfg.get("module"):
+        cfg["module"]["mod"].setdefault("objects", []).append("o")
+    C.save(root, cfg)
+
+
 def _in_mod(*flags: str) -> tuple:
     """`jm module mod`, then `o` in it with *flags*."""
     return (("module", "mod"), ("object", "o", *_M, *flags))
@@ -323,6 +337,18 @@ SHAPES: "dict[str, Shape]" = {
     ),
     "members": Shape(
         (), (("object", "o"), *_members()), _O | {"members", "enum"}
+    ),
+    # gh-3208: a constructor with a path for an error's filename.
+    "path": Shape(
+        (),
+        (_path_object, ("apply",)),
+        frozenset({"path"}),
+    ),
+    "path-in-module": Shape(
+        (),
+        (("module", "mod"), _path_object, ("apply",)),
+        frozenset({"path", "module"}),
+        "mod",
     ),
     "members-in-module": Shape(
         (), (*_MOD, *_members(*_M)), _OM | {"members", "enum"}, "mod"
@@ -751,6 +777,17 @@ CASES: "dict[str, dict[str, Case]]" = {
             "method", "o", "m2", "{M}", "--arg-type", "float[]",
             "--return-type", "size_t", "--short-count", "--error",
             "OSError", only=BASE),
+        "error-errno": _case(
+            "method", "o", "m2", "{M}", "--return-type", "int",
+            "--status-return", "--error", "OSError", "--error-errno",
+            only=BASE),
+        "error-filename": _case(
+            "method", "o", "m2", "{M}", "--return-type", "int",
+            "--status-return", "--error", "OSError", "--error-errno",
+            "--error-filename", "path", needs=("path",)),
+        "why-fn": _case(
+            "method", "o", "m2", "{M}", "--return-type", "int",
+            "--status-return", "--why-fn", "why_it_failed", only=BASE),
         "error-on-empty": _case(
             "method", "o", "m2", "{M}", "--param", "x:float[]",
             "--return-type", "float", "--variable-output",

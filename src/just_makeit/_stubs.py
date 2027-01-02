@@ -1411,6 +1411,7 @@ def class_diagnostics(
             C.create_error_message(cfg, obj),
             # gh-2552: the text is the constructor's own when it gives one.
             why=C.object_create_why(cfg, obj),
+            errno=C.create_errno(cfg, obj),  # gh-3208
         ),
         # gh-2534: the class's own properties, so a condition one of them
         # reads is documented by its Python name. `cfg` is the view overlay
@@ -3594,6 +3595,12 @@ def view_overlay(cfg: dict, obj: str, view: dict) -> "tuple[str, dict]":
     overlay["warnings"] = C.view_warnings(view)
     # gh-2552: and `create_why`, which is the view's own and never the
     # parent's -- the binding passes `_why` to the view's create_fn only.
+    # gh-3208: inherited, each on its own.
+    own_errno = C.view_create_errno(view)
+    if own_errno is not None:
+        overlay["create_errno"] = own_errno
+    if "create_filename" in view:
+        overlay["create_filename"] = view["create_filename"]
     overlay.pop("create_why", None)
     if C.view_create_why(view):
         overlay["create_why"] = True

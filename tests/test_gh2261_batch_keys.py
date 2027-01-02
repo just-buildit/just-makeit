@@ -83,6 +83,11 @@ _LOAD_RULES = {
     "short_out",
     "why",
     "status_out",
+    # gh-3208: read where a returned scalar is refused, and a batch returns
+    # an array.
+    "error_errno",
+    "error_filename",
+    "why_fn",
 }
 
 

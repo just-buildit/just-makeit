@@ -497,6 +497,9 @@ def _object_kwargs(cfg: dict, comp: str) -> dict:
         "create_why": C.object_create_why(cfg, comp),
         # gh-3204: manifest-only too.
         "create_nogil": C.object_create_nogil(cfg, comp),
+        # gh-3208: and these two.
+        "create_errno": C._truthy(cfg[comp].get("create_errno")),
+        "create_filename": str(cfg[comp].get("create_filename") or ""),
         # gh-225: pass the RAW depends_on (preserving `{name, link}` tables) so
         # the replayed scaffold re-persists the link flag and the consuming
         # target's link line is regenerated; render paths flatten to names.
@@ -1531,6 +1534,9 @@ def _replay(cfg: dict, temp_root: Path, project_root: Path) -> None:
             count_type=m.get("count_type", ""),
             error_sentinel=m.get("error_sentinel", ""),
             short_count=truthy(m.get("short_count")),  # gh-3207
+            error_errno=truthy(m.get("error_errno")),  # gh-3208
+            error_filename=m.get("error_filename", ""),
+            why_fn=m.get("why_fn", ""),
             result_fields=list(m.get("result_fields", [])),
             max_results=int(m.get("max_results", 64)),
             single=truthy(m.get("single")),
@@ -1736,6 +1742,8 @@ def _replay(cfg: dict, temp_root: Path, project_root: Path) -> None:
                 create_error_message=v.get("create_error_message"),
                 create_why=C.view_create_why(v),  # gh-2552
                 create_nogil=C.view_create_nogil(v),  # gh-3204
+                create_errno=C.view_create_errno(v),  # gh-3208
+                create_filename=v.get("create_filename"),
                 create_core=v.get("create_core", ""),  # gh-2681
                 # gh-2401: the view's own snippet; the parent's is inherited
                 # at render time, never copied onto the row.

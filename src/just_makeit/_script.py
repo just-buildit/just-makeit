@@ -507,6 +507,25 @@ def _create_nogil_note(where: str) -> str:
     return _create_why_note(where).replace("create_why", "create_nogil")
 
 
+def _create_errno_notes(where: str, table: dict) -> "list[str]":
+    """The NOTEs for ``create_errno`` and ``create_filename`` (gh-3208).
+
+    >>> print("".join(_create_errno_notes("[w]", {"create_errno": True})),
+    ...       end="")
+    # NOTE: [w] create_errno = true has no CLI flag — re-add it to
+    # just-makeit.toml and run `just-makeit apply`.
+    """
+    said = []
+    if "create_errno" in table:
+        on = _truthy(table.get("create_errno"))
+        said.append("create_errno = " + ("true" if on else "false"))
+    if "create_filename" in table:
+        said.append(f'create_filename = "{table["create_filename"]}"')
+    return [
+        _create_why_note(where).replace("create_why = true", s) for s in said
+    ]
+
+
 def _status_error_spec(row: dict) -> str:
     """``STATUS:ExcName[:message]`` for one ``status_errors`` row.
 
@@ -739,6 +758,12 @@ def _method_flags(m: dict, module: str | None) -> list[str]:
         parts.append(_flag("--error-sentinel", str(m["error_sentinel"])))
     if _truthy(m.get("short_count")):  # gh-3207
         parts.append(_bool_flag("--short-count"))
+    if _truthy(m.get("error_errno")):  # gh-3208
+        parts.append(_bool_flag("--error-errno"))
+    if m.get("error_filename"):
+        parts.append(_flag("--error-filename", str(m["error_filename"])))
+    if m.get("why_fn"):
+        parts.append(_flag("--why-fn", str(m["why_fn"])))
     if m.get("count_default"):
         parts.append(_flag("--count-default", str(m["count_default"])))
     if m.get("count_name"):
@@ -1323,6 +1348,7 @@ def run(root: Path) -> None:
                 out.append(_create_why_note(f"[[{comp}.views]] {cls!r}"))
             if C.view_create_nogil(v):
                 out.append(_create_nogil_note(f"[[{comp}.views]] {cls!r}"))
+            out += _create_errno_notes(f"[[{comp}.views]] {cls!r}", v)
             # gh-509: the view's OWN warnings, reusing the object-warning
             # flag builder plus --view (mirrors the members above).
             for w in C.view_warnings(v):
@@ -1487,6 +1513,7 @@ def run(root: Path) -> None:
     for comp in C.components(cfg):
         if C.object_create_nogil(cfg, comp):
             err_lines.append(_create_nogil_note(f"[{comp}]"))
+        err_lines += _create_errno_notes(f"[{comp}]", cfg[comp])
         held = cfg[comp].get("stream_block_default")
         if isinstance(held, dict):
             err_lines.append(

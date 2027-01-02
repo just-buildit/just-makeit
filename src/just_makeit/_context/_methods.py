@@ -65,6 +65,8 @@ from ._diagnostics import (
     _raise_pair as raise_pair_of,
     _at,
     _c_string_literal,
+    ERRNO_LOCAL,
+    FILENAME_FIELD,
     _rc_raise_c,
     STATUS_DECL,
     WHY_DECL,
@@ -74,12 +76,18 @@ from ._diagnostics import (
     empty_is_none,
     empty_is_none_doc,
     empty_raise_c,
+    errno_call_c,
+    errno_raise_c,
     fixed_result_ann,
+    kept_filename,
     fixed_result_parts as _fixed_result_parts,
     optional_ann,
     getter_prototype,
     method_status,
     method_why,
+    method_why_arg,
+    saves_errno,
+    why_fn_c,
     property_declared_raise,
     reason_raise_c,
     short_count_input,
@@ -415,6 +423,71 @@ def release_create_ctx(ctx: dict, nogil: bool) -> dict:
     return ctx
 
 
+def errno_create_ctx(
+    ctx: dict, errno: dict, destroy: dict, methods: "list[dict]"
+) -> dict:
+    """The slots of *ctx* that keep the object's path and ``create()``'s
+    ``errno`` (gh-3208).
+
+    The constructor's path param that *errno*, *destroy* or one of *methods*
+    names (`kept_filename`), if any: the binding keeps it as `str` in
+    `FILENAME_FIELD`, what ``e.filename`` is for every file Python opens
+    itself. A path that cannot be decoded is left out of the error rather
+    than made one. *errno* is the constructor's keys in a method's spelling.
+
+    Called after `release_create_ctx`, so a released call saves ``errno``
+    inside the block.
+
+    Examples
+    --------
+    >>> ctx = {"init_parse_block": "", "array_args_parse_block": "",
+    ...        "create_line": "    self->handle = a_create();\\n",
+    ...        "capsule_owner_fields": "", "capsule_owner_free": ""}
+    >>> same = errno_create_ctx(dict(ctx), {}, {}, [])
+    >>> same == ctx
+    True
+    >>> out = errno_create_ctx(ctx, {"error_errno": True}, {}, [])
+    >>> print(out["init_parse_block"] + out["create_line"], end="")
+        int _jm_errno = 0;
+        errno = 0;
+        self->handle = a_create();
+        _jm_errno = errno;
+    """
+    filename = kept_filename([errno, destroy, *methods])
+    if filename:
+        ctx["capsule_owner_fields"] += (
+            f"    PyObject *{FILENAME_FIELD};  /* gh-3208: e.filename */\n"
+        )
+        ctx["capsule_owner_free"] += (
+            f"    Py_XDECREF(self->{FILENAME_FIELD});\n"
+        )
+        ctx["init_parse_block"] += (
+            f"    Py_XSETREF(self->{FILENAME_FIELD},\n"
+            f"               PyUnicode_DecodeFSDefaultAndSize(\n"
+            f"                   PyBytes_AS_STRING({filename}),\n"
+            f"                   PyBytes_GET_SIZE({filename})));\n"
+            f"    if (!self->{FILENAME_FIELD})\n"
+            "        PyErr_Clear();\n"
+        )
+    if not saves_errno(errno):
+        return ctx
+    ctx["init_parse_block"] += f"    int {ERRNO_LOCAL} = 0;\n"
+
+    def _saved(m: "re.Match[str]") -> str:
+        return errno_call_c(m.group(0) + "\n", m.group("pad"))[:-1]
+
+    target = NEW_STATE if NEW_STATE in ctx["create_line"] else "self->handle"
+    for slot in ("array_args_parse_block", "create_line"):
+        at = NEW_STATE if NEW_STATE in ctx[slot] else target
+        ctx[slot] = re.sub(
+            rf"^(?P<pad> *){re.escape(at)} = .+;$",
+            _saved,
+            ctx[slot],
+            flags=re.MULTILINE,
+        )
+    return ctx
+
+
 def _nogil_call(
     decl: str,
     var: str,
@@ -427,6 +500,7 @@ def _nogil_call(
     status: str,
     exclusive: str,
     gone: str = "destroyed",
+    errno: bool = False,
 ) -> str:
     """Emit ``<decl> <var> = <call>;``, with the GIL released when *nogil*.
 
@@ -490,6 +564,9 @@ def _nogil_call(
     (`append_tail`) and `STATUS_DECL` lands beside `WHY_DECL`, outside the
     released block, so the cause is read with the GIL held too.
 
+    gh-3208: *errno* saves the call's ``errno`` in `ERRNO_LOCAL`
+    (`errno_call_c`), inside the released block under *nogil*.
+
     Examples
     --------
     >>> print(_nogil_call("int", "_rc", "k(self->handle)", False,
@@ -529,7 +606,10 @@ def _nogil_call(
         again += f"    {WHY_DECL}\n" if why else ""
     if not nogil:
         lead = f"{decl} {var} = " if var else ""
-        return f"{again}    {lead}{call_expr};\n"
+        call = f"    {lead}{call_expr};\n"
+        if errno:
+            call = f"    int {ERRNO_LOCAL};\n" + errno_call_c(call)
+        return again + call
     stmt = f"{var} = " if var else ""
     hoist, rewritten = _hoist_for_nogil(call_expr)
     h_decl, rewritten = _inflight.hoist_handle(rewritten)
@@ -540,9 +620,16 @@ def _nogil_call(
         "     * teardown waits for a running call (gh-2272). */\n"
         f"{hoist}"
         + (f"    {decl} {var};\n" if var else "")
+        + (f"    int {ERRNO_LOCAL};\n" if errno else "")
         + h_decl
         + _inflight.busy(owner, exclusive, release)
-        + _inflight.region(owner, f"    {stmt}{rewritten};\n", release=release)
+        + _inflight.region(
+            owner,
+            errno_call_c(f"    {stmt}{rewritten};\n")
+            if errno
+            else f"    {stmt}{rewritten};\n",
+            release=release,
+        )
     )
 
 
@@ -611,6 +698,7 @@ def _count_refusal_c(
     *,
     status: str,
     count: str = "n_out",
+    handle: str = "self->handle",
 ) -> str:
     """A returned count's declared refusal value (gh-2012, gh-2559).
 
@@ -654,6 +742,10 @@ def _count_refusal_c(
     set (a Ctrl-C during its wait) is the call's outcome and goes first;
     under ``nogil`` `_inflight.closing` has already asked.
 
+    gh-3208: on the scalar shapes the refusal first asks the method's
+    ``why_fn`` about *handle*, and raises with the saved ``errno``
+    (`errno_raise_c`) when there is one.
+
     Empty when the method declares none, so its binding is unchanged.
     """
     body = len(pad) + 4
@@ -680,12 +772,13 @@ def _count_refusal_c(
         return (
             f"{pad}if ({count} == ({sentinel})) {{\n"
             f"{held}"
+            + why_fn_c(m, handle, body)
             + empty_raise_c(
                 *raise_pair_of(m, name),
                 indent=body + 16,
                 pad=body,
                 why=method_why(m),
-                status=status,
+                status=status + _errno_block(m),
             )
             + f"{pad}}}\n"
         )
@@ -708,12 +801,36 @@ def _count_refusal_c(
             f"{held}"
             f"{lead}if (PyErr_Occurred())\n"
             f"{lead}    return NULL;\n"
+            + why_fn_c(m, handle, body)
             + _at(status, body)
+            + errno_raise_c(
+                m,
+                why,
+                text=(
+                    "PyUnicode_FromFormat(\n"
+                    f'{" " * (body + 19)}"%s: took %zu of %zu",\n'
+                    + _c_string_literal(message, body + 19)
+                    + f",\n{' ' * (body + 19)}{count}, {length})"
+                ),
+                pad=body,
+                filename=bool(m.get("error_filename")),
+            )
             + reason_raise_c(raised, why, body, category)
             + f"{lead}return NULL;\n"
             f"{pad}}}\n"
         )
     return ""
+
+
+def _errno_block(m: dict) -> str:
+    """`errno_raise_c` for method *m*, whose own text is the declared
+    ``error_message`` (gh-3208)."""
+    return errno_raise_c(
+        m,
+        method_why(m),
+        message=str(m.get("error_message") or ""),
+        filename=bool(m.get("error_filename")),
+    )
 
 
 def _single_kernel_block(
@@ -1236,7 +1353,7 @@ def _bench_method_block(
         borrow=borrow_m,
         c_fn=m.get("fn", ""),
         csym=csym,
-        why=bool(method_why(m)),
+        why=bool(method_why_arg(m)),
         status_out=bool(method_status(m)),
     )
     kernel = _prototype_params(proto)
@@ -2930,7 +3047,10 @@ def make_methods_ctx(
         status_return: bool = truthy(m.get("status_return", False))
         # gh-2574: the C local a refusal's sentence is in, or "" -- handed
         # to every kernel call (`_nogil_call`) and every refusal's raise.
-        _mwhy = method_why(m)
+        _mwhy = method_why_arg(m)
+        # gh-3208: what the raise reads, which `why_fn` fills too.
+        _mwhy_said = method_why(m)
+        _merrno = saves_errno(m)
         # gh-2584: the local a refused count's cause is in, or "" -- handed
         # to every kernel call -- and the switch its `status_errors` rows
         # render on it, handed to every count refusal's raise.
@@ -2944,6 +3064,7 @@ def make_methods_ctx(
         )
         _mslots = _borrow.message_slots(m, csym, properties, _saved)
         _mstatus_sw = _borrow.status_out_switch_c(m, name, _mslots)
+        _mhandle = _saved or _st
         # gh-805 §B: the int return is a VALUE unless it is negative, in
         # which case it is an error code — `open`/`read`/`snprintf` and every
         # registry-style lookup work this way. Distinct from `status_return`,
@@ -5650,11 +5771,17 @@ def make_methods_ctx(
                         why=_mwhy,
                         status=_mstatus,
                         exclusive=_mexcl,
+                        errno=_merrno,
                         release=" ".join(_p_cleanup.split()),
                     )
                     + f"{_p_cleanup}"
                     f"    if (_rc < 0) {{\n"
-                    + _rc_raise_c(*_raise_pair, why=_mwhy, status=_mstatus_sw)
+                    + why_fn_c(m, _mhandle)
+                    + _rc_raise_c(
+                        *_raise_pair,
+                        why=_mwhy_said,
+                        status=_mstatus_sw + _errno_block(m),
+                    )
                     + "    }\n"
                     + _keep
                     + f"    return {ret_meta['to_py']('_rc')};\n"
@@ -5753,6 +5880,7 @@ def make_methods_ctx(
                     why=_mwhy,
                     status=_mstatus,
                     exclusive=_mexcl,
+                    errno=_merrno,
                     release=(
                         " ".join(_p_cleanup.split())
                         + (" Py_DECREF(_out);" if out_type else "")
@@ -5761,6 +5889,7 @@ def make_methods_ctx(
                 _check_c = (
                     "    if (_rc != 0) {\n"
                     + ("        Py_DECREF(_out);\n" if out_type else "")
+                    + why_fn_c(m, _mhandle)
                     # gh-2470: a declared status -> exception row raises
                     # first; a status with no row falls out of the switch
                     # into the method's own raise, unchanged.
@@ -5768,9 +5897,10 @@ def make_methods_ctx(
                         _borrow.status_rows(m),
                         name,
                         _mslots,
-                        _mwhy,
+                        _mwhy_said,
                     )
-                    + _rc_raise_c(*_raise_pair, why=_mwhy)
+                    + _errno_block(m)
+                    + _rc_raise_c(*_raise_pair, why=_mwhy_said)
                     + "    }\n"
                     if status_return
                     else ""
@@ -5826,6 +5956,7 @@ def make_methods_ctx(
                         why=_mwhy,
                         status=_mstatus,
                         exclusive=_mexcl,
+                        errno=_merrno,
                         release=" ".join(_p_cleanup.split()),
                     )
                     + f"{_p_cleanup}"
@@ -5835,7 +5966,13 @@ def make_methods_ctx(
                     # which keeps only what a call that did not refuse
                     # was handed.
                     + _count_refusal_c(
-                        m, name, "", "    ", count=_res, status=_mstatus_sw
+                        m,
+                        name,
+                        "",
+                        "    ",
+                        count=_res,
+                        status=_mstatus_sw,
+                        handle=_mhandle,
                     )
                     + f"{_keep}"
                     f"    return {ret_expr};\n"
@@ -5850,6 +5987,7 @@ def make_methods_ctx(
                         why=_mwhy,
                         status=_mstatus,
                         exclusive=_mexcl,
+                        errno=_merrno,
                         release=" ".join(_p_cleanup.split()),
                     )
                     + f"{_p_cleanup}"

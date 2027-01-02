@@ -312,10 +312,12 @@ aliases       = ["destroy"]    # extra names bound to the same C function
 returns       = "int"          # non-zero rc raises
 error         = "OSError"      # exception class (default RuntimeError)
 error_message = "failed to finalise the capture"
+error_errno   = true           # the OSError carries errno (gh-3208)
+error_filename = "path"        # and this constructor path as its filename
 exit          = "flush"        # __exit__ calls this method instead (see below)
 ```
 
-Manifest-only — there is no CLI flag (six interacting keys is not a CLI
+Manifest-only — there is no CLI flag (interacting keys are not a CLI
 shape; `package` set the same precedent). Edit the TOML and run `jm apply`.
 
 #### `exit` — when finalize and free are separable
@@ -362,7 +364,8 @@ hole at collection — so when `[<obj>.destroy]` states no `error` or
 `error_message` of its own, both are taken from the named finalizer. Without
 that, the minimal declaration above would raise `ValueError: the capture has a hole` from `__exit__` and `RuntimeError: dp_tlm_capture_destroy reported failure` from the GC path, for the same hole.
 
-Each key is inherited on its own (gh-864): declaring `error` alone keeps the
+`error_errno` and `error_filename` are taken from it too, while the class is
+`OSError`. Each key is inherited on its own (gh-864): declaring `error` alone keeps the
 finalizer's `error_message`, and vice versa, so a teardown that genuinely
 needs to say something different still can.
 

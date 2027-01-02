@@ -156,6 +156,8 @@ def run(
     create_error_message: str | None = None,
     create_why: bool = False,
     create_nogil: bool = False,
+    create_errno: "bool | None" = None,
+    create_filename: "str | None" = None,
     create_core: str = "",
     init_post_parse: str = "",
     from_apply: bool = False,
@@ -415,6 +417,11 @@ def run(
     # gh-3204: the view's create_fn runs with the GIL released. The same.
     if create_nogil:
         view_entry["create_nogil"] = True
+    # gh-3208: inherited, so an explicit "no" is kept as written.
+    if create_errno is not None:
+        view_entry["create_errno"] = create_errno
+    if create_filename is not None:
+        view_entry["create_filename"] = create_filename
     # gh-2401: the view's own `tp_init` snippet (`_config.
     # view_init_post_parse`). Manifest-only, so only the replay passes it.
     if init_post_parse:

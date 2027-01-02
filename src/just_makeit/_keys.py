@@ -106,6 +106,10 @@ OBJECT_KEYS = frozenset(
         "create_why",
         # gh-3204: the constructor runs with the GIL released.
         "create_nogil",
+        # gh-3208: a refused create()'s OSError carries `errno`, and the path
+        # param named here as its filename.
+        "create_errno",
+        "create_filename",
         "init_post_parse",
         "depends_on",
         "extra_link_libs",
@@ -177,6 +181,9 @@ VIEW_KEYS = frozenset(
         "create_why",
         # gh-3204: `create_fn` runs with the GIL released.
         "create_nogil",
+        # gh-3208: inherited with the parent's `create_error`.
+        "create_errno",
+        "create_filename",
         # gh-2401: the view's own `tp_init` snippet; inherited from the
         # parent only while the view inherits its `init_params`
         # (`_config.view_init_post_parse`).
@@ -427,6 +434,12 @@ METHOD_KEYS = frozenset(
         "error_negative",
         "error",
         "error_message",
+        # gh-3208: an OSError carries the call's `errno`, and the path param
+        # of the constructor named here as its filename.
+        "error_errno",
+        "error_filename",
+        # gh-3208: the C function asked for the sentence after a failure.
+        "why_fn",
         # gh-2574: the kernel takes a trailing `const char **why`, and a
         # refusal raises the sentence it wrote.
         "why",
@@ -1908,6 +1921,7 @@ FLAG_KEYS = frozenset(
         "step_delegates_to_steps",
         "create_why",
         "create_nogil",
+        "create_errno",
         # a module
         "no_generate",
         "functions_in_core",
@@ -1942,6 +1956,7 @@ FLAG_KEYS = frozenset(
         "nogil",
         "status_return",
         "error_negative",
+        "error_errno",
         "short_count",
         # a property, a module function
         "field",

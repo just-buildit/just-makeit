@@ -74,6 +74,9 @@ def run(args: list[str]) -> None:
     count_type = ""
     error_sentinel = ""
     short_count = False
+    error_errno = False
+    error_filename = ""
+    why_fn = ""
     none_on_empty = False
     strict = False
     releases: list[str] = []
@@ -286,6 +289,26 @@ def run(args: list[str]) -> None:
             i += 1
         elif tok == "--short-count":  # gh-3207
             short_count = True
+            i += 1
+        elif tok == "--error-errno":  # gh-3208
+            error_errno = True
+            i += 1
+        elif tok == "--error-filename":
+            i += 1
+            if i >= len(remaining):
+                print(
+                    "error: --error-filename requires an init param name",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+            error_filename = remaining[i]
+            i += 1
+        elif tok == "--why-fn":
+            i += 1
+            if i >= len(remaining):
+                print("error: --why-fn requires a name", file=sys.stderr)
+                sys.exit(1)
+            why_fn = remaining[i]
             i += 1
         # gh-823 Ask D: `status_return` was manifest-only, so `jm script`
         # replayed a project WITHOUT it — the gh-808 divergence class, and it
@@ -951,6 +974,9 @@ def run(args: list[str]) -> None:
         count_type=count_type,
         error_sentinel=error_sentinel,
         short_count=short_count,
+        error_errno=error_errno,
+        error_filename=error_filename,
+        why_fn=why_fn,
         none_on_empty=none_on_empty,
         strict=strict,
         releases=releases or None,

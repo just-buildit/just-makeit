@@ -2363,6 +2363,8 @@ def run(
     create_fn: str | None = None,
     create_why: bool = False,  # gh-2552: see `_object.run`
     create_nogil: bool = False,  # gh-3204: the same
+    create_errno: bool = False,  # gh-3208: the same
+    create_filename: str = "",
     destroy: "dict | None" = None,
     # gh-1172: manifest-only (no `jm object --doc`), forwarded by
     # `_object.run` so `jm apply`'s replay re-persists it. The peer save in
@@ -3057,6 +3059,8 @@ def run(
         serializable_=serializable,
         exclusive_=exclusive,
         create_nogil_=create_nogil,
+        create_errno_=create_errno,
+        create_filename_=create_filename,
         set_state_status_errors_=set_state_status_errors,
         streamable_=streamable,
         async_stream_=async_stream,

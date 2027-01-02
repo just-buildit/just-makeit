@@ -285,9 +285,16 @@ def component_ctx(
             create_fn=C.object_create_fn(cfg, object_name),
             csym=ctx["csym"],
             why=C.object_create_why(cfg, object_name),  # gh-2552
+            errno=C.create_errno(cfg, object_name),  # gh-3208
         )
     )
     Ctx.release_create_ctx(ctx, C.object_create_nogil(cfg, object_name))
+    Ctx.errno_create_ctx(
+        ctx,
+        C.create_errno(cfg, object_name),
+        C.destroy_spec(cfg, object_name),
+        C.methods(cfg, object_name),
+    )
     # gh-541/gh-544: the declared destructor contract. Regenerated from the
     # manifest on every pass — the hand-written close()/__exit__ this replaces
     # was silently dropped by exactly this render.

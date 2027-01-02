@@ -1877,6 +1877,7 @@ AUTHOR_NAMED_KEYS = (
     "writable_fn",
     "bridge_fn",
     "bridge_error_fn",
+    "why_fn",
     "coerce_str_fn",
     "get_fn",
     "set_fn",

@@ -82,6 +82,9 @@ timing every declared method it can.
 | `--max-out-arg NAME`          | Also pass the parameter NAME to the capacity function, for an output whose length depends on it (repeatable, gh-3171). See [below](#an-output-sized-by-more-than-its-input).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `--error-negative`            | The `int` return is a **value** unless it is negative, in which case it is an error code and the method raises. Distinct from `--status-return`, where the int carries nothing but status. Signed integer return types only; on a `--variable-output` method the value is the count, so the signed type is `--count-type` (gh-2012). Persists as `error_negative = "true"`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `--short-count`               | The `size_t` return counts the elements taken from the one array input: fewer than it holds raises `--error`. See [A count that must be complete](#a-count-that-must-be-complete-short-count). Persists as `short_count = true`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `--error-errno`               | With `--error OSError`: the exception carries the `errno` the C call left, and its text ends with the system's reason. See [An `OSError` that says which one](#an-oserror-that-says-which-one-error-errno). Persists as `error_errno = true`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `--error-filename NAME`       | The constructor's `path` parameter that exception gives as its `filename`. Persists as `error_filename = "…"`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `--why-fn SYMBOL`             | The C function, `const char *fn(const state *)`, asked for the sentence after a failed call. Persists as `why_fn = "…"`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `--status-return`             | The integer return carries **only** status (0 = ok): the binding raises on non-zero, so no status code reaches Python, and the method returns its outputs — an `--out-type` array, `--multi-output` values (a tuple when several) — or `None` when it has none. Mutually exclusive with `--error-negative`, which is for an int that is both a value and an error channel. Needs an integer `--return-type`, and a fixed-output method: a `--variable-output` or list-of-records kernel returns its count, a `--single` one its record and a `--borrow` its pointer, so those are refused (gh-2250). Persists as `status_return = "true"`.                                                                                                                                                                                                                                                                                          |
 | `--manual-stub`               | This method's C binding is already **hand-written** in a sacred `_ext_<obj>_extra.c` fragment. jm declares nothing for it and only preserves its `.pyi` placeholder verbatim across regeneration (gh-428). Persists as `manual_stub = "true"`. Its method-table row comes from an [`[[<obj>.extra_methods]]`](../configuration.md#componentextra_methods-entries) row of the same name, whose stub replaces the placeholder (gh-1997).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `--error EXC`                 | Exception a declared failure raises (`--error-negative`, `--status-return`, `--error-on-empty`, `--error-sentinel`; default `ValueError`); one of jm's [error categories](#just-makeit-error). Persists as `error = "…"`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
@@ -534,6 +537,44 @@ Ctrl-C during its wait, is raised ahead of this one.
 The method returns `size_t` and takes exactly one array input. Another reading
 of the same return (`--status-return`, `--error-sentinel`, ...) is refused. With
 `elements_per_sample` both numbers count samples, as the C function does.
+
+#### An `OSError` that says which one (`--error-errno`)
+
+A C function that fails on a file leaves the cause in `errno`. Without it the
+caller gets an `OSError` with no number, and cannot tell a full disk from a
+missing folder. `--error-errno` (`error_errno = true`, gh-3208) saves `errno`
+straight after the call, and the exception carries it:
+
+```sh
+just-makeit method writer put --arg-type float[] --return-type size_t \
+    --short-count --error OSError --error-errno --error-filename path \
+    --why-fn dp_writer_error
+```
+
+```text
+>>> w.put(block)
+OSError: [Errno 28] the file holds its first 12436 samples: No space left on device: 'capture.iq'
+```
+
+- Python picks the subclass from the number, as for its own files: a missing
+    file is a `FileNotFoundError`.
+- `--error-filename NAME` fills `e.filename` with the constructor's `path`
+    parameter of that name.
+- `--why-fn SYMBOL` names the C function that knows the reason. It is asked
+    only after a failure, and its text is copied at once. NULL means no reason,
+    and `--error-message` stands in. Unlike [`--why`](#a-method-can-name-its-refusal-why)
+    it leaves the kernel's own signature alone.
+- The text is that sentence or the message, then the system's reason. With
+    neither it is the system's reason alone.
+- When the call left `errno` at 0, the error is the one raised without the key,
+    and a sentence from `--why-fn` stands alone. A `status_errors` row is raised
+    first, whatever `errno` says.
+
+It is read where a returned scalar is refused: `--status-return`,
+`--error-negative`, `--error-sentinel` and `--short-count`. A teardown takes
+the first two keys in
+[`[<obj>.destroy]`](../declarative-scaffolding.md#naming-and-failing-the-destructor-objdestroy),
+and a constructor as [`create_errno`](#a-constructor-that-fails-on-a-file-create_errno).
 
 #### A method can name its refusal (`--why`)
 
@@ -990,6 +1031,28 @@ the binding raises `KeyboardInterrupt` instead of the constructor's own error.
 `create()` runs with the GIL held, so other Python threads stand still
 meanwhile, unless the object declares
 [`create_nogil`](#a-constructor-that-waits-create_nogil).
+
+#### A constructor that fails on a file (`create_errno`)
+
+`create_errno = true` (gh-3208) makes the `create_error` of a refused
+constructor carry `errno`, and `create_filename` names the `path` parameter it
+gives as its filename. Both are manifest only:
+
+```toml
+[writer]
+create_error = "OSError"
+create_error_message = "the capture does not open"
+create_errno = true
+create_filename = "path"
+```
+
+```text
+>>> Writer("no/such/folder/a.iq")
+FileNotFoundError: [Errno 2] the capture does not open: No such file or directory: 'no/such/folder/a.iq'
+```
+
+A view inherits them with its parent's `create_error`. Methods do the same with
+[`--error-errno`](#an-oserror-that-says-which-one-error-errno).
 
 #### A constructor that waits (`create_nogil`)
 

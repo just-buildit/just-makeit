@@ -140,6 +140,15 @@ return_type = "float"
 variable_output = true
 consumed_fn = "p_r_rec_used"
 nogil = true
+
+[[r.methods]]
+name = "fsync"
+arg_type = "void"
+return_type = "int"
+status_return = true
+error = "OSError"
+error_errno = true
+why_fn = "p_r_reason"
 """
 
 
@@ -184,6 +193,7 @@ def _rich(proj: Path) -> None:
     decls = (
         "size_t p_r_rec_used(const p_r_state_t *state);\n"
         "size_t p_r_rec_max_out(p_r_state_t *state, size_t n_in);\n"
+        "const char *p_r_reason(const p_r_state_t *state);\n"
     )
     h.write_text(text[:cut] + decls + text[cut:], encoding="utf-8")
 

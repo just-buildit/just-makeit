@@ -227,6 +227,19 @@ OBJECT_ROWS: dict[str, Row] = {
     ),
     "create_why": Row(_set(create_why=True), prep=_ERROR),
     "create_nogil": Row(_set(create_nogil=True)),
+    "create_errno": Row(
+        _set(create_errno=True),
+        prep=_set(create_error="OSError", create_error_message="refused"),
+    ),
+    "create_filename": Row(
+        _set(create_filename="path"),
+        prep=_set(
+            create_error="OSError",
+            create_error_message="refused",
+            create_errno=True,
+            init_params=[{"name": "path", "type": "path"}],
+        ),
+    ),
     "init_post_parse": Row(
         _set(init_post_parse="    if (poly == 0)\n        poly = 7;\n")
     ),

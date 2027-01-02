@@ -238,6 +238,13 @@ Commands:
                                 ValueError); one of jm's error categories.
     --error-message TEXT        Text for that exception; jm appends (rc=%d)
                                 where there is a code to append.
+    --error-errno               With --error OSError: the exception carries the
+                                errno the C call left, and its text ends with
+                                the system's reason.
+    --error-filename NAME       The constructor's path parameter that exception
+                                gives as its filename.
+    --why-fn SYMBOL             The C function, const char *fn(const state *),
+                                asked for the sentence after a failed call.
     --count-default EXPR        C expression seeding the synthesized leading count
                                 argument of a void-input --variable-output method,
                                 e.g. "state->num_taps". Its default IS the zero-arg
