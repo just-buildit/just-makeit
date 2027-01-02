@@ -50,6 +50,7 @@ from . import _report
 from . import _retain
 from . import _render as R
 from ._context._destroy import PARK_FIELD
+from ._context._diagnostics import WHY_LOCAL
 from ._context._parse import INT_RANGE_GUARD_RE, REQUIRED_CAPSULE_RE
 
 # PyMethodDef / PyGetSetDef doc field is the 4th element (0-based index 3) in
@@ -1465,6 +1466,10 @@ def _refusal_values(code: str) -> "set[str]":
     return out
 
 
+#: The reason asked of a ``why_fn`` after a failed call (gh-3208): `WHY_LOCAL`
+#: declared with a call's answer, where a ``why`` kernel declares it NULL.
+_WHY_FN_RE = re.compile(rf"\b{WHY_LOCAL}\s*=\s*\w+\s*\(")
+
 #: A list-of-records result sized by its capacity function (gh-2184): the
 #: capacity CALL assigned to the bound `_records_buffer_c` declares
 #: (``_cap_need = (size_t)(<fn>(...))``, through `_coerce.output_size_c`),
@@ -1683,6 +1688,25 @@ _FEATURE_MARKERS = {
         safety=True,
         form="if (n_out == <sentinel>) {...}, if (_rc < 0) {...} or "
         "if (y < <input>_len) {...}",
+    ),
+    # gh-3208: two manifest declarations, each added after the fragment was
+    # rendered. Named for what the caller is left without.
+    "errno": _Feature(
+        ("jm_oserror",),
+        "the manifest declares error_errno and this fragment does not save "
+        "the call's errno, so its OSError has no number and is never a "
+        "FileNotFoundError or the like",
+        safety=True,
+        form="errno = 0; <call>; _jm_errno = errno; and jm_oserror(...) in "
+        "the failure branch",
+    ),
+    "why-fn": _Feature(
+        (_WHY_FN_RE,),
+        "the manifest declares why_fn and this fragment does not ask it, so "
+        "the error does not say what the C library knows",
+        safety=True,
+        form="const char *_why = <why_fn>(self->handle); in the failure "
+        "branch",
     ),
     # gh-2184: not a manifest key -- the AUTHOR's `<c>_<m>_max_out`, declared
     # in the sacred header after the fragment was rendered. Named for its
@@ -3277,6 +3301,67 @@ class _InitParts(NamedTuple):
     #: Whether a create() call runs with the GIL released, in jm's own
     #: spelling (``"jm"``), another (``"own"``), or not (``""``) (gh-3204).
     nogil: str
+    #: What of ``create_errno`` and the kept path is here (gh-3208).
+    errno: tuple
+
+
+def _without_errno(toks: "list[str]") -> "tuple[list[str], tuple]":
+    """*toks* without what `_methods.errno_create_ctx` adds (gh-3208).
+
+    Asked before `_unreleased`, since a released call saves ``errno`` inside
+    its block. The statements are taken for jm's only beside jm's own local.
+
+    Returns the tokens and what was found: ``"errno"``, and the path param
+    the object keeps.
+
+    Examples
+    --------
+    >>> from just_makeit._context._methods import errno_create_ctx
+    >>> ctx = dict.fromkeys(("init_parse_block", "array_args_parse_block",
+    ...     "capsule_owner_fields", "capsule_owner_free"), "")
+    >>> ctx["create_line"] = "    self->handle = w_create(p);\\n"
+    >>> plain = _c_tokens(ctx["create_line"])
+    >>> out = errno_create_ctx(
+    ...     ctx, {"error_errno": True, "error_filename": "path"}, {}, [])
+    >>> toks = _c_tokens(out["init_parse_block"] + out["create_line"])
+    >>> _without_errno(toks) == (plain, ("filename path", "errno"))
+    True
+    >>> _without_errno(_c_tokens("errno = 0;"))
+    (['errno', '=', '0', ';'], ())
+    """
+    from ._context._diagnostics import ERRNO_LOCAL, FILENAME_FIELD
+
+    found: "list[str]" = []
+    keep = _c_tokens(f"Py_XSETREF(self->{FILENAME_FIELD},")
+    clear = _c_tokens(f"if (!self->{FILENAME_FIELD}) PyErr_Clear();")
+    for i in range(len(toks)):
+        if toks[i : i + len(keep)] != keep:
+            continue
+        end = _closing(toks, i + 1) + 2  # past the `;`
+        if end > 1 and toks[end : end + len(clear)] == clear:
+            at = toks.index("PyBytes_AS_STRING", i)
+            found.append(f"filename {toks[at + 2]}")
+            toks = toks[:i] + toks[end + len(clear) :]
+        break
+    decl = _c_tokens(f"int {ERRNO_LOCAL} = 0;")
+    if not any(toks[i : i + len(decl)] == decl for i in range(len(toks))):
+        return toks, tuple(found)
+    found.append("errno")
+    for stmt in (
+        decl,
+        _c_tokens("errno = 0;"),
+        _c_tokens(f"{ERRNO_LOCAL} = errno;"),
+    ):
+        out: "list[str]" = []
+        i = 0
+        while i < len(toks):
+            if toks[i : i + len(stmt)] == stmt:
+                i += len(stmt)
+                continue
+            out.append(toks[i])
+            i += 1
+        toks = out
+    return toks, tuple(found)
 
 
 def _unreleased(toks: "list[str]") -> "tuple[list[str], bool]":
@@ -3359,6 +3444,8 @@ def _init_parts(body: str) -> _InitParts:
 
     A create() call jm released the GIL around (``create_nogil``, gh-3204) is
     read as the plain call (`_unreleased`), and *nogil* says it was released.
+    What ``create_errno`` and a kept path add is taken out too, and *errno*
+    says what there was (`_without_errno`, gh-3208).
     Three things in a constructor are rendered from the diagnostic keys
     alone: the create-failure block (``create_error``,
     ``create_error_message``, gh-482), the post-construction warnings
@@ -3390,7 +3477,8 @@ def _init_parts(body: str) -> _InitParts:
 
     fail_head, warn_head = _diagnostic_shapes()
     why_decl, why_arg = _c_tokens(WHY_DECL), _c_tokens(WHY_C_ARG)
-    toks, released = _unreleased(_c_tokens(body))
+    toks, errno = _without_errno(_c_tokens(body))
+    toks, released = _unreleased(toks)
     nogil = (
         "jm"
         if released
@@ -3436,7 +3524,7 @@ def _init_parts(body: str) -> _InitParts:
         rest.append(toks[i])
         i += 1
     return _InitParts(
-        tuple(rest), tuple(fail), tuple(warns), tuple(why), nogil
+        tuple(rest), tuple(fail), tuple(warns), tuple(why), nogil, errno
     )
 
 
@@ -3575,18 +3663,27 @@ def _is_rendered_fail(stmt: tuple) -> bool:
     False
     """
     from ._context._diagnostics import (
+        FILENAME_FIELD,
         WHY_LOCAL,
         make_errors_ctx,
         pending_error_c,
     )
 
     cats = {t for t in stmt if t.startswith("PyExc_")}
-    lits = [t for t in stmt if t[:1] == '"']
+    errno = {}
+    if "jm_oserror" in stmt:  # gh-3208
+        errno = {"error_errno": True, "error_filename": FILENAME_FIELD in stmt}
+    lits = [t for t in stmt if t[:1] == '"' and not (errno and t == '"%s"')]
     if len(cats) != 1 or len(set(lits)) != 1:
         return False
     (cat,) = cats
     ref = make_errors_ctx(
-        "x", cat[len("PyExc_") :], "m", csym="x", why=WHY_LOCAL in stmt
+        "x",
+        cat[len("PyExc_") :],
+        "m",
+        csym="x",
+        why=WHY_LOCAL in stmt,
+        errno=errno,
     )["create_fail_block"]
     return any(
         _with_literal(_c_tokens(r), lits[0]) == stmt
@@ -3753,6 +3850,11 @@ def init_diagnostics_drift(
             + " in the manifest, "
             + ("on" if e.why else "off")
             + " here"
+        )
+    if e.errno != r.errno:
+        detail.append(
+            f"the constructor keeps {', '.join(e.errno) or 'no errno'}, the "
+            f"manifest says {', '.join(r.errno) or 'no errno'}"
         )
     # An author's own release is theirs, whatever the manifest says.
     if e.nogil != r.nogil and e.nogil != "own":

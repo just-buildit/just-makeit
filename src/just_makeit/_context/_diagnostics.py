@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import re
 import textwrap
+from collections.abc import Iterable
 
 from .. import _csym as CSYM
 from .._keys import truthy
@@ -515,6 +516,261 @@ def method_status(m: dict) -> str:
     return STATUS_LOCAL if truthy(m.get("status_out")) else ""
 
 
+#: The local a call's ``errno`` is saved in, before anything else can
+#: change it (gh-3208).
+ERRNO_LOCAL = "_jm_errno"
+
+#: The binding-side field an object keeps its path in, for ``e.filename``:
+#: the constructor's ``path`` param as `str`, or NULL (gh-3208).
+FILENAME_FIELD = "_jm_filename"
+
+
+def saves_errno(table: dict) -> bool:
+    """Whether *table* -- a method, a ``destroy`` table -- declares
+    ``error_errno`` (gh-3208).
+
+    >>> saves_errno({"error_errno": True}), saves_errno({})
+    (True, False)
+    """
+    return truthy(table.get("error_errno"))
+
+
+def errno_call_c(stmt: str, pad: str = "    ") -> str:
+    """*stmt*, a kernel call, with ``errno`` cleared before and saved after.
+
+    Cleared, so an old value is never reported as this call's; saved at
+    once, and inside a released region, since taking the GIL back may change
+    it (gh-3208). `ERRNO_LOCAL` is declared by the caller.
+
+    >>> print(errno_call_c("    y = f(h);\\n"), end="")
+        errno = 0;
+        y = f(h);
+        _jm_errno = errno;
+    """
+    return f"{pad}errno = 0;\n{stmt}{pad}{ERRNO_LOCAL} = errno;\n"
+
+
+def errno_raise_c(
+    table: dict,
+    why: str = "",
+    *,
+    text: str = "",
+    pad: int = 8,
+    fail: str = "return NULL;",
+    message: str = "",
+    filename: bool = False,
+) -> str:
+    """The raise of a refusal whose ``errno`` was saved (gh-3208).
+
+    Goes ahead of the site's own raise and after its ``status_errors``
+    rows: with ``errno`` left at 0 it does nothing, and the error is the one
+    the site raised before the key existed.
+
+    The text is the C library's sentence when it gave one (*why*), else what
+    the site says of itself, and the system's reason follows it. What the
+    site says is *text*, a C expression making a new ``str``, or the declared
+    *message*; with neither the reason stands alone, since jm's own
+    ``"flush failed (rc=-1)"`` says less than it does.
+
+    Empty unless *table* declares ``error_errno``, so its binding is
+    unchanged.
+
+    Examples
+    --------
+    >>> t = {"error_errno": True, "error_message": "cannot flush"}
+    >>> print(errno_raise_c(t, message=t["error_message"]), end="")
+            if (_jm_errno) {
+                jm_oserror(_jm_errno,
+                           PyUnicode_FromString(
+                               "cannot flush"),
+                           NULL);
+                return NULL;
+            }
+    >>> print(errno_raise_c(t, "_why", filename=True), end="")
+            if (_jm_errno) {
+                jm_oserror(_jm_errno,
+                           _why ? PyUnicode_FromFormat("%s", _why) : NULL,
+                           self->_jm_filename);
+                return NULL;
+            }
+    >>> errno_raise_c({})
+    ''
+    """
+    if not saves_errno(table):
+        return ""
+    lead = " " * pad
+    arg = lead + " " * 15
+    if not text and message:
+        text = (
+            "PyUnicode_FromString(\n"
+            + _c_string_literal(message, pad + 19)
+            + ")"
+        )
+    if why:
+        text = f'{why} ? PyUnicode_FromFormat("%s", {why}) : {text or "NULL"}'
+    return (
+        f"{lead}if ({ERRNO_LOCAL}) {{\n"
+        f"{lead}    jm_oserror({ERRNO_LOCAL},\n"
+        f"{arg}{text or 'NULL'},\n"
+        f"{arg}{'self->' + FILENAME_FIELD if filename else 'NULL'});\n"
+        f"{lead}    {fail}\n"
+        f"{lead}}}\n"
+    )
+
+
+def why_fn(m: dict) -> str:
+    """The C function asked for a method's reason after it failed, or ``""``.
+
+    gh-3208. ``why = true`` adds a parameter to the kernel; ``why_fn`` is for
+    a public kernel whose signature is settled: ``const char *fn(const
+    state *)``, NULL for no reason.
+
+    >>> why_fn({"why_fn": " w_error "}), why_fn({})
+    ('w_error', '')
+    """
+    return str(m.get("why_fn") or "").strip()
+
+
+def why_fn_c(m: dict, handle: str, pad: int = 8) -> str:
+    """The declaration of `WHY_LOCAL`, filled by `why_fn`, or ``""``.
+
+    The first statement of the failure branch, so a call that succeeded never
+    asks, and the reason is read while the GIL is held.
+
+    >>> print(why_fn_c({"why_fn": "w_error"}, "_jm_h"), end="")
+            const char *_why = w_error(_jm_h);
+    """
+    fn = why_fn(m)
+    return (
+        f"{' ' * pad}const char *{WHY_LOCAL} = {fn}({handle});\n" if fn else ""
+    )
+
+
+def errno_note(table: dict) -> str:
+    """What a ``Raises`` entry adds under ``error_errno``, or ``""``.
+
+    >>> errno_note({"error_errno": True})[:38]
+    ' When the C call set ``errno``, the ex'
+    """
+    if not saves_errno(table):
+        return ""
+    return (
+        " When the C call set ``errno``, the exception carries it"
+        + (" and the file's name" if table.get("error_filename") else "")
+        + ", its text ends with the system's reason, and its class is the "
+        "``OSError`` subclass for that number (gh-3208)."
+    )
+
+
+def kept_filename(tables: "Iterable[dict]") -> str:
+    """The constructor's path param the object keeps for ``e.filename``.
+
+    *tables* is every table of one class that may declare ``error_filename``:
+    its methods, its ``destroy`` and its constructor's own (gh-3208). One
+    object keeps one path, which `_config.filename_errors` holds them to.
+
+    >>> kept_filename([{}, {"error_errno": True, "error_filename": "path"}])
+    'path'
+    >>> kept_filename([{"error_errno": True}])
+    ''
+    """
+    return next(
+        (str(t["error_filename"]) for t in tables if t.get("error_filename")),
+        "",
+    )
+
+
+#: The refusals of a returned scalar, where ``error_errno`` and ``why_fn``
+#: are read (gh-3208).
+SCALAR_REFUSALS = (
+    "status_return",
+    "error_negative",
+    "error_sentinel",
+    "short_count",
+)
+
+
+def method_errno_errors(
+    where: str, m: dict, params: "list[str]", *, handle: bool = False
+) -> "list[str]":
+    """Why method *m*'s ``error_errno``, ``error_filename`` or ``why_fn``
+    cannot be generated, or ``[]`` (gh-3208).
+
+    ``errno`` is an ``OSError``'s, so ``error`` names it, and a filename is
+    the third argument of an ``OSError`` that has a number. All three are
+    read where a returned scalar is refused (`SCALAR_REFUSALS`) and nowhere
+    else. Whether ``error_filename`` names a path of the constructor is asked
+    by `filename_errors`, which knows the constructor. Shares
+    `method_why_errors`' signature.
+
+    Examples
+    --------
+    >>> ok = {"status_return": True, "error": "OSError", "error_errno": True}
+    >>> method_errno_errors("m", ok, [])
+    []
+    >>> method_errno_errors("m", {**ok, "error": "ValueError"}, [])
+    ['m: error_errno needs error = "OSError": no other exception carries \
+errno.']
+    >>> method_errno_errors("m", {**ok, "why_fn": "f", "why": True}, [])
+    ['m: why and why_fn are two sources for one sentence. Drop one.']
+    >>> method_errno_errors("m", {"error_filename": "path"}, [])
+    ['m: error_filename needs error_errno = true: an OSError takes a \
+filename only beside a number.']
+    """
+    fn = why_fn(m)
+    if m.get("error_filename") and not saves_errno(m):
+        return [
+            f"{where}: error_filename needs error_errno = true: an OSError "
+            "takes a filename only beside a number."
+        ]
+    if not saves_errno(m) and not fn:
+        return []
+    keys = [k for k in ("error_errno", "why_fn") if is_set(m, k)]
+    other = next(
+        (
+            k
+            for k in (
+                "varargs",
+                "manual_stub",
+                "codec",
+                "batch",
+                "variable_output",
+                "borrow",
+                "single",
+                "result_fields",
+            )
+            if is_set(m, k)
+        ),
+        "",
+    )
+    if other or not any(is_set(m, k) for k in SCALAR_REFUSALS):
+        return [
+            f"{where}: {' and '.join(keys)} "
+            f"{'is' if len(keys) == 1 else 'are'} read where a returned "
+            f"scalar is refused ({', '.join(SCALAR_REFUSALS)}), and "
+            + (
+                f"{other} renders another result"
+                if other
+                else "none is declared"
+            )
+            + ". Declare one, or drop "
+            + ("it." if len(keys) == 1 else "them.")
+        ]
+    if fn and truthy(m.get("why")):
+        return [
+            f"{where}: why and why_fn are two sources for one sentence. "
+            "Drop one."
+        ]
+    if fn and not re.fullmatch(r"[A-Za-z_]\w*", fn):
+        return [f"{where}: why_fn '{fn}' is not a C function name."]
+    if saves_errno(m) and m.get("error") != "OSError":
+        return [
+            f'{where}: error_errno needs error = "OSError": no other '
+            "exception carries errno."
+        ]
+    return []
+
+
 #: The refusals ``status_out`` reads the cause of (gh-2584): a returned
 #: COUNT's. A ``status_return`` method's status is its return value.
 COUNT_REFUSALS = (
@@ -721,7 +977,9 @@ def method_why(m: dict) -> str:
     is handed the pointer and whether the raise reads it. An object
     method, a view's and a ``kind = "handle"`` method (gh-2407) read it
     alike. Only ``True`` counts: a function name is the natural wrong
-    guess and is refused at load (gh-1722).
+    guess and is refused at load (gh-1722). A name belongs in ``why_fn``
+    (gh-3208), whose answer lands in the same local; `method_why_arg` is
+    what the kernel is called with.
 
     Examples
     --------
@@ -729,6 +987,15 @@ def method_why(m: dict) -> str:
     '_why'
     >>> method_why({"name": "m"})
     ''
+    """
+    return WHY_LOCAL if truthy(m.get("why")) or why_fn(m) else ""
+
+
+def method_why_arg(m: dict) -> str:
+    """`WHY_LOCAL` when the kernel itself takes the pointer, or ``""``.
+
+    >>> method_why_arg({"why": True}), method_why_arg({"why_fn": "f"})
+    ('_why', '')
     """
     return WHY_LOCAL if truthy(m.get("why")) else ""
 
@@ -1642,6 +1909,7 @@ write``, with the return code appended (gh-869), when it gives none.'
     rows = list(m.get("status_errors") or [])
     subject = str(m.get("fn") if handle else m.get("name", ""))
     if out:
+        out = [(cat, text + errno_note(m)) for cat, text in out]
         # gh-2584: under `status_out` a refused count's cause picks a row,
         # which raises ahead of the declared class -- so each row is
         # documented first, as on a status method, and the entries above
@@ -1658,7 +1926,7 @@ write``, with the return code appended (gh-869), when it gives none.'
             category,
             f"If the C call returns "
             f"{'any other' if rows else 'a'} non-zero status. The exception "
-            f"message is {said(message, why, rc=True)}.",
+            f"message is {said(message, why, rc=True)}.{errno_note(m)}",
         )
     ]
 
@@ -1945,7 +2213,10 @@ def empty_is_none_doc(m: dict) -> str:
 
 
 def create_raises_doc(
-    category: str, message: str, why: bool = False
+    category: str,
+    message: str,
+    why: bool = False,
+    errno: "dict | None" = None,
 ) -> "list[tuple[str, str]]":
     """The ``raises=`` argument for a component's CLASS docstring (gh-805 §F).
 
@@ -1973,6 +2244,9 @@ def create_raises_doc(
     why : bool, optional
         ``create_why`` (gh-2552): the constructor names its refusal, so the
         text is that sentence, and *message* only when it gives none.
+    errno : dict, optional
+        ``create_errno`` / ``create_filename`` in a method's spelling
+        (gh-3208), for `errno_note`.
 
     Examples
     --------
@@ -1997,7 +2271,8 @@ def create_raises_doc(
     return [
         (
             category,
-            f"If construction fails. The exception message is {text}.",
+            f"If construction fails. The exception message is {text}."
+            + errno_note(errno or {}),
         )
     ]
 
@@ -2287,6 +2562,7 @@ def make_errors_ctx(
     *,
     csym: str,
     why: bool = False,
+    errno: "dict | None" = None,
 ) -> dict[str, str]:
     """Build the create()-failure translation block (gh-482).
 
@@ -2317,6 +2593,9 @@ def make_errors_ctx(
         `reason_raise_c`, the one emitter of that choice. Only read with a
         declared *category* -- `_config` refuses ``create_why`` without
         one, as gh-1706 refuses ``why`` without ``check_return``.
+    errno : dict, optional
+        The constructor's ``create_errno`` / ``create_filename`` in a
+        method's spelling (gh-3208): `errno_raise_c` goes ahead of the raise.
 
     Returns
     -------
@@ -2383,7 +2662,13 @@ def make_errors_ctx(
             ln[8 + _deeper :]
             for ln in _c_string_literal(message, 24 + _deeper).split("\n")
         )
-        body = reason_raise_c(
+        body = errno_raise_c(
+            errno or {},
+            WHY_LOCAL if why else "",
+            fail="return -1;",
+            message=message,
+            filename=bool((errno or {}).get("error_filename")),
+        ) + reason_raise_c(
             f"PyErr_SetString(PyExc_{category},\n{literal});\n",
             WHY_LOCAL if why else "",
             indent=8,

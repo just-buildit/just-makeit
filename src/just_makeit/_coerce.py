@@ -914,12 +914,57 @@ jm_capsule_lend(void *ptr, const char *name, PyObject *owner)
 #endif /* JM_CAPSULE_LEND_DEFINED */
 """
 
+#: The one raise of an ``OSError`` that carries ``errno`` (gh-3208), handed
+#: to every binding translation unit through `_coerce.TU_HELPERS_C`.
+#: ``OSError`` called with a number picks the subclass itself, so ENOENT is
+#: a ``FileNotFoundError``; `PyErr_SetFromErrnoWithFilenameObject` would
+#: too, but takes no text of the author's.
+OSERROR_C = """\
+#ifndef JM_OSERROR_DEFINED
+#define JM_OSERROR_DEFINED
+#include <errno.h>
+#include <string.h>
+/* gh-3208: raise OSError(err, "<text>: <the system's reason>", filename).
+ * Steals `text`, which may be NULL for the reason alone; `filename` is
+ * borrowed and may be NULL. OSError picks its subclass from `err`. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((unused))
+#endif
+static void
+jm_oserror(int err, PyObject *text, PyObject *filename)
+{
+    if (!text && PyErr_Occurred())
+        return; /* the text could not be made */
+#ifdef _MSC_VER
+#pragma warning(suppress : 4996) /* strerror: read at once, GIL held */
+#endif
+    const char *reason = strerror(err);
+    PyObject *msg = PyUnicode_DecodeLocale(reason, "surrogateescape");
+    if (msg && text) {
+        PyObject *why = msg;
+        msg = PyUnicode_FromFormat("%U: %U", text, why);
+        Py_DECREF(why);
+    }
+    Py_XDECREF(text);
+    if (!msg)
+        return;
+    PyObject *exc = PyObject_CallFunction(PyExc_OSError, "iOO", err, msg,
+                                          filename ? filename : Py_None);
+    Py_DECREF(msg);
+    if (!exc)
+        return;
+    PyErr_SetObject((PyObject *)Py_TYPE(exc), exc);
+    Py_DECREF(exc);
+}
+#endif /* JM_OSERROR_DEFINED */
+"""
+
 #: Everything a binding translation unit is handed once, at its head: the
 #: array-argument converter, the in-flight count a GIL-free call and the
-#: teardown share (gh-2272), and the lent capsule that keeps its owner alive
-#: (gh-2328). Every binding kind embeds THIS, so no kind can
+#: teardown share (gh-2272), the lent capsule that keeps its owner alive
+#: (gh-2328), and the raise of an ``OSError`` with its ``errno`` (gh-3208). Every binding kind embeds THIS, so no kind can
 #: be handed one and not the other.
-TU_HELPERS_C = ARRAY_ARG_C + "\n" + INFLIGHT_C + "\n" + CAPSULE_LEND_C
+TU_HELPERS_C = "\n".join((ARRAY_ARG_C, INFLIGHT_C, CAPSULE_LEND_C, OSERROR_C))
 
 
 def array_arg(

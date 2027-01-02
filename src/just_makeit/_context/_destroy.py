@@ -68,7 +68,14 @@ from .. import _config as C
 from .. import _inflight
 from .._docstring import verbatim_block
 from .._gluedoc import glue_methods
-from ._diagnostics import _c_string_literal
+from ._diagnostics import (
+    ERRNO_LOCAL,
+    _c_string_literal,
+    errno_call_c,
+    errno_note,
+    errno_raise_c,
+    saves_errno,
+)
 from ._parse import _build_ml_doc
 from .._report import Refusal
 from .._keys import truthy
@@ -209,6 +216,8 @@ def validate_destroy_spec(
         "returns",
         "error",
         "error_message",
+        "error_errno",
+        "error_filename",
         "exit",
         "fn",
         "wake",
@@ -222,6 +231,7 @@ def validate_destroy_spec(
         )
 
     returns = spec.get("returns", "") or ""
+    exit_named = spec.get("exit") or ""
     if returns not in C.DESTROY_RETURNS:
         raise ValueError(
             f"object '{component}': [{component}.destroy] returns "
@@ -259,6 +269,32 @@ def validate_destroy_spec(
             f'error/error_message require returns = "int" — without a '
             f"status to test they would never be raised."
         )
+    # gh-3208: `errno` is an OSError's. With `exit`, an unstated class is the
+    # finalizer's, so it is asked only where the methods are at hand.
+    if spec.get("error_filename") and not (
+        saves_errno(spec) or (exit_named and "error_errno" not in spec)
+    ):
+        raise Refusal(
+            f"object '{component}': [{component}.destroy] error_filename "
+            "needs error_errno = true: an OSError takes a filename only "
+            "beside a number."
+        )
+    if saves_errno(spec):
+        if returns != "int":
+            raise Refusal(
+                f"object '{component}': [{component}.destroy] error_errno "
+                'requires returns = "int": without a status to test, nothing '
+                "is raised to carry it."
+            )
+        finalizer = next(
+            (m for m in methods or [] if m.get("name") == exit_named), {}
+        )
+        known_class = category or not exit_named or methods is not None
+        if known_class and _inherited_error(spec, finalizer)[0] != "OSError":
+            raise Refusal(
+                f"object '{component}': [{component}.destroy] error_errno "
+                'needs error = "OSError": no other exception carries errno.'
+            )
 
     # gh-805 §H: `exit` names a DECLARED method, not a C symbol. Checked here
     # rather than left to the compiler because the failure it prevents is not
@@ -346,6 +382,36 @@ def _inherited_error(spec: dict, exit_method: dict) -> tuple[str, str]:
     )
 
 
+def _inherited_errno(spec: dict, exit_method: dict) -> dict:
+    """The teardown's ``error_errno`` / ``error_filename``, in force.
+
+    gh-3208. Inherited from the ``exit`` finalizer per key, as
+    `_inherited_error` inherits the class and text: the two calls report one
+    condition. Nothing is in force under a class that is not ``OSError``, so
+    a teardown that declares its own class does not inherit a number it
+    cannot carry.
+
+    Examples
+    --------
+    >>> close = {"error": "OSError", "error_errno": True,
+    ...          "error_filename": "path"}
+    >>> _inherited_errno({"returns": "int"}, close)
+    {'error_errno': True, 'error_filename': 'path'}
+    >>> _inherited_errno({"error": "RuntimeError"}, close)
+    {}
+    >>> _inherited_errno({"error": "OSError", "error_errno": True}, {})
+    {'error_errno': True}
+    """
+    if _inherited_error(spec, exit_method)[0] != "OSError":
+        return {}
+    on = spec if "error_errno" in spec else exit_method
+    if not truthy(on.get("error_errno")):
+        return {}
+    named = spec if "error_filename" in spec else exit_method
+    name = named.get("error_filename")
+    return {"error_errno": True, **({"error_filename": name} if name else {})}
+
+
 #: The local a waiting teardown holds the state in once ``self->handle`` is
 #: NULL (gh-2272).
 _TAKEN = "_jm_st"
@@ -425,12 +491,26 @@ def _teardown_body(
     if exit_method:
         category, _inherited_msg = _inherited_error(spec, exit_method)
         message = _inherited_msg or _DEFAULT_MSG.format(component=component)
-        return _teardown_int_body(component, category, message, dfn, waits)
+        return _teardown_int_body(
+            category,
+            message,
+            dfn,
+            waits,
+            errno=_inherited_errno(spec, exit_method),
+            declared=_inherited_msg,
+        )
     category = spec.get("error") or _DEFAULT_CATEGORY
     message = spec.get("error_message") or _DEFAULT_MSG.format(
         component=component
     )
-    return _teardown_int_body(component, category, message, dfn, waits)
+    return _teardown_int_body(
+        category,
+        message,
+        dfn,
+        waits,
+        errno=_inherited_errno(spec, {}),
+        declared=spec.get("error_message") or "",
+    )
 
 
 def _lent_phrase(lends: "bool | str") -> "tuple[str, str]":
@@ -499,7 +579,13 @@ def _park_body(
 
 
 def _teardown_int_body(
-    component: str, category: str, message: str, dfn: str, waits: bool = False
+    category: str,
+    message: str,
+    dfn: str,
+    waits: bool = False,
+    *,
+    errno: dict,
+    declared: str,
 ) -> str:
     """The fallible teardown block, once — inherited and declared alike.
 
@@ -507,18 +593,28 @@ def _teardown_int_body(
     path cannot render the destructor differently. Two copies of this block
     differing only in where their strings came from is precisely the shape
     this whole key is removing.
+
+    gh-3208: *errno* is `_inherited_errno`'s, and *declared* the text the
+    manifest gave, or ``""`` where *message* is jm's own default.
     """
+
+    def _call(st: str) -> str:
+        line = f"        int rc = {dfn}({st});\n"
+        if not errno:
+            return line
+        return f"        int {ERRNO_LOCAL};\n" + errno_call_c(line, " " * 8)
+
     if waits:
         prologue, st = _take_and_wait(True)
         call = (
             f"{prologue}"
-            f"        int rc = {dfn}({st});\n"
+            f"{_call(st)}"
             "        /* gh-541: the handle is already clear, so a second\n"
             "           call is a no-op rather than a double free. */\n"
         )
     else:
         call = (
-            f"        int rc = {dfn}(self->handle);\n"
+            f"{_call('self->handle')}"
             "        /* gh-541: clear the handle before reporting, so a second\n"
             "           call is a no-op rather than a double free — the state is\n"
             "           released whatever the status says. */\n"
@@ -528,7 +624,13 @@ def _teardown_int_body(
         "    if (self->handle) {\n"
         f"{call}"
         "        if (rc != 0) {\n"
-        f"            PyErr_SetString(PyExc_{category},\n"
+        + errno_raise_c(
+            errno,
+            pad=12,
+            message=declared,
+            filename=bool(errno.get("error_filename")),
+        )
+        + f"            PyErr_SetString(PyExc_{category},\n"
         f"{_c_string_literal(message, 28)});\n"
         "            return NULL;\n"
         "        }\n"
@@ -716,20 +818,32 @@ def _exit_body(
         )
 
     from .. import _borrow
-    from ._diagnostics import WHY_C_ARG, WHY_DECL, append_why, method_why
+    from ._diagnostics import (
+        WHY_C_ARG,
+        WHY_DECL,
+        append_why,
+        method_why,
+        method_why_arg,
+        why_fn_c,
+    )
 
     category, message = raise_pair
     # gh-2574: a finalizer declaring `why` is called with the pointer here
     # too, and raises the sentence as its explicit call does (gh-541).
     why = method_why(method)
     call = f"{c_fn}(self->handle)"
-    if why:
+    asked = method_why_arg(method)
+    if asked:
         call = append_why(call, c_fn, WHY_C_ARG)
+    line = f"    int _rc = {call};\n"
+    if saves_errno(method):
+        line = f"    int {ERRNO_LOCAL};\n" + errno_call_c(line)
     return _keep_first(
         guard
-        + (f"    {WHY_DECL}\n" if why else "")
-        + f"    int _rc = {call};\n"
+        + (f"    {WHY_DECL}\n" if asked else "")
+        + line
         + "    if (_rc != 0) {\n"
+        + why_fn_c(method, "self->handle")
         # gh-2470: the finalizer's own rows, as its explicit call raises
         # them -- the two calls disagreeing about raising is gh-541. No
         # param is in scope here: the finalizer is called on the handle.
@@ -738,6 +852,12 @@ def _exit_body(
             str(method.get("name", "")),
             _borrow.message_slots({}, csym, properties),
             why,
+        )
+        + errno_raise_c(
+            method,
+            why,
+            message=str(method.get("error_message") or ""),
+            filename=bool(method.get("error_filename")),
         )
         + _rc_raise_c(category, message, why=why)
         + "    }\n"
@@ -1030,7 +1150,8 @@ def make_destroy_ctx(
                 category,
                 "If the C destructor reports failure. Raised from an "
                 "explicit call and from ``__exit__`` alike, so a failing "
-                "teardown propagates out of a ``with`` block (gh-541).",
+                "teardown propagates out of a ``with`` block (gh-541)."
+                + errno_note(_inherited_errno(spec, exit_method)),
             )
         ]
 
@@ -1099,7 +1220,7 @@ def make_destroy_ctx(
                     f"If ``{exit_name}()`` reports failure. ``__exit__`` "
                     f"calls it and raises what it raises, so a failed "
                     f"finalize propagates out of the ``with`` block "
-                    f"(gh-805 §H)."
+                    f"(gh-805 §H)." + errno_note(exit_method)
                 )
                 if exit_method
                 else _raises[0][1],

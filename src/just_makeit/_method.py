@@ -57,6 +57,7 @@ from ._context._diagnostics import (
     DEFAULT_COUNT_TYPE,
     append_tail,
     method_raises,
+    method_errno_errors,
     method_short_count_errors,
     method_status_out_errors,
     short_count_input,
@@ -1874,6 +1875,10 @@ _SIGNATURE_COERCIONS: dict = {
     "error_sentinel": (str, ""),
     # gh-3207: likewise what the binding raises on.
     "short_count": (truthy, False),
+    # gh-3208: and how.
+    "error_errno": (truthy, False),
+    "error_filename": (str, ""),
+    "why_fn": (str, ""),
     "result_fields": (list, []),
     "max_results": (int, 64),
     "single": (truthy, False),
@@ -2077,6 +2082,9 @@ def run(
     count_type: str = "",
     error_sentinel: str = "",
     short_count: bool = False,
+    error_errno: bool = False,
+    error_filename: str = "",
+    why_fn: str = "",
     result_fields: list[dict] | None = None,
     max_results: int = 64,
     single: bool = False,
@@ -2460,6 +2468,10 @@ def run(
         "error_on_empty": error_on_empty,
         "error_sentinel": error_sentinel,
         "short_count": short_count,
+        "error": error,
+        "error_errno": error_errno,
+        "error_filename": error_filename,
+        "why_fn": why_fn,
         # what `short_count` is refused beside, and the count and input it
         # compares (gh-3207)
         "arg_type": arg_type,
@@ -2483,6 +2495,7 @@ def run(
     _why_err = [
         err
         for check in (
+            method_errno_errors,
             method_short_count_errors,
             method_status_out_errors,
             method_why_errors,
@@ -2715,6 +2728,9 @@ def run(
                     count_type=count_type,
                     error_sentinel=error_sentinel,
                     short_count=short_count,
+                    error_errno=error_errno,
+                    error_filename=error_filename,
+                    why_fn=why_fn,
                     result_fields=result_fields,
                     max_results=max_results,
                     single=single,
@@ -3523,6 +3539,12 @@ def run(
         method_entry["error_sentinel"] = error_sentinel
     if short_count:  # gh-3207
         method_entry["short_count"] = True
+    if error_errno:  # gh-3208
+        method_entry["error_errno"] = True
+    if error_filename:
+        method_entry["error_filename"] = error_filename
+    if why_fn:
+        method_entry["why_fn"] = why_fn
     if batch:
         method_entry["batch"] = True
     if multi_output:
