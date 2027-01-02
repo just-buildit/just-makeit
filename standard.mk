@@ -348,6 +348,9 @@ all: $(ALL_DEPS) ## Default goal
 #     unreadable ~/.config/git/ignore under a container's foreign HOME) is
 #     then on both sides and cancels; one kept on only the after side failed
 #     a run that changed nothing.
+#   - The shell compares the two, not `cmp`: on a machine without diffutils
+#     (a bare almalinux:8) "command not found" read as "the files differ",
+#     and every run that passed was failed (#382).
 _STD_TREE_STATUS = git -c safe.directory='*' status --porcelain \
                    --ignore-submodules=none
 # $(1): the private target holding the suite. $(2): the public one, to name.
@@ -360,9 +363,12 @@ _std_tree_guard = \
 	fi; \
 	rc=0; $(MAKE) --no-print-directory $(1) || rc=$$?; \
 	$(_STD_TREE_STATUS) >"$$a" 2>&1; \
-	if ! cmp -s "$$b" "$$a"; then \
+	if [ "$$(cat "$$b")" != "$$(cat "$$a")" ]; then \
 	    echo "ERROR: make $(2) changed the working tree:"; \
-	    diff "$$b" "$$a" | sed -n 's/^< /  before: /p; s/^> /  after:  /p'; \
+	    awk 'FILENAME == ARGV[1] { b[$$0]; next } { a[$$0] } \
+	        !($$0 in b) { print "  after:  " $$0 } \
+	        END { for (l in b) if (!(l in a)) print "  before: " l }' \
+	        "$$b" "$$a"; \
 	    echo "  A test run must leave the tree as it found it. Write"; \
 	    echo "  scratch files to a temp dir or an ignored path, and never"; \
 	    echo "  delete or rewrite a tracked file."; \
@@ -1642,6 +1648,10 @@ VERSION_PROBES ?=
 CI_CHECK_NAME ?= CI passed
 
 export VERSION_PROBES
+# What `release-branch` starts from. Another branch lets a release carry
+# commits that are not on main yet -- the data measured for it -- in the one
+# PR, so CI runs once. It must contain origin/main, and that is checked.
+RELEASE_BASE ?= origin/main
 # Extra guidance echoed after `release-branch`, repo-specific by nature.
 RELEASE_BRANCH_NOTES ?=
 # What `release-branch` does about the changelog: tell a human, unless
@@ -2162,19 +2172,38 @@ ci-changes-wiring-check: ## Verify GATES_CI_FILE gates every job on the vendored
 # The explicit origin/main start point matters: a bare `checkout -b` forks from
 # whatever HEAD the invoker happens to be on (a feature branch, a stale main),
 # silently building the release on the wrong base — the bump then misses
-# everything merged since.
+# everything merged since. RELEASE_BASE may name another start point, and is
+# held to the same promise: it is refused unless it contains origin/main as
+# just fetched. Empty is refused too, since git would read it as HEAD.
 #
-# The version check comes FIRST, before the branch and the bump: the bump
+# The two checks come FIRST, before the branch and the bump: the bump
 # rewrites the manifests before the assembly reads the fragments, so a number
 # refused there would leave a half-made branch (just-buildit.github.io#125).
-release-branch: ## VERSION=x.y.z — branch off origin/main and bump
+release-branch: ## VERSION=x.y.z [RELEASE_BASE=branch] — branch off origin/main and bump
 ifndef VERSION
 	@echo "usage: make release-branch VERSION=<x.y.z>"
 	@exit 1
 endif
 	git fetch origin main
+	@base='$(strip $(RELEASE_BASE))'; \
+	 if [ -z "$$base" ]; then \
+	     echo "ERROR: RELEASE_BASE is empty, so the release has no start point."; \
+	     echo "  Name a branch, or leave it out for origin/main."; \
+	     exit 1; \
+	 fi; \
+	 if ! git rev-parse --quiet --verify "$$base^{commit}" >/dev/null; then \
+	     echo "ERROR: RELEASE_BASE=$$base is not a branch or commit here."; \
+	     echo "  git fetch origin, or check the name."; \
+	     exit 1; \
+	 fi; \
+	 if ! git merge-base --is-ancestor origin/main "$$base"; then \
+	     echo "ERROR: RELEASE_BASE=$$base does not contain origin/main, so the"; \
+	     echo "  release would miss what was merged since. Rebase it first:"; \
+	     echo "    git rebase origin/main $$base"; \
+	     exit 1; \
+	 fi
 	$(_std_release_version_check)
-	git checkout -b chore/release-$(VERSION) origin/main
+	git checkout -b chore/release-$(VERSION) $(RELEASE_BASE)
 	@$(MAKE) bump-version VERSION=$(VERSION)
 	$(_std_release_changelog)
 	@echo ""
@@ -2371,7 +2400,7 @@ changelog-assemble: ## [VERSION=x.y.z] Promote changelog.d/ fragments into CHANG
 # section of scripts/changelog.py). `changelog-assemble VERSION=` asks it too,
 # before it writes.
 #
-# It reads origin/main, the tree `release-branch` branches from, and every
+# It reads RELEASE_BASE, the tree `release-branch` branches from, and every
 # tag, fetched here: `git fetch origin main` brings no tags, and a tag missing
 # locally would measure the release against an older one.
 #
@@ -2387,7 +2416,7 @@ ifndef VERSION
 	@exit 1
 endif
 	@git fetch --quiet --tags origin main
-	@$(_std_changelog) version $(VERSION) --rev origin/main $(_std_changelog_major)
+	@$(_std_changelog) version $(VERSION) --rev $(RELEASE_BASE) $(_std_changelog_major)
 
 # Not in `lint`: a feature branch legitimately carries fragments, so it would
 # be red on every PR. The one moment the question means anything is the
