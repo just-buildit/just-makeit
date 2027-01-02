@@ -6503,7 +6503,6 @@ def _render_enum_tables(
         used,
         enums,
         prefix=Component,
-        include_string_h=True,
         looked_up=looked_up,
         decoded=decoded,
     )

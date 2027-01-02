@@ -863,6 +863,7 @@ def render(template: str, ctx: dict) -> str:
     ctx = {
         **INC.layout_slots(ctx),
         "jm_array_arg_c": _coerce.TU_HELPERS_C,
+        "jm_tu_includes": _coerce.TU_INCLUDES_C,
         **ctx,
     }
     doc = getattr(template, "doc", None)
@@ -1087,7 +1088,8 @@ MODULE_EXT_C_HEADER = """\
 #define NPY_NO_DEPRECATED_API NPY_1_7_API_VERSION
 #include <numpy/arrayobject.h>
 #include "<<inc_prefix>>clib_common.h"
-<<module_extra_includes>>
+<<jm_tu_includes>>
+
 <<module_core_include>>
 <<jm_array_arg_c>>"""
 
@@ -2716,8 +2718,6 @@ def make_functions_ctx(
       module_m_methods   — '{module}_module_methods' or 'NULL'
       function_enum_tables — the _enumfind helper + per-enum tables (gh-353),
                              or '' when no function param uses an enum
-      function_uses_enum — True when any function param references an enum (the
-                           ext.c then also #includes <string.h> for strcmp)
       record_registrations — a `_record.RecordReg` per function returning
                            one record (gh-2755), for the aggregator's
                            ``PyInit_`` to create and publish
@@ -2738,7 +2738,6 @@ def make_functions_ctx(
             "module_methods_def": "",
             "module_m_methods": "NULL",
             "function_enum_tables": "",
-            "function_uses_enum": False,
             "record_registrations": [],
         }
     # gh-643: the runtime doc derives from the same module-header block the
@@ -2868,7 +2867,6 @@ def make_functions_ctx(
         "module_methods_def": methods_def,
         "module_m_methods": f"{module}_module_methods",
         "function_enum_tables": enum_tables,
-        "function_uses_enum": bool(enums_used),
         "record_registrations": _record.function_registrations(
             functions, doc_blocks
         ),
@@ -3206,10 +3204,6 @@ def render_module_ext_aggregator(
         "Module": Module,
         "object_list": object_list,
         "module_core_include": module_core_include,
-        # gh-353: an enum param's _enumfind uses strcmp.
-        "module_extra_includes": (
-            "#include <string.h>\n" if fn_ctx.get("function_uses_enum") else ""
-        ),
     }
     parts = [render(MODULE_EXT_C_HEADER, header_ctx)]
     # Replace the "Objects: ..." comment to clarify this is the aggregator.
